@@ -819,12 +819,19 @@ export function makePopulationEvaluator(rawData) {
   // combination of vs's instances.
   const counterexamplesOf = (ev, body, vs) => {
     if (body.t === 'implies') {
-      let l = body.left
+      // ∃ in the antecedent, also inside its conjuncts, taken out:
+      // ∀x̄ (∃z̄ φ ∧ ∃w̄ ψ → χ) is read through the bindings of φ ∧ ψ.
       const zs = []
-      while (l.t === 'exists') { zs.push({ id: l.v.id, typeIds: [l.v.typeId] }); l = l.body }
-      const conjuncts = l.t === 'and' ? l.args : [l]
+      const flat = (f) => {
+        if (f.t === 'exists') { zs.push({ id: f.v.id, typeIds: [f.v.typeId] }); return flat(f.body) }
+        if (f.t === 'and') return f.args.flatMap(flat)
+        return [f]
+      }
+      const conjuncts = flat(body.left)
+      const l = conjuncts.length === 1 ? conjuncts[0] : { t: 'and', args: conjuncts }
+      const ids = zs.map(z => z.id)
       const right = JSON.stringify(body.right)
-      if (zs.every(z => !right.includes(`"${z.id}"`) && !vs.some(v => v.id === z.id))
+      if (new Set(ids).size === ids.length && zs.every(z => !right.includes(`"${z.id}"`) && !vs.some(v => v.id === z.id))
         && conjuncts.some(c => c.t === 'fact' && atomFact(ctx, c.factId) && c.args.some(id => vs.some(v => v.id === id)))) {
         const out = [], seen = new Set()
         for (const env of ev.solve(l, [...vs, ...zs])) {
