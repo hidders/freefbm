@@ -117,7 +117,7 @@ C8 & subtype with an identifier of its own & proved \\
 C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
 C9 & objectified fact type identified through its link fact types & proved \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
-C11 & carried constraints (assertions) & not yet (Lemma~4 of the plan) \\
+C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
 C13 & derived elements & out of scope (not stored) \\
 \bottomrule
 \end{tabular}
@@ -841,6 +841,121 @@ all-or-none \texttt{CHECK} on composite references, and the \texttt{NOT NULL}
 boolean column for unaries.
 \end{remark}
 
+\section{Carried constraints}
+\label{sec:carried}
+
+A constraint $\chi \in \Sigma_S \setminus \Nat$ that $T$'s table
+constraints do not keep is lost by Corollary~\ref{cor:abc}(C) unless it is
+carried: Keep every constraint adds to $T$ a translation $\chi' =
+\tau(\chi)$ (\texttt{translateEntry}), as a formula constraint, a
+\texttt{CHECK} or a graphical constraint. This section shows that
+$\tau$ is sound for $\Fwd$ and $\Bwd$, which settles Lemma~4 of the plan.
+
+\begin{definition}[Translation]
+\label{def:tau}
+For a formula $\varphi$ over $S$, $\tau(\varphi)$ is the formula over $T$
+in which
+\begin{itemize}
+  \item a variable $x$ of an entity type $E$ becomes a tuple $\bar y_x$ of
+    $\nk_E$ value variables (standing for $\lk_E(x)$), and a value variable
+    stays;
+  \item $\forall x\,\varphi$ becomes $\forall \bar y_x\,(\gamma_E(\bar y_x) \to
+    \tau\varphi)$ and $\exists x\,\varphi$ becomes $\exists \bar y_x\,
+    (\gamma_E(\bar y_x) \wedge \tau\varphi)$, with the guard $\gamma_E$ the right
+    side of $\mathrm{R}_E$ for $E \in \Tab$ (of $\mathrm{R}_f^\circ$ for an
+    objectified $f$), and for $E \notin \Tab$ the disjunction, over the roles
+    $\varrho$ of mapped fact types that $E$ plays and the identifiers it is a
+    part of, of the right side of the rule that maps $\varrho$ with
+    $\bar y_x$ at $\varrho$ and the other positions $\exists$-bound
+    (\texttt{translateEntry} writes $\forall x$ as one conjunct per role);
+  \item a fact atom $g(x_1, \ldots, x_n)$ of a mapped fact type becomes the
+    right side of $g$'s rule ($\mathrm{R}_g$, $\mathrm{R}_t$, $\mathrm{R}_u^+$
+    or $\mathrm{R}_g^\circ$) with $\bar y_{x_1} \cdots \bar y_{x_n}$ as its
+    frontier, and $\neg u(x)$ of a unary also by $\mathrm{R}_u^-$; a type atom
+    $D(x)$ of a subtype becomes the right side of $\mathrm{R}_D$, its key
+    $\bar y_x$ (and its $\Sup$ part $\exists$-bound);
+  \item an identifying atom $r_i(x, w)$ becomes $\bar y_w = $ the $i$-th part
+    of $\bar y_x$, and $x = x'$ for objects becomes $\bar y_x = \bar y_{x'}$;
+  \item value comparisons and data terms keep their form; a count
+    $\exists^{op\,k} x\,\varphi$ becomes $\exists^{op\,k} \bar y_x\,(\gamma_E
+    \wedge \tau\varphi)$, a count of tuples; $[\mathsf{TC}_{x,x'}\varphi](s,
+    t)$ becomes $[\mathsf{TC}_{\bar y_x, \bar y_{x'}}\,\tau\varphi](\bar y_s,
+    \bar y_t)$.
+\end{itemize}
+\end{definition}
+
+\begin{lemma}[Unfolding]
+\label{lem:unfold}
+Let $\pop_S \in \Inst(S^{\mathsf{nat}})$ and $\alpha$ an assignment of the
+free variables of $\varphi$ in $\pop_S$, and let $\alpha^\lambda$ give
+$\bar y_x$ the value $\lk_E(\alpha(x))$ and a value variable its value. Then
+$\pop_S, \alpha \models \varphi$ iff $\Fwd(\pop_S), \alpha^\lambda \models
+\tau(\varphi)$. Hence, for $\pop_T \in \Inst(T)$ and a closed $\chi$,
+$\Bwd(\pop_T) \models \chi$ iff $\pop_T \models \tau(\chi)$.
+\end{lemma}
+
+\begin{proof}
+Induction on $\varphi$, with $\pop_T = \Fwd(\pop_S)$. A fact atom of a
+mapped $g$ holds for $\alpha$ iff $(\lk(\alpha(x_1)), \ldots) \in
+Y_\gamma(\pop_S)$ for $g$'s rule $\gamma$ (Step~1 of the proof of
+Theorem~\ref{thm:main}), iff it is in $Y_\gamma(\pop_T)$ (Part~\ref{main:fwd}),
+iff the right side holds for $\alpha^\lambda$; a negated unary and a type
+atom the same way, with $\mathrm{R}_u^-$ and $\mathrm{R}_D$. An identifying
+atom $r_i(x, w)$ holds iff $\alpha(w)$ is $x$'s $i$-th part, iff (by
+Lemma~\ref{lem:ident}: $\lk$ is injective and made of the parts' $\lk$)
+$\lk(\alpha(w))$ is the $i$-th part of $\lk(\alpha(x))$; equality of
+objects is equality of their $\lk$ for the same reason. Value comparisons
+and data terms see the same values. The connectives commute with $\tau$.
+
+For $\forall x$ and $\exists x$ with $x$ of type $E$ it suffices that
+$\lk_E$ is a bijection from $\pop_S(E)$ onto $\{\bar v \mid \pop_T \models
+\gamma_E(\bar v)\}$. For $E \in \Tab$ this set is $Y_{\mathrm{R}_E}(\pop_T) =
+Y_{\mathrm{R}_E}(\pop_S) = \lk_E(\pop_S(E))$. For $E \notin \Tab$, every
+object of $E$ plays one of the roles of $\gamma_E$ by (N5), so its $\lk$ is
+in the set by the atom case; conversely a $\bar v$ in the set is $\lk$ of the
+player at that role, which is in $\pop_S(E)$ by typing. Injectivity is
+Lemma~\ref{lem:ident}. A count counts the same objects as tuples, through
+the same bijection; $\mathsf{TC}$ is the least fixpoint of its step, and the
+steps correspond, so the closures do.
+
+For the second part, $\pop_T = \Fwd(\Bwd(\pop_T))$ by
+Theorem~\ref{thm:main}, and a closed $\chi$ has the empty assignment.
+\end{proof}
+
+\begin{corollary}
+\label{cor:carried}
+Let $T^+$ be $T$ with $\tau(\chi)$ added for every $\chi$ in a set $C
+\subseteq \Sigma_S \setminus \Nat$. Then $\Fwd$ and $\Bwd$ are inverse
+bijections between the populations of $S^{\mathsf{nat}} \cup C$ and
+$\Inst(T^+)$. When $C = \Sigma_S \setminus \Nat$ (every constraint that is
+not native is carried), $\sem{M}$ induces a bijection $\Inst(S)/{\cong} \to
+\Inst(T^+)/{\cong}$, which is Corollary~\ref{cor:abc}(C) for all of
+$\Sigma_S$.
+\end{corollary}
+
+\begin{remark}[What the code adds to $\tau$]
+\texttt{translateEntry} and \texttt{simplify} rewrite $\tau(\chi)$ into
+shorter forms, each an equivalence over $\Inst(T)$: variables equal by
+$\dataEq$ are merged (logic); a row found again through a column with a
+\texttt{UNIQUE} or primary key is the same row (\texttt{unique}); a guard on a
+row's \texttt{NOT NULL} key column goes (\texttt{mandatory}); a value used at
+a role of another value type gets a variable of its own equal by $\dataEq$
+(typing of $T$); a subtype with an identifier of its own is named by it, and a
+variable named by another identifier is converted through the subtype rules
+that name both (\texttt{asKeyOf}, an equality by $\rho$ of
+Section~\ref{sec:constructions}). \texttt{proposeTranslation} then keeps a
+graphical constraint that \texttt{asGraphical} recognises in place of the
+formula only when constraint accounting says it keeps $\chi$; its formula is
+then $\tau(\chi)$ up to these rewrites. A constraint $\tau$ cannot write
+(aggregates, terms not carried over yet, counts of entities with a composite
+identifier with other bounds than 0 and 1) is not carried, and the log says
+so. Property P8 of \texttt{scripts/rmap-property-check.mjs} tests
+Lemma~\ref{lem:unfold} on the code: on each generated pair $(\pop_S,
+\Fwd(\pop_S))$, on mutations of either side that break only carried
+constraints, and on the pairs the runs relate, each carried constraint holds
+in $T$ exactly when its source holds in $S$.
+\end{remark}
+
 \section{Surrogates}
 \label{sec:surrogates}
 
@@ -919,15 +1034,10 @@ reduces $M^s$ to $M$ instead.
     the players' columns, and the two identifications meet only through
     the uniqueness constraint), objectified fact types in subtype links, and
     objectified value types.
-  \item \emph{C11, carried constraints (Lemma~4 of the plan).} For a
-    constraint $\chi \in \Sigma_S \setminus \Nat$, Keep every constraint adds
-    $\chi' = \texttt{translateEntry}(\chi)$ to $T$. What is needed is
-    $\pop_T \models \chi'$ iff $\Bwd(\pop_T) \models \chi$. With that,
-    Corollary~\ref{cor:abc}(C) holds for all of $\Sigma_S$. It is a
-    statement about \texttt{translateEntry} and \texttt{simplify}: by
-    Theorem~\ref{thm:main}, $\Bwd$ is defined by the rules, so it amounts to
-    showing that unfolding each atom of $\chi$ through the rule that maps
-    it (the atomic rules of Fold) is sound for $\Bwd$.
+  \item \emph{C13, derived elements.} Mapped as views of their rules, with
+    constraints over them over the views (the Claude doc ``Rmap for derived
+    elements: views and constraints over them''). The proof extends through
+    Lemma~\ref{lem:unfold}: a view's query is $\tau$ of its element's rule.
   \item \emph{The code.} The proof is about Definition~\ref{def:rmap}.
     That \texttt{rmap.js} implements it is what
     \texttt{scripts/rmap-property-check.mjs} tests (P1: $\Fwd$ gives an
@@ -940,7 +1050,8 @@ reduces $M^s$ to $M$ instead.
     \texttt{buildRules} give the same tables, keys, \texttt{NOT NULL}s,
     foreign keys, \texttt{CHECK}s (value ranges compared as the values they
     allow, the others by their truth tables over the roles a row plays) and
-    rules (as identification paths), and P7 that the runs are the constructions of
+    rules (as identification paths), P8 that each carried constraint is its source
+    (Lemma~\ref{lem:unfold}), and P7 that the runs are the constructions of
     Section~\ref{sec:constructions}: the run there is $\Fwd$ and the run back is $\Bwd$, on
     the generated population, on its legal mutations and on legal mutations
     of its image, with surrogates read as their natural keys ($\sigma$).

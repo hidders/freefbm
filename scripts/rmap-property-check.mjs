@@ -27,6 +27,10 @@
 //   P7  the runs are the proof's constructions: run(I) = F(I) and
 //       back(J′) = G(J′) for I, legal mutations I′ and legal mutated
 //       images J′, up to σ (surrogates read as their natural keys)
+//   P8  each carried constraint (Keep every constraint) is its source: on
+//       (I, run(I)), (I′, run(I′)) and (back(J′), J′), with mutations that
+//       break only carried constraints, it holds in T exactly when its source
+//       holds in S (Lemma lem:unfold)
 //
 // P6 and P7 skip schemas outside the proof's scope (derived elements, and
 // objectified fact types with an identifier of their own or in subtype links).
@@ -74,6 +78,9 @@ const { exportPostgresDdl } = await load('/src/relational/ddlExport.js')
 const { populationSql } = await load('/src/relational/populationSql.js')
 const { identifiedRoles } = await load('/src/utils/independence.js')
 const spec = await load('/scripts/rmap-spec.mjs')
+const { entriesOf } = await load('/src/mapping/accounting.js')
+const { formulaToRule } = await load('/src/logic/formulaToRule.js')
+const { makePopulationEvaluator } = await load('/src/logic/derivedPopulation.js')
 
 // ── Random numbers (reproducible) ───────────────────────────────────────────
 function rng(seed) {
@@ -552,8 +559,8 @@ function mutable(st, schemaId) {
 
 // A mutation of a schema's population: a tuple removed, a cell changed to
 // another instance of its role's player, or a tuple added.
-function mutate(st, schemaId, r) {
-  const facts = mutable(st, schemaId)
+function mutate(st, schemaId, r, only = null) {
+  const facts = mutable(st, schemaId).filter(f => !only || only.has(f.id))
   if (!facts.length) return null
   const f = r.pick(facts)
   const tuples = [...(st.factPopulations[f.id] ?? [])]
@@ -651,6 +658,39 @@ function check(model, seed, sur) {
     if (p7) { checkF(st, st, 'I'); checkG(st, st, 'J = image of I') }
     if (want('P1')) { const iss = resultIssues(st, T); if (iss.length) fail('P1', `image breaks Σ_T: ${brief(iss)}`) }
     if (want('P2')) { const rt = roundTrip(st, m, 'forward'); const l = lossOf(rt); if (l.length) fail('P2', `S → T → S differs: ${l.join('; ')}`) }
+    // P8: each carried constraint χ′ of T holds exactly when the constraint
+    // χ of S it carries does, on pairs related by the mapping: I and run(I),
+    // I′ and run(I′), back(J′) and J′, for populations that break no
+    // constraint other than carried ones (and their sources).
+    const carried = want('P8') ? st.constraints.filter(c => c.schemaId === T && c.carriedFrom?.key) : []
+    const p8 = carried.length > 0
+    const truthOf = p8 && carriedTruth(st, S, T, carried)
+    const checkCarried = (sState, tState, what) => {
+      const a = truthOf(sState, tState)
+      if (!a) return
+      for (const x of a) fail('P8', `${what}: ${x}`)
+    }
+    if (p8) {
+      checkCarried(st, st, 'I')
+      // Mutations of the fact types the carried constraints and their
+      // sources name, one or two at a time, so that some break them.
+      const named = (x, out = new Set()) => { if (x && typeof x === 'object') { if (typeof x.factId === 'string') out.add(x.factId); for (const v of Object.values(x)) named(v, out) } return out }
+      const sFacts = new Set(), tFacts = new Set()
+      for (const e of entriesOf(st, S)) if (carried.some(c => c.carriedFrom.key === e.key)) named(e.formula, sFacts)
+      for (const e of entriesOf(st, T)) if (carried.some(c => c.id === e.elementId)) named(e.formula, tFacts)
+      const r8 = rng(seed * 104729 + 3)
+      for (let k = 0; k < 3 * MUTATIONS; k++) {
+        let mu = mutate(st, S, r8, sFacts)
+        if (mu && r8.chance(0.4)) mu = mutate(mu.state, S, r8, sFacts) ?? mu
+        if (mu) {
+          const t1 = { ...mu.state, ...withRunApplied(mu.state, runMapping(mu.state, m, 'forward')) }
+          checkCarried(mu.state, { ...t1, ...numberInvented(t1, T) }, `I′ (${mu.desc})`)
+        }
+        let mt = mutate(st, T, r8, tFacts)
+        if (mt && r8.chance(0.4)) mt = mutate(mt.state, T, r8, tFacts) ?? mt
+        if (mt) checkCarried({ ...mt.state, ...withRunApplied(mt.state, runMapping(mt.state, m, 'backward')) }, mt.state, `J′ (${mt.desc})`)
+      }
+    }
     const r = rng(seed * 7919 + 13)
     for (let k = 0; k < MUTATIONS; k++) {
       // Mutations of the image (P3, Pd).
@@ -668,6 +708,7 @@ function check(model, seed, sur) {
             else if (l.length) fail('P3', `legal J′ (${mu.desc}) does not come back: ${l.join('; ')}`)
           }
           if (legalT && p7) checkG(mu.state, s2, `J′ (${mu.desc})`)
+          if (p8) checkCarried(s2, mu.state, `J′ (${mu.desc})`)
           if (!legalT && want('Pd') && !sIss.length && !l.length)
             fail('Pd', `illegal J′ (${mu.desc}: ${brief(resultIssues(mu.state, T), 1)}) comes back unchanged through a legal I′`)
         }
@@ -687,6 +728,7 @@ function check(model, seed, sur) {
           if (whole && want('Pb')) fail('Pb', `illegal I′ (${mu.desc}: ${brief(sIss, 1)}) runs to a legal J′`)
           if (!sIss.length && tIss.length && want('P1')) fail('P1', `legal I′ (${mu.desc}) runs to an illegal J′: ${brief(tIss)}`)
           if (!sIss.length && p7) checkF(mu.state, t2, `I′ (${mu.desc})`)
+          if (p8) checkCarried(mu.state, t2, `I′ (${mu.desc})`)
           if (!sIss.length && want('P2')) { const l = lossOf(roundTrip(mu.state, m, 'forward')); if (l.length) fail('P2', `legal I′ (${mu.desc}) does not come back: ${l.join('; ')}`) }
         }
       }
@@ -703,6 +745,53 @@ function check(model, seed, sur) {
     fail('crash', err.stack?.split('\n').slice(0, 4).join(' | '))
   }
   return out
+}
+
+// ── P8: carried constraints ─────────────────────────────────────────────────
+// The entries of a schema (the Constraints tab's formulas) that can be
+// evaluated, and a function giving, for a pair (state of S, state of T), the
+// carried constraints whose truth differs from their sources' (null when the
+// pair breaks a constraint that is not carried, so that P8 says nothing).
+function evaluable(state, schemaId) {
+  const out = []
+  for (const e of entriesOf(state, schemaId)) {
+    if (e.possible || !e.formula || e.formula.t === 'obligatory') continue
+    try { out.push({ ...e, rule: formulaToRule(e.formula) }) } catch { /* not evaluable */ }
+  }
+  return out
+}
+const p8Stats = { pairs: 0, skipped: 0, compared: 0, broken: 0 }
+function carriedTruth(st, S, T, carried) {
+  const sEntries = evaluable(st, S), tEntries = evaluable(st, T)
+  const keys = new Set(carried.map(c => c.carriedFrom.key))
+  const carriedIds = new Set(carried.map(c => c.id))
+  const truth = (state, entries) => {
+    const ev = makePopulationEvaluator(state)
+    const out = new Map()
+    for (const e of entries) {
+      let r
+      try { r = ev.closedFormula(e.rule) } catch { continue }
+      if (r.error) continue
+      out.set(e.key, { holds: !!r.holds, e })
+    }
+    return out
+  }
+  return (sState, tState) => {
+    const ts = truth(sState, sEntries), tt = truth(tState, tEntries)
+    p8Stats.pairs++
+    if ([...ts.values()].some(x => !x.holds && !keys.has(x.e.key)) || [...tt.values()].some(x => !x.holds && !carriedIds.has(x.e.elementId))) { p8Stats.skipped++; return null }
+    const out = []
+    for (const c of carried) {
+      const src = ts.get(c.carriedFrom.key)
+      const mine = [...tt.values()].filter(x => x.e.elementId === c.id)
+      if (!src || !mine.length) continue
+      const holds = mine.every(x => x.holds)
+      p8Stats.compared++
+      if (!src.holds) p8Stats.broken++
+      if (holds !== src.holds) out.push(`${c.carriedFrom.text} ${src.holds ? 'holds' : 'is broken'} in S, its translation ${c.name || c.constraintType} ${holds ? 'holds' : 'is broken'} in T`)
+    }
+    return out
+  }
 }
 
 // ── P5: PostgreSQL ──────────────────────────────────────────────────────────
@@ -821,6 +910,7 @@ for (let run = 0; run < RUNS; run++) {
   }
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
+if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {
   const small = prop === 'crash' || !SHRINK ? { d: f.d, pop: f.pop } : shrink(f.d, f.pop, f.seed, prop)
