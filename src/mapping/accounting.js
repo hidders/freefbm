@@ -366,7 +366,18 @@ function issuesOf(w, pops, constraintId) {
   const formulas = constraints.filter(isFormulaConstraint)
   const formulaIssues = formulas.length ? formulaConstraintPopulationIssues({ ...data, facts: w.els.facts, constraints: w.els.constraints }, formulas) : []
   return [...computePopulationIssues(data), ...formulaIssues]
-    .filter(i => !NOISE.has(i.kind) && !onNull(i))
+    .filter(i => !NOISE.has(i.kind) && !onNull(i) && !flagRowIssue(w, i))
+}
+
+// A flag column (true where its table rule's query matches, else false) has
+// one value in every row by its rule: the run leaves it out, so a missing
+// or repeated value of its row role is no break.
+function flagRowIssue(w, i) {
+  if (i.kind !== 'mandatoryRoleNotPlayed' && i.kind !== 'uniquenessViolation') return false
+  const f = w.ctx.factById.get(i.factId)
+  if (!f?.tableRuleId) return false
+  const t = w.ctx.objectTypes.find(o => (o.tableRules ?? []).some(r => r.id === f.tableRuleId))
+  return t?.tableRules.find(r => r.id === f.tableRuleId)?.head?.[f.id]?.k === 'flag'
 }
 
 // The key of the constraint an issue is about, as formalise names entries.
