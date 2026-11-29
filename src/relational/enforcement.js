@@ -83,11 +83,19 @@ export function planEnforcement(state, schemaId, settings0 = null) {
   // that are not a key, which SQL refuses), from their formulas.
   const views = tableViews(state, model, typeSql)
   const isView = (id) => views.get(id)?.kind === 'view'
-  const badFks = model.fks.filter(fk => !isKey(fk.toTable, fk.to))
+  // A foreign key into a view or a derived column is one too (SQL refuses
+  // it; Rmap makes them for the members of a derived subtype).
+  const storedCols = (t, cols) => !isView(t.id) && cols.every(c => !views.get(t.id)?.derivedCols?.has(c.fact.id))
+  const asAssertion = (fk) => !isKey(fk.toTable, fk.to) || !storedCols(fk.fromTable, fk.from) || !storedCols(fk.toTable, fk.to)
+  const badFks = model.fks.filter(asAssertion)
+  const fkNote = (c) => {
+    const fk = model.fks.find(x => x.constraintId === c.id)
+    return fk && !isKey(fk.toTable, fk.to) ? 'its referenced columns are not a key' : 'it is about a view or a derived column'
+  }
   const assertionSources = dialect(() => [
     ...constraintsAsSql(state, model).map(x => ({ ...x, prefix: 'as' })),
     ...(badFks.length ? constraintsAsSql(state, { ...model, unwritten: badFks.map(fk => state.constraints.find(c => c.id === fk.constraintId)).filter(Boolean) })
-      .map(x => ({ ...x, prefix: 'fk', note: 'its referenced columns are not a key' })) : []),
+      .map(x => ({ ...x, prefix: 'fk', note: fkNote(x.c) })) : []),
   ])
   // Constraints the relational view has as a CHECK that this dialect can't
   // write as one (they are assertions here).
@@ -100,7 +108,7 @@ export function planEnforcement(state, schemaId, settings0 = null) {
     if (o.kind === 'check' && notChecks.has(o.members?.[0])) continue
     if (o.kind === 'foreignKey') {
       const fk = model.fks.find(x => `fk:${x.constraintId}` === o.rmId)
-      if (fk && !isKey(fk.toTable, fk.to)) continue   // an assertion, below
+      if (fk && asAssertion(fk)) continue   // an assertion, below
     }
     // A CHECK written from a constraint with no table form is a rewrite.
     const rewritten = o.kind === 'check' && unwrittenIds.has(o.members?.[0])

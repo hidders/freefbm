@@ -118,7 +118,7 @@ C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
 C9 & objectified fact type identified through its link fact types & proved \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
-C13 & derived elements & fact types as views: tested (P6, P7) \\
+C13 & derived elements & fact types and subtypes as views: tested (P6, P7) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -1041,9 +1041,17 @@ reduces $M^s$ to $M$ instead.
     \texttt{rmap.js} now places a fully derived fact type of two or more
     roles where its stored form would go and writes its table or column as
     such a view; P6 checks the placement against the specification and P7
-    that the view's rows are $\Fwd$ of the population $S$ derives. Not yet
-    covered: derived unaries, derived entity types, and constraints over
-    views.
+    that the view's rows are $\Fwd$ of the population $S$ derives. A fully
+    derived subtype $D$ that inherits its identifier from stored
+    supertypes (a \emph{view type}) gets the view $d$ of its members, its
+    stored fact types go to a table $d\_\mathit{base}$ keyed like $d$ (a
+    row for each member playing one of them, foreign keys to the stored
+    supertypes' tables), and the foreign key from $d\_\mathit{base}$ to
+    $d$, like every foreign key to $d$, is the membership assertion
+    $\forall \bar k\,(d\_\mathit{base}(\bar k, \dots) \to d(\bar k))$;
+    $\Fwd$ and $\Bwd$ split and join $D$'s rows accordingly, and P6 and P7
+    test it. Not yet covered: derived unaries, other derived entity types,
+    mandatory roles of view types, and constraints over views.
   \item \emph{The code.} The proof is about Definition~\ref{def:rmap}.
     That \texttt{rmap.js} implements it is what
     \texttt{scripts/rmap-property-check.mjs} tests (P1: $\Fwd$ gives an

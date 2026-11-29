@@ -34,10 +34,13 @@
 //       break only carried constraints, it holds in T exactly when its source
 //       holds in S (Lemma lem:unfold)
 //
-// P6 and P7 skip schemas outside the proof's scope (derived entity types, and
-// objectified fact types with an identifier of their own or in subtype links).
-// Fully derived binaries (copies, selections by a constant, joins through an
-// entity type) are generated unless --no-derived.
+// P6 and P7 skip schemas outside the proof's scope (derived entity types
+// other than view types, and objectified fact types with an identifier of
+// their own or in subtype links). Fully derived binaries (copies, selections
+// by a constant, joins through an entity type) and fully derived subtypes of
+// stored entity types (view types: the members playing a fact type with a
+// value, with stored attributes and references of their own) are generated
+// unless --no-derived.
 //
 // Σ is judged by population validation (resultIssues), which
 // scripts/population-coverage-check.mjs checks against the formulas. A failing
@@ -293,6 +296,70 @@ function genDerived(d, r) {
   return out
 }
 
+// Fully derived subtypes (step 3 of the derived-elements design): D of an
+// entity type E that inherits E's identifier, its members the instances of
+// E playing role 0 of a binary f (with a given value, when the other player
+// is a value type). D plays fact types of its own: an attribute (functional,
+// in D's stored part, or many-to-many, a table of its own) or a reference
+// to it from another entity type. Their tuples are drawn for D's members of
+// the population, which this adds to.
+function genDerivedTypes(d, pop, r) {
+  const out = { dsubs: [], dfacts: [] }
+  if (!r.chance(0.5)) return out
+  const isEnt = (id) => d.entities.some(e => e.id === id && !e.ownId)
+  const srcs = d.facts.filter(f => f.players.length === 2 && !f.objectified && isEnt(f.players[0]) && !objectifiedOf(d, f.players[1]))
+  if (!srcs.length) return out
+  const facts = pop.factPopulations, pops = pop.populations
+  const n = r.int(1, 2)
+  for (let k = 0; k < n; k++) {
+    const f = r.pick(srcs)
+    const E = f.players[0], other = f.players[1]
+    const isValue = d.values.some(v => v.id === other)
+    const ts = facts[f.id] ?? []
+    const value = isValue && ts.length && r.chance(0.6) ? r.pick(ts)[1] : null
+    const D = { id: `ot_D${k}`, name: `D${k}`, super: E, src: f.id, other, value }
+    out.dsubs.push(D)
+    const members = [...new Map(ts.filter(t => value == null || key(t[1]) === key(value)).map(t => [key(t[0]), t[0]])).values()]
+    const m = r.int(1, 2)
+    for (let j = 0; j < m; j++) {
+      const id = `h${k}${j}`
+      const kind = r.pick(['attr', 'attr', 'ref'])
+      let g
+      if (kind === 'attr') {
+        const vt = `vt_VD${k}${j}`
+        d.values.push({ id: vt, name: `VD${k}${j}`, dt: INT })
+        g = { id, kind, players: [D.id, vt], ucs: r.chance(0.7) ? [[0]] : [[0, 1]], mandatory: [false, false] }
+        const tuples = []
+        for (const x of members) for (const v of ['1', '2', '3']) {
+          if (!r.chance(0.4)) continue
+          if (g.ucs.some(u => tuples.some(t => u.every(i => key(t[i]) === key(i ? v : x))))) continue
+          tuples.push([x, v])
+        }
+        facts[id] = tuples
+        for (const t of tuples) { pops[vt] = pops[vt] ?? []; if (!pops[vt].includes(t[1])) pops[vt].push(t[1]) }
+      } else {
+        const ents = d.entities.filter(e => !objectifiedOf(d, e.id))
+        if (!ents.length) continue
+        const E2 = r.pick(ents)
+        g = { id, kind, players: [E2.id, D.id], ucs: [[0]], mandatory: [false, false] }
+        const tuples = []
+        if (members.length) for (const y of Object.values(pop.objs[E2.id] ?? {})) if (r.chance(0.5)) tuples.push([y, r.pick(members)])
+        facts[id] = tuples
+      }
+      out.dfacts.push(g)
+    }
+  }
+  return out
+}
+
+// A derived subtype as an object type of the model, with its rule.
+function derivedSubtype(D) {
+  const body = { t: 'fact', factId: D.src, args: ['subject', 'v'] }
+  const rule = { t: 'exists', v: { id: 'v', typeId: D.other }, body: D.value == null ? body
+    : { t: 'and', args: [body, { t: 'vcmp', op: '≈', left: { t: 'var', id: 'v' }, right: { t: 'const', text: String(D.value) } }] } }
+  return { id: D.id, kind: 'entity', name: D.name, x: 0, y: 0, schemaId: S, derivation: 'derived', derivationRule: rule }
+}
+
 // A derived binary as a fact type of the model, its rule over its sources.
 function derivedFactType(d, g, role) {
   const rv = (k) => `role:${g.id}_r${k}`
@@ -365,8 +432,12 @@ function toModel(d, pop) {
     }
     e.supers.forEach((s, k) => subtypes.push({ id: `st_${e.id}_${k}`, kind: 'subtype', subId: e.id, superId: s, inheritsPreferredIdentifier: !e.ownId && k === 0, schemaId: S }))
   }
-  const name = (id) => d.entities.find(e => e.id === id)?.name ?? d.values.find(v => v.id === id)?.name ?? (objectifiedOf(d, id) ? `O${id}` : id)
-  for (const f of d.facts) {
+  for (const D of d.dsubs ?? []) {
+    objectTypes.push(derivedSubtype(D))
+    subtypes.push({ id: `st_${D.id}_0`, kind: 'subtype', subId: D.id, superId: D.super, inheritsPreferredIdentifier: true, schemaId: S })
+  }
+  const name = (id) => d.entities.find(e => e.id === id)?.name ?? (d.dsubs ?? []).find(e => e.id === id)?.name ?? d.values.find(v => v.id === id)?.name ?? (objectifiedOf(d, id) ? `O${id}` : id)
+  for (const f of [...d.facts, ...(d.dfacts ?? [])]) {
     const words = f.kind === 'unary' ? ['', `is p${f.id}`] : f.players.length === 2 ? ['', `r${f.id}`, ''] : ['', `r${f.id}`, 'with', '']
     factTypes.push({ id: f.id, kind: 'fact', x: 0, y: 0, arity: f.players.length, schemaId: S,
       roles: f.players.map((p, k) => role(`${f.id}_r${k}`, p, { mandatory: !!f.mandatory[k], roleName: f.players.length > 1 && f.players.filter(q => q === p).length > 1 ? `${name(p).toLowerCase()}${k}` : '' })),
@@ -733,8 +804,10 @@ function check(model, seed, sur) {
     // P7: the runs are F and G of the proof (Section 5), up to σ.
     const opts = { surrogates: sur?.mode ?? 'never', overrides: sur?.overrides ?? {} }
     let sp = null, code = null
-    if ((want('P6') || want('P7')) && !spec.outOfScope(st, S)) {
-      try { sp = spec.specRmap(st, S, opts) } catch (err) {
+    const why = (want('P6') || want('P7')) && spec.outOfScope(st, S)
+    if (why) scopeStats.out[why] = (scopeStats.out[why] ?? 0) + 1
+    if ((want('P6') || want('P7')) && !why) {
+      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++ } catch (err) {
         if (!/not well-formed/.test(err.message)) throw err
         // A schema the generator made that is not well-formed (item own of
         // Definition 2): fine when Generate tables warns about it too.
@@ -854,6 +927,7 @@ function evaluable(state, schemaId) {
   return out
 }
 const p8Stats = { pairs: 0, skipped: 0, compared: 0, broken: 0 }
+const scopeStats = { viewTypes: 0, out: {} }
 function carriedTruth(st, S, T, carried) {
   const sEntries = evaluable(st, S), tEntries = evaluable(st, T)
   const keys = new Set(carried.map(c => c.carriedFrom.key))
@@ -945,10 +1019,12 @@ function shrink(d, pop, seed, prop) {
     changed = false
     const tries = []
     ;(cur.d.derived ?? []).forEach((g0, i) => (cur.d.derived ?? []).some(g => g.src.includes(g0.id)) || tries.push(() => { const x = clone(cur); x.d.derived.splice(i, 1); return x }))
-    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
+    ;(cur.d.dfacts ?? []).forEach((g0, i) => tries.push(() => { const x = clone(cur); x.d.dfacts.splice(i, 1); delete x.pop.factPopulations[g0.id]; return x }))
+    ;(cur.d.dsubs ?? []).forEach((D, i) => (cur.d.dfacts ?? []).some(g => g.players.includes(D.id)) || tries.push(() => { const x = clone(cur); x.d.dsubs.splice(i, 1); return x }))
+    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dsubs ?? []).some(D => D.src === f0.id) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
     ;(cur.d.ext ?? []).forEach((_, i) => tries.push(() => { const x = clone(cur); x.d.ext.splice(i, 1); return x }))
     cur.d.entities.forEach((e, i) => {
-      if (cur.d.entities.some(o => o.supers.includes(e.id) || o.composite?.partEntity === e.id) || [...cur.d.facts, ...(cur.d.derived ?? [])].some(f => f.players.includes(e.id))) return
+      if (cur.d.entities.some(o => o.supers.includes(e.id) || o.composite?.partEntity === e.id) || [...cur.d.facts, ...(cur.d.derived ?? []), ...(cur.d.dfacts ?? [])].some(f => f.players.includes(e.id)) || (cur.d.dsubs ?? []).some(D => D.super === e.id)) return
       tries.push(() => { const x = clone(cur); x.d.entities.splice(i, 1); delete x.pop.populations[e.id]; delete x.pop.objs[e.id]; for (const k of Object.keys(x.pop.factPopulations)) if (k.startsWith(`${e.id}_`)) delete x.pop.factPopulations[k]; return x })
     })
     for (const [fid, ts] of Object.entries(cur.pop.factPopulations)) ts.forEach((_, i) => {
@@ -992,6 +1068,7 @@ for (let run = 0; run < RUNS; run++) {
   d.sur = { mode: SURROGATES ?? r.pick(['never', 'never', 'composite', 'always']), overrides: {} }
   for (const e of d.entities) if (!e.supers.length && r.chance(0.15)) d.sur.overrides[e.id] = r.chance(0.5)
   d.derived = DERIVED ? genDerived(d, rng(seed * 6007 + 11)) : []
+  Object.assign(d, DERIVED ? genDerivedTypes(d, pop, rng(seed * 7001 + 5)) : { dsubs: [], dfacts: [] })
   // --save: every generated schema S with its population, as seed<n>.ffbm.
   if (SAVE) fs.writeFileSync(path.join(OUT, `seed${seed}.ffbm`), JSON.stringify(toModel(d, pop), null, 1))
   const t1 = Date.now()
@@ -1005,6 +1082,7 @@ for (let run = 0; run < RUNS; run++) {
   }
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
+if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
 if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {
