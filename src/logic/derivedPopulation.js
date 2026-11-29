@@ -90,8 +90,21 @@ export function makePopulationEvaluator(rawData) {
   // Types whose instances are not limited to their population (the value
   // types of a view's target, mapping/views.js): a variable of one is bound
   // by ≈ to a value bound already, and not enumerated.
-  const openTypes = rawData?.openTypes ?? null
   const { objectTypes = [], facts = [], subtypes = [], constraints = [], populations = {}, factPopulations = {}, nestedEntityMappings = {} } = data
+  // So are the value types of the reference values of a fully derived
+  // entity type (a view's key columns, relational/rmap.js): its rule gives
+  // their values, which need not be stored ones.
+  const openTypes = (() => {
+    const out = new Set(rawData?.openTypes ?? [])
+    for (const ot of objectTypes) {
+      if (ot.derivation !== 'derived' || directSupertypes(ot.id, subtypes).length) continue
+      for (const p of referenceParts(ot.id, data) ?? []) {
+        const t = objectTypes.find(o => o.id === p.typeId)
+        if (t?.kind === 'value') out.add(p.typeId)
+      }
+    }
+    return out.size ? out : null
+  })()
   const { ctx, graph } = schemaLookups(data)
   const tuplesOf = factTupleSource(data)
   const otById = new Map(objectTypes.map(o => [o.id, o]))
@@ -883,6 +896,10 @@ export function withDerivedPopulations(data, report = null) {
     if (p.error) { report?.errors?.set(ot.id, String(p.error?.message ?? p.error)); continue }
     if (p.instances.length) populations[ot.id] = p.instances
     else delete populations[ot.id]
+    // Its reference values join their value types, as an entered
+    // instance's would.
+    if (!directSupertypes(ot.id, data.subtypes ?? []).length)
+      for (const c of p.instances) propagateValueToPlayer(populations, factPopulations, ot.id, c, pctx, true)
   }
   for (const f of derivedFacts) {
     const r = ev.derivedFact(f.id)

@@ -564,6 +564,10 @@ export function prepareRun(state, mapping, direction = 'forward', { check = true
   const rules = []
   for (const [k, r] of mapping.rules.entries()) {
     const name = r.name || `Rule ${k + 1}`
+    // A rule between derived elements (Rmap's views) holds by their rules:
+    // the populations a run builds are the stored ones, and the derived ones
+    // are computed from them.
+    if (r.derived) { rules.push({ id: r.id, name, skipped: true }); continue }
     const fromSide = expandSide(asSide(r[from]), ctxs[from])
     const toSide = expandSide(asSide(r[to]), ctxs[to])
     if (!(fromSide.atoms ?? []).length || !(toSide.atoms ?? []).length) {

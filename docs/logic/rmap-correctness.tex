@@ -118,7 +118,7 @@ C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
 C9 & objectified fact type identified through its link fact types & proved \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
-C13 & derived elements & out of scope (not stored) \\
+C13 & derived elements & fact types as views: tested (P6, P7) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -1038,6 +1038,12 @@ reduces $M^s$ to $M$ instead.
     constraints over them over the views (the Claude doc ``Rmap for derived
     elements: views and constraints over them''). The proof extends through
     Lemma~\ref{lem:unfold}: a view's query is $\tau$ of its element's rule.
+    \texttt{rmap.js} now places a fully derived fact type of two or more
+    roles where its stored form would go and writes its table or column as
+    such a view; P6 checks the placement against the specification and P7
+    that the view's rows are $\Fwd$ of the population $S$ derives. Not yet
+    covered: derived unaries, derived entity types, and constraints over
+    views.
   \item \emph{The code.} The proof is about Definition~\ref{def:rmap}.
     That \texttt{rmap.js} implements it is what
     \texttt{scripts/rmap-property-check.mjs} tests (P1: $\Fwd$ gives an

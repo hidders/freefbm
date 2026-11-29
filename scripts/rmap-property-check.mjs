@@ -26,14 +26,18 @@
 //       scripts/rmap-spec.mjs, independently of rmap.js)
 //   P7  the runs are the proof's constructions: run(I) = F(I) and
 //       back(J′) = G(J′) for I, legal mutations I′ and legal mutated
-//       images J′, up to σ (surrogates read as their natural keys)
+//       images J′, up to σ (surrogates read as their natural keys); both
+//       sides read with their derived populations, so the rows of a view
+//       (a derived fact type's table or column) are F of what S derives
 //   P8  each carried constraint (Keep every constraint) is its source: on
 //       (I, run(I)), (I′, run(I′)) and (back(J′), J′), with mutations that
 //       break only carried constraints, it holds in T exactly when its source
 //       holds in S (Lemma lem:unfold)
 //
-// P6 and P7 skip schemas outside the proof's scope (derived elements, and
+// P6 and P7 skip schemas outside the proof's scope (derived entity types, and
 // objectified fact types with an identifier of their own or in subtype links).
+// Fully derived binaries (copies, selections by a constant, joins through an
+// entity type) are generated unless --no-derived.
 //
 // Σ is judged by population validation (resultIssues), which
 // scripts/population-coverage-check.mjs checks against the formulas. A failing
@@ -45,7 +49,7 @@
 // role.
 //
 //   node scripts/rmap-property-check.mjs [--runs N] [--seed S] [--mutations K]
-//        [--no-equivalence] [--pg] [--out DIR] [--only P1,P2,…] [--save] [--no-shrink] [--surrogates never|composite|always] [--verbose]
+//        [--no-equivalence] [--pg] [--out DIR] [--only P1,P2,…] [--save] [--no-shrink] [--surrogates never|composite|always] [--no-derived] [--verbose]
 
 import fs from 'node:fs'
 import os from 'node:os'
@@ -67,6 +71,7 @@ const SAVE = flag('save')
 const VERBOSE = flag('verbose')
 const SHRINK = !flag('no-shrink')
 const SURROGATES = opt('surrogates', null)   // never | composite | always (else random per seed)
+const DERIVED = !flag('no-derived')
 
 const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
 const load = (p) => server.ssrLoadModule(p)
@@ -80,7 +85,7 @@ const { identifiedRoles } = await load('/src/utils/independence.js')
 const spec = await load('/scripts/rmap-spec.mjs')
 const { entriesOf } = await load('/src/mapping/accounting.js')
 const { formulaToRule } = await load('/src/logic/formulaToRule.js')
-const { makePopulationEvaluator } = await load('/src/logic/derivedPopulation.js')
+const { makePopulationEvaluator, withDerivedPopulations } = await load('/src/logic/derivedPopulation.js')
 
 // ── Random numbers (reproducible) ───────────────────────────────────────────
 function rng(seed) {
@@ -240,6 +245,74 @@ function inRanges(specs, v) {
     : s.type === 'range' ? Number(v) >= Number(s.lower) && Number(v) <= Number(s.upper)
     : s.type === 'lower' ? Number(v) >= Number(s.lower) : true)
 }
+// Fully derived binaries (Rmap places them as views): a copy of a stored
+// binary (its roles maybe swapped), a selection of one by a value, or a join
+// of two along a shared player (one may be derived itself). Uniqueness
+// constraints only where the rule implies them. Drawn with their own random
+// numbers, after the rest, so a seed keeps its schema and population.
+function genDerived(d, r) {
+  const out = []
+  const isObj = (id) => !!objectifiedOf(d, id)
+  const base = d.facts.filter(f => f.players.length === 2 && !f.objectified && !f.players.some(isObj))
+  if (!base.length || !r.chance(0.5)) return out
+  const n = r.int(1, 3)
+  for (let k = 0; k < n; k++) {
+    const id = `g${k}`
+    const pool = [...base, ...out]
+    const kind = r.pick(['copy', 'select', 'join', 'join'])
+    const g = r.pick(pool)
+    const funcs = (f) => [0, 1].map(i => (f.ucs ?? []).some(u => u.length === 1 && u[0] === i))
+    if (kind === 'copy') {
+      const swap = r.chance(0.4)
+      const pl = swap ? [g.players[1], g.players[0]] : [...g.players]
+      const fu = funcs(g); const fn = swap ? [fu[1], fu[0]] : fu
+      out.push({ id, kind, src: [g.id], swap, players: pl, ucs: fn[0] || fn[1] ? [0, 1].filter(i => fn[i]).map(i => [i]) : [[0, 1]] })
+    } else if (kind === 'select') {
+      const vi = g.players.findIndex(p => d.values.some(v => v.id === p))
+      if (vi < 0) continue
+      const vt = d.values.find(v => v.id === g.players[vi])
+      const c = vt.dt.datatypeId === 'integer' ? r.pick(['1', '2']) : r.pick(['a', 'b'])
+      const fu = funcs(g)
+      out.push({ id, kind, src: [g.id], vi, value: c, players: [...g.players], ucs: fu[0] || fu[1] ? [0, 1].filter(i => fu[i]).map(i => [i]) : [[0, 1]] })
+    } else {
+      // g(x, y), h(y, z) for some orientation of each.
+      const opts = []
+      for (const h of pool) for (const i of [0, 1]) for (const j of [0, 1]) {
+        if (h === g && i === j) continue
+        if (g.players[1 - i] === h.players[j] && d.entities.some(e => e.id === h.players[j])) opts.push({ h, i, j })
+      }
+      if (!opts.length) continue
+      const { h, i, j } = r.pick(opts)
+      // f(x, z) with x at g's role i and z at h's other role; functional in
+      // x when g is functional from i and h from j.
+      const fx = (g.ucs ?? []).some(u => u.length === 1 && u[0] === i) && (h.ucs ?? []).some(u => u.length === 1 && u[0] === j)
+      const fz = (g.ucs ?? []).some(u => u.length === 1 && u[0] === 1 - i) && (h.ucs ?? []).some(u => u.length === 1 && u[0] === 1 - j)
+      out.push({ id, kind, src: [g.id, h.id], i, j, players: [g.players[i], h.players[1 - j]], ucs: fx || fz ? [...(fx ? [[0]] : []), ...(fz ? [[1]] : [])] : [[0, 1]] })
+    }
+  }
+  return out
+}
+
+// A derived binary as a fact type of the model, its rule over its sources.
+function derivedFactType(d, g, role) {
+  const rv = (k) => `role:${g.id}_r${k}`
+  const players = g.players
+  let body, extraVars = []
+  const srcPlayers = (fid) => (d.facts.find(f => f.id === fid) ?? d.derived.find(f => f.id === fid)).players
+  if (g.kind === 'copy') body = { t: 'fact', factId: g.src[0], args: g.swap ? [rv(1), rv(0)] : [rv(0), rv(1)] }
+  else if (g.kind === 'select') body = { t: 'and', args: [{ t: 'fact', factId: g.src[0], args: [rv(0), rv(1)] }, { t: 'vcmp', op: '≈', left: { t: 'var', id: rv(g.vi) }, right: { t: 'const', text: String(g.value) } }] }
+  else {
+    const mid = srcPlayers(g.src[0])[1 - g.i]
+    extraVars = [{ id: 'y', typeId: mid }]
+    const ga = [null, null]; ga[g.i] = rv(0); ga[1 - g.i] = 'y'
+    const ha = [null, null]; ha[g.j] = 'y'; ha[1 - g.j] = rv(1)
+    body = { t: 'and', args: [{ t: 'fact', factId: g.src[0], args: ga }, { t: 'fact', factId: g.src[1], args: ha }] }
+  }
+  return { id: g.id, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S, derivation: 'derived', derivationRule: { body, extraVars, terms: {} },
+    roles: players.map((p, k) => role(`${g.id}_r${k}`, p, { roleName: players[0] === players[1] ? `${k ? 'b' : 'a'}${k}` : '' })),
+    readingParts: ['', `d${g.id}`, ''], uniqueness: g.ucs.map((u, k) => ({ id: `${g.id}_u${k}`, roles: u })) }
+}
+
 const okValue = (d, vtId, roleKey, v) => inRanges(d.ranges?.vt?.[vtId], v) && inRanges(d.ranges?.role?.[roleKey], v)
 
 const objectifiedOf = (d, id) => d.facts.find(f => f.id === id && f.objectified)
@@ -300,6 +373,7 @@ function toModel(d, pop) {
       readingParts: words, uniqueness: f.ucs.map((u, k) => ({ id: `${f.id}_u${k}`, roles: u })),
       ...(f.objectified ? { objectified: true, objectifiedKind: 'entity', objectifiedName: `O${f.id}`, isIndependent: !!f.independent, objectifiedIdentifier: f.identifier ?? null } : {}) })
   }
+  for (const g of d.derived ?? []) factTypes.push(derivedFactType(d, g, role))
   for (const x of d.ext ?? []) externalConstraints.push({ id: x.id, kind: 'constraint', constraintType: x.type, x: 0, y: 0, schemaId: S,
     sequences: x.seqs.map(q => q.map(({ fid, i }) => ({ kind: 'role', factId: fid, roleIndex: i }))), queries: x.seqs.map(() => null),
     targetObjectTypeId: x.target ?? null, isPreferredIdentifier: false, frequency: null,
@@ -672,8 +746,8 @@ function check(model, seed, sur) {
       if (sp && want('P6')) { const d = spec.compareRmap(sp, code); if (d.length) { fail('P6', `code ≠ spec: ${d.slice(0, 6).join('; ')}${d.length > 6 ? ` (+${d.length - 6})` : ''}`); sp = null } }
     }
     const p7 = sp && want('P7')
-    const checkF = (s1, t1, what) => { const d = spec.rowsDiff(spec.F(sp, s1), spec.image(sp, code, t1, T)); if (d.length) fail('P7', `${what}: run there ≠ F: ${d.join('; ')}`) }
-    const checkG = (t1, s1, what) => { const d = spec.setDiff('S', spec.G(sp, spec.image(sp, code, t1, T)), spec.canonS(sp, s1)); if (d.length) fail('P7', `${what}: run back ≠ G: ${d.join('; ')}`) }
+    const checkF = (s1, t1, what) => { s1 = withDerivedPopulations(s1); t1 = withDerivedPopulations(t1); const d = spec.rowsDiff(spec.F(sp, s1), spec.image(sp, code, t1, T)); if (d.length) fail('P7', `${what}: run there ≠ F: ${d.join('; ')}`) }
+    const checkG = (t1, s1, what) => { s1 = withDerivedPopulations(s1); t1 = withDerivedPopulations(t1); const d = spec.setDiff('S', spec.G(sp, spec.image(sp, code, t1, T)), spec.canonS(sp, s1)); if (d.length) fail('P7', `${what}: run back ≠ G: ${d.join('; ')}`) }
     if (p7) { checkF(st, st, 'I'); checkG(st, st, 'J = image of I') }
     if (want('P1')) { const iss = resultIssues(st, T); if (iss.length) fail('P1', `image breaks Σ_T: ${brief(iss)}`) }
     if (want('P2')) { const rt = roundTrip(st, m, 'forward'); const l = lossOf(rt); if (l.length) fail('P2', `S → T → S differs: ${l.join('; ')}`) }
@@ -870,10 +944,11 @@ function shrink(d, pop, seed, prop) {
   for (let changed = true, rounds = 0; changed && rounds < 20; rounds++) {
     changed = false
     const tries = []
-    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
+    ;(cur.d.derived ?? []).forEach((g0, i) => (cur.d.derived ?? []).some(g => g.src.includes(g0.id)) || tries.push(() => { const x = clone(cur); x.d.derived.splice(i, 1); return x }))
+    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
     ;(cur.d.ext ?? []).forEach((_, i) => tries.push(() => { const x = clone(cur); x.d.ext.splice(i, 1); return x }))
     cur.d.entities.forEach((e, i) => {
-      if (cur.d.entities.some(o => o.supers.includes(e.id) || o.composite?.partEntity === e.id) || cur.d.facts.some(f => f.players.includes(e.id))) return
+      if (cur.d.entities.some(o => o.supers.includes(e.id) || o.composite?.partEntity === e.id) || [...cur.d.facts, ...(cur.d.derived ?? [])].some(f => f.players.includes(e.id))) return
       tries.push(() => { const x = clone(cur); x.d.entities.splice(i, 1); delete x.pop.populations[e.id]; delete x.pop.objs[e.id]; for (const k of Object.keys(x.pop.factPopulations)) if (k.startsWith(`${e.id}_`)) delete x.pop.factPopulations[k]; return x })
     })
     for (const [fid, ts] of Object.entries(cur.pop.factPopulations)) ts.forEach((_, i) => {
@@ -916,6 +991,7 @@ for (let run = 0; run < RUNS; run++) {
   // its population, so that a seed gives the same schema as before.)
   d.sur = { mode: SURROGATES ?? r.pick(['never', 'never', 'composite', 'always']), overrides: {} }
   for (const e of d.entities) if (!e.supers.length && r.chance(0.15)) d.sur.overrides[e.id] = r.chance(0.5)
+  d.derived = DERIVED ? genDerived(d, rng(seed * 6007 + 11)) : []
   // --save: every generated schema S with its population, as seed<n>.ffbm.
   if (SAVE) fs.writeFileSync(path.join(OUT, `seed${seed}.ffbm`), JSON.stringify(toModel(d, pop), null, 1))
   const t1 = Date.now()
