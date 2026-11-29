@@ -21,8 +21,11 @@
 // What the spec reads of the ORM2 schema is shared with the app: reference
 // schemes (schemeOf), the identifying fact types (identifyingFactIds),
 // readings of roles, uniqueness and mandatory flags, subtype links.
-// Out of scope (as in the proof): objectified fact types, derived elements,
-// CHECKs other than the all-or-none one, carried constraints.
+// Out of scope (as in the proof): derived elements, objectified fact types
+// with an identifier of their own, in subtype links or as value types, CHECKs
+// other than the all-or-none one, carried constraints. An objectified fact
+// type identified through its link fact types is an entity type (C9) whose
+// id is the fact type's; its instances are its facts.
 
 import { schemeOf } from '/src/mapping/runMapping.js'
 import { findRefMode, findCompositePI, identifyingFactIds } from '/src/utils/refMode.js'
@@ -41,13 +44,20 @@ function schemaOf(state, S) {
   const ot = new Map(objectTypes.map(o => [o.id, o]))
   const fact = new Map(facts.map(f => [f.id, f]))
   const ident = identifyingFactIds(facts, objectTypes, constraints).entity
-  return { S, els, ot, fact, ident, objectTypes, facts, subtypes, constraints }
+  // Objectified fact types: entity types identified through their link fact
+  // types (C9); their id is the fact type's.
+  const nested = new Map(facts.filter(f => f.objectified && !f._link).map(f => [f.id, f]))
+  return { S, els, ot, fact, ident, nested, objectTypes, facts, subtypes, constraints }
 }
 
 // Why the spec does not apply to a schema (null when it does).
 export function outOfScope(state, S) {
   const sc = schemaOf(state, S)
-  if (sc.facts.some(f => f.objectified)) return 'objectified fact types'
+  for (const f of sc.nested.values()) {
+    if (f.objectifiedKind === 'value') return 'objectified fact types as value types'
+    if (findRefMode(f, sc.facts, sc.objectTypes) || findCompositePI(f, sc.facts, sc.objectTypes, sc.constraints)) return 'objectified fact types with an identifier of their own'
+    if (sc.subtypes.some(l => l.subId === f.id || l.superId === f.id)) return 'objectified fact types in subtype links'
+  }
   if (sc.facts.some(f => f.derivation === 'derived' || f.derivationRule) || sc.objectTypes.some(o => o.derivation)) return 'derived elements'
   return null
 }
@@ -56,9 +66,9 @@ export function outOfScope(state, S) {
 
 export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}) {
   const sc = schemaOf(state, S)
-  const { ot, fact, ident, facts, subtypes } = sc
+  const { ot, fact, ident, facts, subtypes, nested } = sc
   const isValue = (id) => ot.get(id)?.kind === 'value'
-  const isEntity = (id) => ot.get(id)?.kind === 'entity'
+  const isEntity = (id) => ot.get(id)?.kind === 'entity' || nested.has(id)
   const supersOf = (id) => subtypes.filter(s => s.subId === id).map(s => s.superId)
   const subsOf = (id) => subtypes.filter(s => s.superId === id).map(s => s.subId)
 
@@ -70,7 +80,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     if (isValue(id)) return id
     if (krMemo.has(id)) return krMemo.get(id)
     krMemo.set(id, null)
-    let r = hasOwn(id) ? id : null
+    let r = hasOwn(id) || nested.has(id) ? id : null
     if (!r) {
       const link = subtypes.find(s => s.subId === id && s.inheritsPreferredIdentifier !== false && isEntity(s.superId))
       r = link ? kr(link.superId) : null
@@ -80,6 +90,8 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   }
   // The parts of a key root's own identifier: [{ factId, entityRi, ri, player }].
   const partsOf = (X) => {
+    const nf = nested.get(X)
+    if (nf) return nf.roles.map((r, i) => ({ factId: `${X}_il_${i}`, entityRi: 0, ri: 1, player: r.objectTypeId }))
     const sch = schemeOf(X, sc.els)
     if (sch?.kind === 'refMode') return [{ factId: sch.rm.factId, entityRi: 1 - sch.rm.vtRoleIndex, ri: sch.rm.vtRoleIndex, player: sch.rm.vtId }]
     if (sch?.kind === 'composite') return sch.parts.map(p => ({ factId: p.factId, entityRi: p.entityRoleIndex, ri: p.roleIndex, player: fact.get(p.factId)?.roles[p.roleIndex]?.objectTypeId }))
@@ -105,7 +117,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     || (f.preferredUniqueness ?? []).some(u => u.length === 1 && u[0] === i)
   const absorbed = new Map()   // E → [{ f, own, other }]
   const FT = []
-  const stored = facts.filter(f => !ident.has(f.id) && !f.objectified && f.derivation !== 'derived')
+  const stored = facts.filter(f => !ident.has(f.id) && !f.objectified && !f._link && f.derivation !== 'derived')
   for (const f of stored) {
     const players = f.roles.map(r => r.objectTypeId)
     if (players.some(p => !leaves(p))) throw new Error(`not well-formed: a player of ${f.id} has no leaf key`)
@@ -125,8 +137,10 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   const playsIn = new Set()
   for (const f of FT) for (const r of f.roles) playsIn.add(r.objectTypeId)
   for (const list of absorbed.values()) for (const a of list) for (const r of a.f.roles) playsIn.add(r.objectTypeId)
-  for (const o of sc.objectTypes) if (o.kind === 'entity' && kr(o.id) === o.id) for (const p of partsOf(o.id) ?? []) playsIn.add(p.player)
-  const Tab = new Set()
+  const keyRoots = [...sc.objectTypes.filter(o => o.kind === 'entity').map(o => o.id), ...nested.keys()].filter(id => kr(id) === id)
+  for (const X of keyRoots) for (const p of partsOf(X) ?? []) playsIn.add(p.player)
+  // An objectified fact type always has a table: its rows are its facts.
+  const Tab = new Set(nested.keys())
   for (const o of sc.objectTypes) {
     if (o.kind !== 'entity' || !leaves(o.id)) continue
     if (absorbed.has(o.id) || o.isIndependent || supersOf(o.id).length || subsOf(o.id).length || !playsIn.has(o.id)) Tab.add(o.id)
@@ -138,7 +152,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
 
   // ── Surrogates (C12) and held keys ──
   const Sur = new Set()
-  for (const X of Tab) if (kr(X) === X) {
+  for (const X of Tab) if (kr(X) === X && !nested.has(X)) {
     const want = overrides[X] ?? (surrogates === 'always' || (surrogates === 'composite' && n(X) > 1))
     if (want) Sur.add(X)
   }
@@ -222,6 +236,24 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       if (Sur.has(E)) { add([{ m: 'sur', item: { sur: E } }], true); t.pk = ['sur'] }
       const nat = add(colsOfItems('k', N(E)), true)
       if (Sur.has(E)) t.uniques.push(nat.map(c => c.m)); else t.pk = nat.map(c => c.m)
+      const nf = nested.get(E)
+      if (nf) {
+        // C9: keyed by its shortest uniqueness constraint (its identifier
+        // first), the whole key UNIQUE, the others UNIQUE.
+        const ranges = []
+        let from = 0
+        for (const p of partsOf(E)) { const k = H(p.player).length; ranges.push([from, from + k]); from += k }
+        const colsOf = (u) => [...new Set(u)].sort((a, b) => a - b).flatMap(i => nat.slice(...ranges[i]).map(c => c.m))
+        const ucs = [...(nf.objectifiedIdentifier ? [nf.objectifiedIdentifier] : []), ...(nf.preferredUniqueness ?? []), ...(nf.uniqueness ?? []).map(u => u.roles ?? [])].filter(u => u.length)
+        const uc = [...ucs].sort((a, b) => a.length - b.length)[0]
+        if (uc && uc.length < nf.roles.length) { t.pk = colsOf(uc); t.uniques.push(nat.map(c => c.m)) }
+        const same = (a, b) => a.length === b.length && a.every(c => b.includes(c))
+        for (const u of (nf.uniqueness ?? []).map(x => x.roles ?? [])) {
+          if (!u.length || u.length >= nf.roles.length) continue
+          const cols = colsOf(u)
+          if (![t.pk, ...t.uniques].some(k => same(k, cols))) t.uniques.push(cols)
+        }
+      }
       // Part foreign keys.
       let from = 0
       for (const p of partsOf(E)) {
@@ -287,13 +319,20 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   const keyArgs = (E, anchor) => (kr(E) === E ? N(E).map((it, j) => [`k${j}`, itemArg(it, pathsOf(E, anchor))]) : argsFor('k', E, anchor))
   const rules = []
   for (const E of Tab) {
+    const nf = nested.get(E)
+    if (nf) {
+      // R_D: the fact, its players named by their keys.
+      const args = []
+      partsOf(E).forEach((p, i) => H(p.player).forEach(it => args.push(itemArg(it, pathsOf(p.player, `r${i}`)))))
+      rules.push(`fact:${E} ⟺ ${row(tid(E), args.map((a, j) => [`k${j}`, a]))}`)
+    }
     const main = subsOf(E).length || supersOf(E).length ? (supersOf(E).length ? `type:${E}` : 'none') : 'none'
     const args = keyArgs(E, 'x')
     if (ownKey(E)) {
       // The supertypes' key of x: its leaves through R's identifier.
       args.push(...argsFor('s', sr(E), 'x'))
     }
-    rules.push(`${main} ⟺ ${row(tid(E), args)}`)
+    if (!nf) rules.push(`${main} ⟺ ${row(tid(E), args)}`)
     for (const a of absorbed.get(E) ?? []) {
       const f = a.f
       if (a.other == null) {
@@ -307,7 +346,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   }
   for (const f of FT) rules.push(`fact:${f.id} ⟺ ${row(`F:${f.id}`, f.roles.flatMap((r, i) => argsFor(`r${i}:`, r.objectTypeId, `r${i}`)))}`)
 
-  return { S, tables, rules, Tab, Sur, kr, ancestors, supersOf, sr: (D) => (ownKey(D) ? sr(D) : null), leaves, N, H, absorbed, FT, partsOf, ownKey, subtypes, isValue, isEntity, objectTypes: sc.objectTypes, stored }
+  return { S, tables, rules, Tab, Sur, kr, ancestors, supersOf, nested, sr: (D) => (ownKey(D) ? sr(D) : null), leaves, N, H, absorbed, FT, partsOf, ownKey, subtypes, isValue, isEntity, objectTypes: sc.objectTypes, stored }
 }
 
 // ── What rmap.js generated, in the same form ────────────────────────────────
@@ -363,6 +402,7 @@ export function codeRmap(state, S, T, mapping, { surrogates = 'never', overrides
   }
   // Rules → signatures.
   const ident = new Set([...identifyingFactIds(state.facts.filter(f => f.schemaId === S), state.objectTypes.filter(o => o.schemaId === S), state.constraints.filter(c => c.schemaId === S)).entity])
+  for (const f of state.facts) if (f.schemaId === S && f.objectified && !f._link) f.roles.forEach((_, i) => ident.add(`${f.id}_il_${i}`))
   const rules = (mapping.rules ?? []).map(r => ruleSignature(r, ident, colMeaning, problems))
   return { tables, rules, problems, plan, colMeaning }
 }
@@ -512,6 +552,9 @@ export function compareRmap(spec, code) {
 const key = (x) => JSON.stringify(x)
 const sortedRow = (r) => key(Object.keys(r).sort().map(k => [k, r[k]]))
 
+// The instances of type E: for an objectified fact type, its facts.
+const instancesOf = (sp, state, E) => (sp.nested.has(E) ? state.factPopulations?.[E] : state.populations?.[E]) ?? []
+
 // λ of the instance with cell `cell` of type Q.
 function leafValsOf(sp, Q, cell) {
   if (sp.isValue(Q)) return [String(cell)]
@@ -551,7 +594,7 @@ export function F(sp, state) {
   const put = (tid, row) => { if (!out.has(tid)) out.set(tid, new Set()); out.get(tid).add(sortedRow(row)) }
   for (const E of sp.Tab) {
     const X = sp.kr(E)
-    for (const cell of pops[E] ?? []) {
+    for (const cell of instancesOf(sp, state, E)) {
       const lam = leafValsOf(sp, E, cell)
       const row = {}
       if (X === E) {
@@ -638,6 +681,10 @@ export function canonS(sp, state) {
   const pops = state.populations ?? {}, fpops = state.factPopulations ?? {}
   for (const o of sp.objectTypes) if (o.kind === 'entity')
     for (const c of pops[o.id] ?? []) out.add(`E:${o.id}:${key(leafValsOf(sp, o.id, c))}`)
+  for (const [D, f] of sp.nested) for (const t of fpops[D] ?? []) {
+    out.add(`E:${D}:${key(leafValsOf(sp, D, t))}`)
+    out.add(`f:${D}:${key(f.roles.map((r, i) => leafValsOf(sp, r.objectTypeId, t[i])))}`)
+  }
   for (const f of sp.stored) for (const t of fpops[f.id] ?? [])
     out.add(`f:${f.id}:${key(f.roles.map((r, i) => leafValsOf(sp, r.objectTypeId, t[i])))}`)
   for (const l of sp.subtypes) if (l.inheritsPreferredIdentifier === false)
@@ -658,6 +705,14 @@ export function G(sp, rows) {
   const object = (Q, lam) => {
     if (sp.isValue(Q) || !lam) return
     out.add(`E:${Q}:${key(lam)}`)
+    const nf = sp.nested.get(Q)
+    if (nf) {
+      // An objectified fact type's object is a fact of it (C9).
+      const tu = []
+      let at = 0
+      for (const r of nf.roles) { const k = sp.leaves(r.objectTypeId).length; tu.push(lam.slice(at, at + k)); at += k }
+      out.add(`f:${Q}:${key(tu)}`)
+    }
     let from = 0
     for (const p of sp.partsOf(sp.kr(Q)) ?? []) { const k = sp.leaves(p.player).length; object(p.player, lam.slice(from, from + k)); from += k }
   }

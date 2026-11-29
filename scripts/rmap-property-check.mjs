@@ -27,7 +27,8 @@
 //       back(J′) = G(J′) for I, legal mutations I′ and legal mutated
 //       images J′, up to σ (surrogates read as their natural keys)
 //
-// P6 and P7 skip schemas outside the proof's scope (objectified fact types).
+// P6 and P7 skip schemas outside the proof's scope (derived elements, and
+// objectified fact types with an identifier of their own or in subtype links).
 //
 // Σ is judged by population validation (resultIssues), which
 // scripts/population-coverage-check.mjs checks against the formulas. A failing
