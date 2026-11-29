@@ -278,7 +278,25 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const colOf = ({ from, to, sur, roleRanges, ...c }) => c
   // Foreign keys from the surrogate columns among columns holding a natural
   // key to the tables they stand for.
-  const surFks = (t, items, cols) => items.forEach((it, i) => { if (it.sur) t.fks.push({ cols: [cols[i].name], refTypeId: it.sur }) })
+  // Foreign keys from columns holding a type's natural key to the tables of
+  // the parts of its composite identifier: to a part's player when it has a
+  // table (its surrogate column, or the columns of its natural key), else to
+  // the tables of that player's own parts. A table that holds the key of a
+  // type without a table thus refers to every part it can.
+  function partFks(t, typeId, cols) {
+    const sch = ctx.otById.get(typeId)?.kind === 'value' ? null : schemeOf(typeId, els)
+    if (sch?.kind !== 'composite') return
+    const items = heldOf(typeId)
+    let from = 0
+    for (const p of sch.parts) {
+      const player = ctx.factById.get(p.factId)?.roles[p.roleIndex]?.objectTypeId
+      const n = keyOf(player).length
+      const sub = cols.slice(...colRange(items, [from, from + n]))
+      if (entities.has(player)) t.fks.push({ cols: sub.map(c => c.name), refTypeId: player })
+      else partFks(t, player, sub)
+      from += n
+    }
+  }
   // The columns that refer to a player: its surrogate or its natural key.
   const refCols = (typeId) => {
     const e = entities.get(typeId)
@@ -365,18 +383,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
         if (!uc) warn(`${typeName(nf.id)} has no uniqueness constraint; its table is keyed by all its columns`)
       }
       // Parts of the identifier that are entity types with a table: foreign keys.
-      const sch = schemeOf(e.typeId, els)
-      if (sch?.kind === 'composite') {
-        let from = 0
-        for (const p of sch.parts) {
-          const player = ctx.factById.get(p.factId)?.roles[p.roleIndex]?.objectTypeId
-          const n = keyOf(player).length
-          const pe = entities.get(player)
-          if (pe && !entities.get(pe.keyRoot).surrogate) t.fks.push({ cols: nat.slice(...colRange(heldOf(e.typeId), [from, from + n])).map(c => c.name), refTypeId: player })
-          from += n
-        }
-        surFks(t, heldOf(e.typeId), nat)
-      }
+      partFks(t, e.typeId, nat)
       if (e.ownKey) {
         // Its supertypes' key, as a column of its own: each instance is one
         // instance of the supertypes, and no two are the same one.
@@ -418,7 +425,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       }))
       if (simpleUc(f, a.other)) t.uniques.push(cols.map(c => c.name))
       if (entities.has(player)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: player })
-      else if (!isValue) surFks(t, heldOf(player), cols)
+      else if (!isValue) partFks(t, player, cols)
       // An optional reference of several columns: all filled in or none, or
       // a row could hold part of a reference, which no rule reads (and which
       // a foreign key, MATCH SIMPLE, lets through).
@@ -453,7 +460,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       })
       t.roleCols.push(cols)
       if (entities.has(role.objectTypeId)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: role.objectTypeId })
-      else if (ctx.otById.get(role.objectTypeId)?.kind !== 'value') surFks(t, heldOf(role.objectTypeId), cols)
+      else partFks(t, role.objectTypeId, cols)
     })
     const ucs = [...(f.preferredUniqueness ?? []), ...(f.uniqueness ?? []).map(u => u.roles ?? [])].filter(u => u.length)
     const keyOfUc = (u) => [...new Set(u)].flatMap(i => t.roleCols[i].map(c => c.name))
