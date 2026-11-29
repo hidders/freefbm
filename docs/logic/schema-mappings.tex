@@ -895,8 +895,12 @@ key per rule plus a disjointness between the rules.
     coverage and accounting are decidable, ideally in polynomial time, and
     the conditions under which the chase of
     Section~\ref{sec:accounting} decides kept constraints exactly.
-  \item Objectified fact types are not covered; in encoding~B they are not
-    needed for relational schemas, but ORM2 schemas use them.
+  \item Objectified fact types are not covered here; in encoding~B they are
+    not needed for relational schemas, but ORM2 schemas use them. One
+    without an identifier of its own reads as an entity type identified by
+    its link fact types, its objects in one-to-one correspondence with its
+    facts (\texttt{rmap-correctness.tex}, Section~3), which is how mappings
+    name it; one with an identifier of its own is still open.
   \item Bijective data functions (unit conversion, splitting a name) and
     surrogate identifiers generated on one side only: in the latter case
     the round trip holds up to renaming of the generated values, which

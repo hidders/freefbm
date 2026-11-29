@@ -123,7 +123,11 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
           if (!sub) { out = null; break }
           const rn = snake(f.roles[p.roleIndex].roleName)
           const isVal = ctx.otById.get(player)?.kind === 'value'
-          const rr = isVal ? f.roles[p.roleIndex].valueRange : null
+          // The role of a link fact type of an objectified fact type is
+          // that fact type's role, which holds its value range.
+          const il = /^(.*)_il_(\d+)$/.exec(p.factId)
+          const vr = il ? nestedOf(il[1])?.roles[Number(il[2])]?.valueRange : f.roles[p.roleIndex].valueRange
+          const rr = isVal ? vr : null
           out.push(...sub.map(c => ({ ...c, name: rn && sub.length === 1 && isVal ? rn : c.name, roleRanges: [...(c.roleRanges ?? []), ...(rr?.length ? [rr] : [])] })))
         }
         if (out) {
@@ -275,7 +279,11 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     const i = items.findIndex(it => it.from >= a), j = items.findIndex(it => it.from >= b)
     return [i < 0 ? items.length : i, j < 0 ? items.length : j]
   }
-  const colOf = ({ from, to, sur, roleRanges, ...c }) => c
+  // A column holding an item: a leaf's column takes the value ranges of the
+  // leaf's value type and of the role it plays at the end of its
+  // identification path (a CHECK each), wherever the key is held, so that
+  // every value of the leaf is checked in every column it is in.
+  const colOf = ({ from, to, sur, roleRanges, ...c }) => ({ ...c, ranges: sur || !c.vtId ? [] : [...valueRangeOf(c.vtId), ...(roleRanges ?? [])] })
   // Foreign keys from the surrogate columns among columns holding a natural
   // key to the tables they stand for.
   // Foreign keys from columns holding a type's natural key to the tables of
@@ -307,10 +315,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
 
   // ── Tables ──
   const tables = []
-  const valueRangeOf = (vtId, role) => {
-    const specs = [ctx.otById.get(vtId)?.valueRange, role?.valueRange].filter(s => Array.isArray(s) && s.length)
-    return specs
-  }
+  const valueRangeOf = (vtId) => [ctx.otById.get(vtId)?.valueRange].filter(s => Array.isArray(s) && s.length)
   // The columns of a key root's key, as another table holds them.
   const keyColsOf = (root) => (root.surrogate ? [{ ...root.surrogate, generated: null }] : heldOf(root.typeId).map(colOf))
   // The key roots whose key a type's table holds: its own key root's, and
@@ -358,7 +363,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     }
     if (t.kind === 'entity' || e.ownKey) {
       if (e.surrogate) { const s = addCol({ ...e.surrogate, notNull: true, generated: 'identity' }); t.pk = [s.name] }
-      const nat = heldOf(e.typeId).map(it => addCol({ ...colOf(it), notNull: true, ranges: it.sur ? [] : [...valueRangeOf(it.vtId), ...it.roleRanges] }))
+      const nat = heldOf(e.typeId).map(it => addCol({ ...colOf(it), notNull: true }))
       e.naturalCols = nat
       if (e.surrogate) t.uniques.push(nat.map(c => c.name)); else t.pk = nat.map(c => c.name)
       // An objectified fact type: keyed by its uniqueness constraint.
@@ -421,7 +426,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
         ...r,
         name: isValue ? (snake(role.roleName) || (words ? `${words}_${r.name}` : r.name)) : (words ? `${words}_${r.name}` : r.name),
         notNull: !!f.roles[a.own].mandatory,
-        ranges: r.vtId ? valueRangeOf(r.vtId, role) : [],
+        ranges: [...(r.ranges ?? []), ...(isValue && role.valueRange?.length ? [role.valueRange] : [])],
       }))
       if (simpleUc(f, a.other)) t.uniques.push(cols.map(c => c.name))
       if (entities.has(player)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: player })
@@ -454,7 +459,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
         let n = prefix && prefix !== r.name ? `${prefix}_${r.name}` : r.name
         for (let k = 2; colNames.has(n); k++) n = `${r.name}_${k}`
         colNames.add(n)
-        const c = { ...r, name: n, notNull: true, ranges: r.vtId ? valueRangeOf(r.vtId, role) : [] }
+        const c = { ...r, name: n, notNull: true, ranges: [...(r.ranges ?? []), ...(ctx.otById.get(role.objectTypeId)?.kind === 'value' && role.valueRange?.length ? [role.valueRange] : [])] }
         t.columns.push(c)
         return c
       })
@@ -534,7 +539,14 @@ function constraintCheck(c, tables) {
   })
   const par = (x) => `(${x})`
   const ors = (xs) => xs.join(' OR ')
-  const ands = (xs) => xs.length === 1 ? xs[0] : xs.map(x => (/ OR /.test(x) && !/^\(.*\)$/.test(x) ? par(x) : x)).join(' AND ')
+  // Whether x is one parenthesised group, not (a) OR (b).
+  const whole = (x) => {
+    if (!x.startsWith('(')) return false
+    let d = 0
+    for (let i = 0; i < x.length; i++) { d += x[i] === '(' ? 1 : x[i] === ')' ? -1 : 0; if (d === 0) return i === x.length - 1 }
+    return false
+  }
+  const ands = (xs) => xs.length === 1 ? xs[0] : xs.map(x => (/ OR /.test(x) && !whole(x) ? par(x) : x)).join(' AND ')
   const pairs = []
   for (let i = 0; i < plays.length; i++) for (let j = i + 1; j < plays.length; j++) pairs.push(ors([plays[i].no, plays[j].no]))
   const yesOr = ors(plays.map(x => (/ AND /.test(x.yes) ? par(x.yes) : x.yes)))

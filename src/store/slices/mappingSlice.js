@@ -67,7 +67,7 @@ export function carryLost(get, m, schemaId, elementIds, { to = 'the new version'
     const unchecked = x.status === 'lost' && !p.error && !p.errors?.length && p.status === 'unknown'
     if (!unchecked && (p.error || p.errors?.length || !['native', 'implied'].includes(p.status))) { out.push(`Kept by nothing in ${to}: ${what}${p.error ? ` (${p.error})` : ''}; the Equivalence report says more`); continue }
     get().addCarriedConstraint(m.targetSchemaId, { rule: p.rule, deontic: p.deontic, graphical: p.graphical,
-      from: { mappingId: m.id, schemaId: m.sourceSchemaId, text: what } })
+      from: { mappingId: m.id, schemaId: m.sourceSchemaId, text: what, key: x.key } })
     out.push(`Added ${p.graphical ? GRAPHICAL_NAME[p.graphical.constraintType] : 'a formula constraint'} to ${to} for ${what}${unchecked ? ' (whether it keeps it could not be checked)' : ''}`)
     added++
   }

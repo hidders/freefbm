@@ -4,7 +4,8 @@
 // types with reference modes or composite identifiers, value types, unary,
 // binary and ternary fact types with internal uniqueness and mandatory roles,
 // subtypes that inherit their identifier or have one of their own, multiple
-// supertypes under one root, objectified fact types playing roles)
+// supertypes under one root, objectified fact types playing roles,
+// external constraints, value ranges on value types and value roles)
 // and random legal populations I; for each, Rmap gives T and M, and:
 //
 //   P1  run(S → T, I) satisfies Σ_T                         (totality)
@@ -19,22 +20,29 @@
 //   P4  the equivalence summary does not say "not"
 //   P5  the PostgreSQL DDL accepts the image's rows and refuses each mutated
 //       image that breaks Σ_T (with --pg; needs initdb/pg_ctl/psql)
-//   P6  the tables, columns, keys, NOT NULLs, foreign keys, all-or-none
-//       CHECKs and rules are those of the spec (Definition 3 of
+//   P6  the tables, columns, keys, NOT NULLs, foreign keys, CHECKs (value
+//       ranges, all-or-none, over the roles a row plays) and rules are those of the spec (Definition 3 of
 //       docs/logic/rmap-correctness.tex, written as code in
 //       scripts/rmap-spec.mjs, independently of rmap.js)
 //   P7  the runs are the proof's constructions: run(I) = F(I) and
 //       back(J′) = G(J′) for I, legal mutations I′ and legal mutated
 //       images J′, up to σ (surrogates read as their natural keys)
+//   P8  each carried constraint (Keep every constraint) is its source: on
+//       (I, run(I)), (I′, run(I′)) and (back(J′), J′), with mutations that
+//       break only carried constraints, it holds in T exactly when its source
+//       holds in S (Lemma lem:unfold)
 //
-// P6 and P7 skip schemas outside the proof's scope (objectified fact types).
+// P6 and P7 skip schemas outside the proof's scope (derived elements, and
+// objectified fact types with an identifier of their own or in subtype links).
 //
 // Σ is judged by population validation (resultIssues), which
 // scripts/population-coverage-check.mjs checks against the formulas. A failing
 // schema is shrunk (fact types, types, instances left out while the same
 // property still fails) and saved, with T and the mapping, as an .ffbm file
 // to open in FreeFBM. Mutations change only facts that are not identifying,
-// add no tuple twice, and drop the values nothing uses any more.
+// add no tuple twice, and drop the values nothing uses any more; one kind
+// puts a fresh value (out of every range the generator writes) at a value
+// role.
 //
 //   node scripts/rmap-property-check.mjs [--runs N] [--seed S] [--mutations K]
 //        [--no-equivalence] [--pg] [--out DIR] [--only P1,P2,…] [--save] [--no-shrink] [--surrogates never|composite|always] [--verbose]
@@ -70,6 +78,9 @@ const { exportPostgresDdl } = await load('/src/relational/ddlExport.js')
 const { populationSql } = await load('/src/relational/populationSql.js')
 const { identifiedRoles } = await load('/src/utils/independence.js')
 const spec = await load('/scripts/rmap-spec.mjs')
+const { entriesOf } = await load('/src/mapping/accounting.js')
+const { formulaToRule } = await load('/src/logic/formulaToRule.js')
+const { makePopulationEvaluator } = await load('/src/logic/derivedPopulation.js')
 
 // ── Random numbers (reproducible) ───────────────────────────────────────────
 function rng(seed) {
@@ -196,8 +207,40 @@ function genSchema(r) {
       d.ext.push({ id, type: 'uniqueness', target: f.players[i], near: [{ fid: f.id, i }, { fid: g.id, i: j }], seqs: [[{ fid: f.id, i: 1 - i }, { fid: g.id, i: 1 - j }]] })
     }
   }
+  // Value ranges (C10): on value types and on roles played by value types
+  // (reference mode, composite identifier and fact roles), a few of the
+  // values the population draws from, so that they bite.
+  d.ranges = { vt: {}, role: {} }
+  const known = (v) => {
+    const e = d.entities.find(x => x.refMode === v.id)
+    if (e) return [1, 2, 3, 4].map(k => `${e.name.toLowerCase()}k${k}`)
+    if (d.entities.some(x => x.composite?.partValue === v.id)) return ['c1', 'c2', 'c3', 'c4']
+    return v.dt.datatypeId === 'integer' ? ['1', '2', '3', '4'] : ['a', 'b', 'c', 'd']
+  }
+  const pickRange = (v) => {
+    if (v.dt.datatypeId === 'integer' && r.chance(0.5)) return r.chance(0.5) ? [{ type: 'range', lower: '1', upper: '3' }] : [{ type: 'lower', lower: '2' }]
+    const ks = known(v).filter(() => r.chance(0.7))
+    return ks.length ? ks.map(value => ({ type: 'single', value })) : null
+  }
+  for (const v of d.values) if (r.chance(0.2)) { const x = pickRange(v); if (x) d.ranges.vt[v.id] = x }
+  const valueRole = (fid, i, vtId) => { if (r.chance(0.25)) { const x = pickRange(d.values.find(v => v.id === vtId)); if (x) d.ranges.role[`${fid}:${i}`] = x } }
+  for (const e of d.entities) {
+    if (e.refMode) valueRole(`${e.id}_ref`, 1, e.refMode)
+    if (e.composite) valueRole(`${e.id}_p1`, 1, e.composite.partValue)
+  }
+  for (const f of d.facts) f.players.forEach((p, i) => { if (d.values.some(v => v.id === p)) valueRole(f.id, i, p) })
   return d
 }
+
+// Whether a value is in a list of value range specs (as the generator writes
+// them: singles, an integer range or lower bound).
+function inRanges(specs, v) {
+  if (!specs?.length) return true
+  return specs.some(s => s.type === 'single' ? String(s.value) === String(v)
+    : s.type === 'range' ? Number(v) >= Number(s.lower) && Number(v) <= Number(s.upper)
+    : s.type === 'lower' ? Number(v) >= Number(s.lower) : true)
+}
+const okValue = (d, vtId, roleKey, v) => inRanges(d.ranges?.vt?.[vtId], v) && inRanges(d.ranges?.role?.[roleKey], v)
 
 const objectifiedOf = (d, id) => d.facts.find(f => f.id === id && f.objectified)
 
@@ -227,7 +270,7 @@ function rootOf(d, id) {
 function toModel(d, pop) {
   const objectTypes = [], factTypes = [], subtypes = [], externalConstraints = []
   const role = (id, ot, extra = {}) => ({ id, objectTypeId: ot, roleName: '', mandatory: false, ...extra })
-  for (const v of d.values) objectTypes.push({ id: v.id, kind: 'value', name: v.name, x: 0, y: 0, schemaId: S, datatypeAssignment: v.dt })
+  for (const v of d.values) objectTypes.push({ id: v.id, kind: 'value', name: v.name, x: 0, y: 0, schemaId: S, datatypeAssignment: v.dt, ...(d.ranges?.vt?.[v.id] && { valueRange: d.ranges.vt[v.id] }) })
   for (const e of d.entities) {
     objectTypes.push({ id: e.id, kind: 'entity', name: e.name, x: 0, y: 0, schemaId: S, isIndependent: e.independent })
     if (e.refMode) factTypes.push({ id: `${e.id}_ref`, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S,
@@ -261,6 +304,7 @@ function toModel(d, pop) {
     sequences: x.seqs.map(q => q.map(({ fid, i }) => ({ kind: 'role', factId: fid, roleIndex: i }))), queries: x.seqs.map(() => null),
     targetObjectTypeId: x.target ?? null, isPreferredIdentifier: false, frequency: null,
     exhaustive: x.type === 'inclusiveOr' || x.type === 'exclusiveOr', exclusive: x.type === 'exclusiveOr', subtypeIds: [] })
+  for (const f of factTypes) f.roles.forEach((ro, i) => { const x = d.ranges?.role?.[`${f.id}:${i}`]; if (x) ro.valueRange = x })
   if (pop?.factPopulations) pop = { ...pop, factPopulations: cascadeNested(d, clone(pop.factPopulations)) }
   return {
     version: 3,
@@ -335,8 +379,20 @@ function genPopulation(d, r) {
     facts[f.id] = out
     f.players.forEach((p, k) => { if (d.values.some(v => v.id === p)) for (const t of out) add(p, t[k]) })
   }
+  rangeOut(d, pops, facts, objs)
   repairPopulation(d, pops, facts, objs)
   return { populations: pops, factPopulations: facts, objs }
+}
+
+// Takes out the objects and tuples whose values break a value range.
+function rangeOut(d, pops, facts, objs) {
+  for (const e of d.entities) for (const [rk, c] of Object.entries({ ...(objs[e.id] ?? {}) })) {
+    const bad = e.refMode ? (e.ownId || !e.supers.length) && !okValue(d, e.refMode, `${e.id}_ref:1`, c)
+      : e.composite ? !okValue(d, e.composite.partValue, `${e.id}_p1:1`, c[1]) : false
+    if (bad) removeObject(d, pops, facts, objs, e.id, rk)
+  }
+  for (const f of d.facts) facts[f.id] = (facts[f.id] ?? []).filter(t => f.players.every((p, i) => !d.values.some(v => v.id === p) || okValue(d, p, `${f.id}:${i}`, t[i])))
+  for (const v of d.values) if (pops[v.id]) pops[v.id] = pops[v.id].filter(c => inRanges(d.ranges?.vt?.[v.id], c))
 }
 
 // The model's populations from objs: each entity type's cells, and for each
@@ -358,28 +414,30 @@ function materialise(d, pop) {
   return { populations, factPopulations: pop.factPopulations, subtypeMappings }
 }
 
+// An object (by root key) out of a type and every type below it, with the
+// tuples that use its cell there.
+function removeObject(d, pops, facts, objs, typeId, rk) {
+  const subsOf = (id) => d.entities.filter(e => e.supers.includes(id)).map(e => e.id)
+  const below = (id) => [...new Set([id, ...subsOf(id).flatMap(below)])]
+  for (const id of below(typeId)) {
+    const c = objs[id]?.[rk]
+    if (c === undefined) continue
+    delete objs[id][rk]
+    pops[id] = Object.values(objs[id])
+    for (const [fid, ts] of Object.entries(facts)) {
+      const players = playersOf(d, fid)
+      facts[fid] = ts.filter(t => !t.some((x, i) => players[i] === id && key(x) === key(c)))
+    }
+    // Composite identifiers that use it.
+    for (const e of d.entities.filter(x => x.composite && x.composite.partEntity === id))
+      for (const [rk2, x] of Object.entries(objs[e.id] ?? {})) if (key(x[0]) === key(c)) removeObject(d, pops, facts, objs, e.id, rk2)
+  }
+}
+
 // Removes the instances that break a mandatory role or implicit
 // participation, with everything that uses them, until none do.
 function repairPopulation(d, pops, facts, objs) {
-  const subsOf = (id) => d.entities.filter(e => e.supers.includes(id)).map(e => e.id)
-  const below = (id) => [...new Set([id, ...subsOf(id).flatMap(below)])]
-  // An object (by root key) out of a type and every type below it, with the
-  // tuples that use its cell there.
-  const remove = (typeId, rk) => {
-    for (const id of below(typeId)) {
-      const c = objs[id]?.[rk]
-      if (c === undefined) continue
-      delete objs[id][rk]
-      pops[id] = Object.values(objs[id])
-      for (const [fid, ts] of Object.entries(facts)) {
-        const players = playersOf(d, fid)
-        facts[fid] = ts.filter(t => !t.some((x, i) => players[i] === id && key(x) === key(c)))
-      }
-      // Composite identifiers that use it.
-      for (const e of d.entities.filter(x => x.composite && x.composite.partEntity === id))
-        for (const [rk2, x] of Object.entries(objs[e.id] ?? {})) if (key(x[0]) === key(c)) remove(e.id, rk2)
-    }
-  }
+  const remove = (typeId, rk) => removeObject(d, pops, facts, objs, typeId, rk)
   for (let round = 0; round < 50; round++) {
     let changed = false
     cascadeNested(d, facts)
@@ -501,8 +559,8 @@ function mutable(st, schemaId) {
 
 // A mutation of a schema's population: a tuple removed, a cell changed to
 // another instance of its role's player, or a tuple added.
-function mutate(st, schemaId, r) {
-  const facts = mutable(st, schemaId)
+function mutate(st, schemaId, r, only = null) {
+  const facts = mutable(st, schemaId).filter(f => !only || only.has(f.id))
   if (!facts.length) return null
   const f = r.pick(facts)
   const tuples = [...(st.factPopulations[f.id] ?? [])]
@@ -511,8 +569,9 @@ function mutate(st, schemaId, r) {
     const fromFacts = st.facts.filter(g => g.schemaId === schemaId).flatMap(g => (st.factPopulations[g.id] ?? []).flatMap(t => t.filter((_, j) => g.roles[j]?.objectTypeId === p)))
     return [...new Map([...(st.populations[p] ?? []), ...fromFacts].map(c => [key(c), c])).values()]
   }
-  const op = tuples.length ? r.pick(['remove', 'change', 'add']) : 'add'
+  const op = tuples.length ? r.pick(['remove', 'change', 'add', 'fresh']) : 'add'
   let desc
+  let newValue = null
   if (op === 'remove') { const k = r.int(0, tuples.length - 1); desc = `removed ${key(tuples[k])} from ${f.id}`; tuples.splice(k, 1) }
   else if (op === 'change') {
     const k = r.int(0, tuples.length - 1), i = r.int(0, f.roles.length - 1)
@@ -521,12 +580,46 @@ function mutate(st, schemaId, r) {
     const t = [...tuples[k]]; t[i] = r.pick(c)
     if (tuples.some(x => key(x) === key(t))) return null   // a set: no duplicates
     desc = `changed ${key(tuples[k])} to ${key(t)} in ${f.id}`; tuples[k] = t
+  } else if (op === 'fresh') {
+    // A value no population holds at a value role (out of any range the
+    // generator writes).
+    const vis = f.roles.map((ro, i) => i).filter(i => st.objectTypes.find(o => o.id === f.roles[i].objectTypeId)?.kind === 'value')
+    if (!vis.length) return null
+    const k = r.int(0, tuples.length - 1), i = r.pick(vis)
+    const vt = st.objectTypes.find(o => o.id === f.roles[i].objectTypeId)
+    const dt = vt.datatypeAssignment?.datatypeId ?? ''
+    if (/bool/.test(dt)) return null
+    const v = /int|numeric|decimal|float|real|double|serial/.test(dt) ? r.pick(['0', '9']) : 'zz'
+    const t = [...tuples[k]]; t[i] = v
+    if (tuples.some(x => key(x) === key(t))) return null
+    desc = `changed ${key(tuples[k])} to ${key(t)} in ${f.id} (a fresh value)`; tuples[k] = t
+    newValue = { vtId: vt.id, v }
   } else {
     const t = f.roles.map((_, i) => { const c = cands(i); return c.length ? r.pick(c) : null })
     if (t.some(x => x == null) || tuples.some(x => key(x) === key(t))) return null
     desc = `added ${key(t)} to ${f.id}`; tuples.push(t)
   }
-  return { state: withoutUnusedValues({ ...st, factPopulations: { ...st.factPopulations, [f.id]: tuples } }, schemaId), desc, factId: f.id }
+  const populations = newValue ? { ...st.populations, [newValue.vtId]: [...(st.populations[newValue.vtId] ?? []), newValue.v] } : st.populations
+  const factPopulations = cascadeState(st, schemaId, { ...st.factPopulations, [f.id]: tuples })
+  return { state: withoutUnusedValues({ ...st, populations, factPopulations }, schemaId), desc, factId: f.id }
+}
+
+// cascadeNested on a state: a removed or changed tuple of an objectified fact
+// type takes the tuples about its instance with it, as removing an instance
+// does (a tuple about an instance that is not there is not a population).
+function cascadeState(st, schemaId, facts) {
+  const fs = st.facts.filter(g => g.schemaId === schemaId)
+  const obj = new Set(fs.filter(g => g.objectified).map(g => g.id))
+  for (let changed = true; changed;) {
+    changed = false
+    for (const g of fs) {
+      const before = (facts[g.id] ?? []).length
+      if (!before || !g.roles.some(ro => obj.has(ro.objectTypeId))) continue
+      facts[g.id] = facts[g.id].filter(t => t.every((c, i) => !obj.has(g.roles[i].objectTypeId) || (facts[g.roles[i].objectTypeId] ?? []).some(x => key(x) === key(c))))
+      if (facts[g.id].length !== before) changed = true
+    }
+  }
+  return facts
 }
 
 // The state with each value type of a schema holding only the values that a
@@ -567,7 +660,14 @@ function check(model, seed, sur) {
     const opts = { surrogates: sur?.mode ?? 'never', overrides: sur?.overrides ?? {} }
     let sp = null, code = null
     if ((want('P6') || want('P7')) && !spec.outOfScope(st, S)) {
-      try { sp = spec.specRmap(st, S, opts) } catch (err) { if (!/not well-formed/.test(err.message)) throw err; fail('P6', `spec: ${err.message}`) }
+      try { sp = spec.specRmap(st, S, opts) } catch (err) {
+        if (!/not well-formed/.test(err.message)) throw err
+        // A schema the generator made that is not well-formed (item own of
+        // Definition 2): fine when Generate tables warns about it too.
+        const warned = spec.codeRmap(st, S, T, m, opts).plan.log.some(l => l.level === 'warn' && /foreign key|common key|holds no/.test(l.text))
+        if (!warned) fail('P6', `spec: ${err.message}, and Generate tables does not warn`)
+        else if (VERBOSE) console.log(`seed ${seed}: not well-formed, skipped by P6/P7 (${err.message})`)
+      }
       if (sp) code = spec.codeRmap(st, S, T, m, opts)
       if (sp && want('P6')) { const d = spec.compareRmap(sp, code); if (d.length) { fail('P6', `code ≠ spec: ${d.slice(0, 6).join('; ')}${d.length > 6 ? ` (+${d.length - 6})` : ''}`); sp = null } }
     }
@@ -577,6 +677,39 @@ function check(model, seed, sur) {
     if (p7) { checkF(st, st, 'I'); checkG(st, st, 'J = image of I') }
     if (want('P1')) { const iss = resultIssues(st, T); if (iss.length) fail('P1', `image breaks Σ_T: ${brief(iss)}`) }
     if (want('P2')) { const rt = roundTrip(st, m, 'forward'); const l = lossOf(rt); if (l.length) fail('P2', `S → T → S differs: ${l.join('; ')}`) }
+    // P8: each carried constraint χ′ of T holds exactly when the constraint
+    // χ of S it carries does, on pairs related by the mapping: I and run(I),
+    // I′ and run(I′), back(J′) and J′, for populations that break no
+    // constraint other than carried ones (and their sources).
+    const carried = want('P8') ? st.constraints.filter(c => c.schemaId === T && c.carriedFrom?.key) : []
+    const p8 = carried.length > 0
+    const truthOf = p8 && carriedTruth(st, S, T, carried)
+    const checkCarried = (sState, tState, what) => {
+      const a = truthOf(sState, tState)
+      if (!a) return
+      for (const x of a) fail('P8', `${what}: ${x}`)
+    }
+    if (p8) {
+      checkCarried(st, st, 'I')
+      // Mutations of the fact types the carried constraints and their
+      // sources name, one or two at a time, so that some break them.
+      const named = (x, out = new Set()) => { if (x && typeof x === 'object') { if (typeof x.factId === 'string') out.add(x.factId); for (const v of Object.values(x)) named(v, out) } return out }
+      const sFacts = new Set(), tFacts = new Set()
+      for (const e of entriesOf(st, S)) if (carried.some(c => c.carriedFrom.key === e.key)) named(e.formula, sFacts)
+      for (const e of entriesOf(st, T)) if (carried.some(c => c.id === e.elementId)) named(e.formula, tFacts)
+      const r8 = rng(seed * 104729 + 3)
+      for (let k = 0; k < 3 * MUTATIONS; k++) {
+        let mu = mutate(st, S, r8, sFacts)
+        if (mu && r8.chance(0.4)) mu = mutate(mu.state, S, r8, sFacts) ?? mu
+        if (mu) {
+          const t1 = { ...mu.state, ...withRunApplied(mu.state, runMapping(mu.state, m, 'forward')) }
+          checkCarried(mu.state, { ...t1, ...numberInvented(t1, T) }, `I′ (${mu.desc})`)
+        }
+        let mt = mutate(st, T, r8, tFacts)
+        if (mt && r8.chance(0.4)) mt = mutate(mt.state, T, r8, tFacts) ?? mt
+        if (mt) checkCarried({ ...mt.state, ...withRunApplied(mt.state, runMapping(mt.state, m, 'backward')) }, mt.state, `J′ (${mt.desc})`)
+      }
+    }
     const r = rng(seed * 7919 + 13)
     for (let k = 0; k < MUTATIONS; k++) {
       // Mutations of the image (P3, Pd).
@@ -594,6 +727,7 @@ function check(model, seed, sur) {
             else if (l.length) fail('P3', `legal J′ (${mu.desc}) does not come back: ${l.join('; ')}`)
           }
           if (legalT && p7) checkG(mu.state, s2, `J′ (${mu.desc})`)
+          if (p8) checkCarried(s2, mu.state, `J′ (${mu.desc})`)
           if (!legalT && want('Pd') && !sIss.length && !l.length)
             fail('Pd', `illegal J′ (${mu.desc}: ${brief(resultIssues(mu.state, T), 1)}) comes back unchanged through a legal I′`)
         }
@@ -613,6 +747,7 @@ function check(model, seed, sur) {
           if (whole && want('Pb')) fail('Pb', `illegal I′ (${mu.desc}: ${brief(sIss, 1)}) runs to a legal J′`)
           if (!sIss.length && tIss.length && want('P1')) fail('P1', `legal I′ (${mu.desc}) runs to an illegal J′: ${brief(tIss)}`)
           if (!sIss.length && p7) checkF(mu.state, t2, `I′ (${mu.desc})`)
+          if (p8) checkCarried(mu.state, t2, `I′ (${mu.desc})`)
           if (!sIss.length && want('P2')) { const l = lossOf(roundTrip(mu.state, m, 'forward')); if (l.length) fail('P2', `legal I′ (${mu.desc}) does not come back: ${l.join('; ')}`) }
         }
       }
@@ -629,6 +764,53 @@ function check(model, seed, sur) {
     fail('crash', err.stack?.split('\n').slice(0, 4).join(' | '))
   }
   return out
+}
+
+// ── P8: carried constraints ─────────────────────────────────────────────────
+// The entries of a schema (the Constraints tab's formulas) that can be
+// evaluated, and a function giving, for a pair (state of S, state of T), the
+// carried constraints whose truth differs from their sources' (null when the
+// pair breaks a constraint that is not carried, so that P8 says nothing).
+function evaluable(state, schemaId) {
+  const out = []
+  for (const e of entriesOf(state, schemaId)) {
+    if (e.possible || !e.formula || e.formula.t === 'obligatory') continue
+    try { out.push({ ...e, rule: formulaToRule(e.formula) }) } catch { /* not evaluable */ }
+  }
+  return out
+}
+const p8Stats = { pairs: 0, skipped: 0, compared: 0, broken: 0 }
+function carriedTruth(st, S, T, carried) {
+  const sEntries = evaluable(st, S), tEntries = evaluable(st, T)
+  const keys = new Set(carried.map(c => c.carriedFrom.key))
+  const carriedIds = new Set(carried.map(c => c.id))
+  const truth = (state, entries) => {
+    const ev = makePopulationEvaluator(state)
+    const out = new Map()
+    for (const e of entries) {
+      let r
+      try { r = ev.closedFormula(e.rule) } catch { continue }
+      if (r.error) continue
+      out.set(e.key, { holds: !!r.holds, e })
+    }
+    return out
+  }
+  return (sState, tState) => {
+    const ts = truth(sState, sEntries), tt = truth(tState, tEntries)
+    p8Stats.pairs++
+    if ([...ts.values()].some(x => !x.holds && !keys.has(x.e.key)) || [...tt.values()].some(x => !x.holds && !carriedIds.has(x.e.elementId))) { p8Stats.skipped++; return null }
+    const out = []
+    for (const c of carried) {
+      const src = ts.get(c.carriedFrom.key)
+      const mine = [...tt.values()].filter(x => x.e.elementId === c.id)
+      if (!src || !mine.length) continue
+      const holds = mine.every(x => x.holds)
+      p8Stats.compared++
+      if (!src.holds) p8Stats.broken++
+      if (holds !== src.holds) out.push(`${c.carriedFrom.text} ${src.holds ? 'holds' : 'is broken'} in S, its translation ${c.name || c.constraintType} ${holds ? 'holds' : 'is broken'} in T`)
+    }
+    return out
+  }
 }
 
 // ── P5: PostgreSQL ──────────────────────────────────────────────────────────
@@ -747,6 +929,7 @@ for (let run = 0; run < RUNS; run++) {
   }
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
+if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {
   const small = prop === 'crash' || !SHRINK ? { d: f.d, pop: f.pop } : shrink(f.d, f.pop, f.seed, prop)
