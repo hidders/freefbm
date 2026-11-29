@@ -26,7 +26,7 @@ import { tableRulesOf, tableRuleAsMapping } from './derivedTables.js'
 import { tableViews, viewOrder, storedTablesOf } from './viewSql.js'
 import { sideContext, sideTokens, tokensText } from '../mapping/mapping.js'
 import { valueKindName } from '../utils/datatypeValues.js'
-import { relationalModel } from './relationalModel.js'
+import { relationalModel, defaultConstraintName } from './relationalModel.js'
 import { quoteIdent } from './sqlNames.js'
 import { constraintsAsSql } from './formulaSql.js'
 import { planEnforcement, sqlSettings, impliedComment } from './enforcement.js'
@@ -138,6 +138,19 @@ export function exportPostgresDdl(state, schemaId, options = {}) {
     }
     const skip = view?.kind === 'base' ? view.derivedCols : new Set()
     const items = []
+    // An unnamed CHECK gets PostgreSQL's first free name <table>_<col>_check,
+    // check1, …, among the constraints made before it; a named CHECK of the
+    // table that comes later may want that name, so such a CHECK is named.
+    const checkNames = new Set(t.checks.map(ch => ch.name).filter(Boolean))
+    const made = new Set()
+    const firstFree = (def, taken) => { let n = def; for (let i = 1; taken(n); i++) n = `${def}${i}`; return n }
+    const inlineCheck = (col, cond) => {
+      const def = defaultConstraintName(t.name, [col.name], 'check')
+      const pg = firstFree(def, (n) => made.has(n))
+      const name = firstFree(def, (n) => made.has(n) || checkNames.has(n))
+      made.add(name)
+      return name === pg ? ` CHECK (${cond})` : ` CONSTRAINT ${q(name)} CHECK (${cond})`
+    }
     for (const col of t.columns) {
       if (skip.has(col.fact.id)) continue
       const role = col.fact.roles[col.v]
@@ -148,7 +161,7 @@ export function exportPostgresDdl(state, schemaId, options = {}) {
       const numeric = NUMERIC_KINDS.has(valueKindName(col.vt.datatypeAssignment) ?? '')
       for (const specs of [col.vt.valueRange, role.valueRange]) {
         const cond = specs?.length ? rangeSql(q(col.name), specs, numeric) : null
-        if (cond) line += ` CHECK (${cond})`
+        if (cond) line += inlineCheck(col, cond)
       }
       items.push(line)
     }
