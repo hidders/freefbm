@@ -639,20 +639,41 @@ function tgdsOf(w) {
 // The rule of a fully derived subtype D, ∀x (D(x) ↔ φ(x)), for the roles D
 // plays: D's population is what its rule gives (the evaluator computes it),
 // so each player of such a role meets φ: ∀x (∃ȳ F(…x…) → φ(x)).
+// A copy of n with the variable `from` replaced by `to`, keeping shared
+// objects (variables) shared.
+function substVar(n, from, to, seen = new Map()) {
+  if (n === from) return to
+  if (!n || typeof n !== 'object') return n
+  if (seen.has(n)) return seen.get(n)
+  const out = Array.isArray(n) ? [] : {}
+  seen.set(n, out)
+  for (const [k, x] of Object.entries(n)) out[k] = substVar(x, from, to, seen)
+  return out
+}
 function roleRules(w, el, formula) {
   const f0 = formula.t === 'forall' && formula.vars?.length === 1 ? formula : null
   const v = f0?.vars[0]
   const body = f0?.body
-  if (!v || body?.t !== 'iff' || body.left?.t !== 'type' || body.left.typeId !== el.id || body.left.arg !== v || !positivePart(body.right)) return []
+  // A derived entity type through its reference mode, ∀v (∃e ref(e, v) ↔
+  // φ(v)): a player e of one of its roles has a reference value v with φ(v).
+  const refOf = body?.t === 'iff' && body.left?.t === 'exists' && body.left.vars?.length === 1 && body.left.vars[0].typeId === el.id
+    && body.left.body?.t === 'fact' && body.left.body.args?.length === 2 ? body.left.body : null
+  if (!v || body?.t !== 'iff' || !positivePart(body.right)) return []
+  if (!refOf && (body.left?.t !== 'type' || body.left.typeId !== el.id || body.left.arg !== v)) return []
   const out = []
   for (const f of w.ctx.facts) f.roles.forEach((r, i) => {
-    if (r.objectTypeId !== el.id) return
-    const args = f.roles.map((x, j) => (j === i ? v : { typeId: x.objectTypeId }))
+    if (r.objectTypeId !== el.id || (refOf && f.id === refOf.factId)) return
+    const e = refOf ? refOf.args.find(a => a.typeId === el.id) : v
+    const args = f.roles.map((x, j) => (j === i ? e : { typeId: x.objectTypeId }))
     const others = args.filter((_, j) => j !== i)
     const atom = { t: 'fact', factId: f.id, args }
     const left = others.length ? { t: 'exists', vars: others, body: atom } : atom
+    // The reference fact of a derived type has no tuples while its
+    // population is empty, and a cell of a reference mode type is its
+    // reference value, so the player itself stands for v in φ.
+    const right = refOf ? substVar(body.right, v, e) : body.right
     let rule
-    try { rule = formulaToRule({ t: 'forall', vars: [v], body: { t: 'implies', left, right: body.right } }) } catch { return }
+    try { rule = formulaToRule({ t: 'forall', vars: [refOf ? e : v], body: { t: 'implies', left, right } }) } catch { return }
     const vars = []
     let n = rule
     while (n?.t === 'forall') { vars.push(n.v); n = n.body }
@@ -702,6 +723,31 @@ function buildRight(w, pops, R, env0, fresh) {
   }
   go(R)
   return S.changed ? applySubst(w, pops, S) : pops
+}
+
+// For each fully derived entity type with a positive rule, ∀x (D(x) ↔ φ(x))
+// or ∀v (∃e ref(e, v) ↔ φ(v)): the rule's body over the variable `v`, which
+// is the instance's cell (a cell of a reference mode type is its value).
+function derivedBodies(w) {
+  if (w.derivedBodies) return w.derivedBodies
+  const out = new Map()
+  for (const e of w.entries?.() ?? []) {
+    if (!/:derivation$/.test(e.key) || !e.formula) continue
+    const el = w.ctx.otById.get(e.elementId)
+    if (el?.derivation !== 'derived') continue
+    const f = e.formula
+    if (f.t !== 'forall' || f.vars?.length !== 1 || f.body?.t !== 'iff' || !positivePart(f.body.right)) continue
+    const v = f.vars[0], left = f.body.left
+    const ok = (left?.t === 'type' && left.typeId === el.id && left.arg === v)
+      || (left?.t === 'exists' && left.vars?.length === 1 && left.vars[0].typeId === el.id && left.body?.t === 'fact' && left.body.args?.includes(v)
+        && schemeOf(el.id, w.els)?.kind === 'refMode')
+    if (!ok) continue
+    let rule
+    try { rule = formulaToRule({ t: 'forall', vars: [v], body: f.body.right }) } catch { continue }
+    if (rule?.t !== 'forall' || !positivePart(rule.body)) continue
+    out.set(el.id, { v: rule.v.id, body: rule.body })
+  }
+  return (w.derivedBodies = out)
 }
 
 // Closes a population under the side's constraints: { pops, fired: Set(key),
@@ -841,6 +887,19 @@ function chase(w, start, fresh, { disabled = new Set(), tgds = true, maxRounds =
           fired.add(c.id)
           added = true
         }
+      }
+    }
+    // Instances of a fully derived type the chase added (a foreign key into
+    // a view, say) are there only when the type's rule gives them: its body
+    // is added for each.
+    if (tgds) for (const [typeId, d] of derivedBodies(w)) {
+      if (disabled.has(`${typeId}:derivation`)) continue
+      const have = new Set((evaluatorOf(w, pops).population(typeId).instances ?? []).map(keyOf))
+      for (const c of pops.populations[typeId] ?? []) {
+        if (have.has(keyOf(c))) continue
+        pops = buildRight(w, pops, d.body, new Map([[d.v, c]]), fresh)
+        fired.add(`${typeId}:derivation`)
+        added = true
       }
     }
     for (const t of tgdsOf(w)) {
