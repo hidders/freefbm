@@ -596,12 +596,15 @@ function tgdsOf(w) {
     // The rule of a semi-derived element: its derived part must be there
     // (∀ȳ (φ → E)), like a subset constraint.
     const el = c ? null : w.ctx.otById.get(e.elementId) ?? w.ctx.factById.get(e.elementId)
+    const derivedType = el?.derivation === 'derived' && w.ctx.otById.get(e.elementId) && /:derivation$/.test(e.key)
+    if (derivedType && e.formula) { for (const r of roleRules(w, el, e.formula)) out.push({ ...r, key: e.key }); continue }
     const semi = el?.derivation === 'semiDerived' && /:derivation(:1)?$/.test(e.key)
     if (!(c || semi) || c?.deontic || !e.formula || e.formula.t === 'obligatory') continue
     const isOr = c?.constraintType === 'inclusiveOr' || c?.constraintType === 'exclusiveOr'
     if (!semi && !(isFormulaConstraint(c) || ((c.constraintType === 'subset' || c.constraintType === 'equality') && !simple(c)) || (isOr && hasFormulaQueries(c)))) continue
     let rule
     try { rule = formulaToRule(withoutIff(e.formula)) } catch { continue }
+
     // ∀ȳ over a conjunction, at any depth (∀x φ ∧ ∀y ψ, as carried
     // constraints may be): each conjunct with the variables over it.
     const parts = []
@@ -622,6 +625,32 @@ function tgdsOf(w) {
   }
   return (w.tgds = out)
 }
+// The rule of a fully derived subtype D, ∀x (D(x) ↔ φ(x)), for the roles D
+// plays: D's population is what its rule gives (the evaluator computes it),
+// so each player of such a role meets φ: ∀x (∃ȳ F(…x…) → φ(x)).
+function roleRules(w, el, formula) {
+  const f0 = formula.t === 'forall' && formula.vars?.length === 1 ? formula : null
+  const v = f0?.vars[0]
+  const body = f0?.body
+  if (!v || body?.t !== 'iff' || body.left?.t !== 'type' || body.left.typeId !== el.id || body.left.arg !== v || !positivePart(body.right)) return []
+  const out = []
+  for (const f of w.ctx.facts) f.roles.forEach((r, i) => {
+    if (r.objectTypeId !== el.id) return
+    const args = f.roles.map((x, j) => (j === i ? v : { typeId: x.objectTypeId }))
+    const others = args.filter((_, j) => j !== i)
+    const atom = { t: 'fact', factId: f.id, args }
+    const left = others.length ? { t: 'exists', vars: others, body: atom } : atom
+    let rule
+    try { rule = formulaToRule({ t: 'forall', vars: [v], body: { t: 'implies', left, right: body.right } }) } catch { return }
+    const vars = []
+    let n = rule
+    while (n?.t === 'forall') { vars.push(n.v); n = n.body }
+    if (n?.t !== 'implies' || !positivePart(n.left) || !positivePart(n.right)) return
+    out.push({ key: `${el.id}:plays:${f.id}:${i}`, rule, right: n.right })
+  })
+  return out
+}
+
 // An identifying fact: its value is the identified instance's identifier
 // (or part of it). False when they can't be made equal.
 function unifyIdentifying(w, factId, cells, S) {
