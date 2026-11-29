@@ -103,7 +103,7 @@ function supertypesOf(typeId, els) {
 function atomicOf(side, ctx, els) {
   const ex = expandSide(asSide(side), ctx)
   const vars = new Map(ex.vars.map(v => [v.id, v]))
-  if (ex.atoms.some(a => a.t === 'opt' || a.t === 'not')) return null
+  if (ex.atoms.some(a => a.t === 'opt' || a.t === 'not' || a.t === 'tc')) return null
   const binds = new Map(), consts = new Map()
   for (const a of ex.atoms) {
     if (a.t === 'bind') binds.set(a.v, a.y)
@@ -232,7 +232,7 @@ function fragmentOf(el, kind, ctx, forView = false) {
       : (referenceParts(el.id, { ...elsOf(ctx) }) ?? []).map(p => ({ id: p.id, typeId: p.typeId }))
   }
   let vars = [], atoms = []
-  let inNot = false
+  let inNot = false, tcN = 0
   const walk = (n) => {
     switch (n?.t) {
       case 'true': return
@@ -253,6 +253,25 @@ function fragmentOf(el, kind, ctx, forView = false) {
           return
         }
         throw new FoldError(`its rule uses a negation${forView ? ' inside a negation' : ''}; only ∃, ∧, atoms and x ≈ 'c' can be folded`)
+      case 'tc':
+        // A view may hold a transitive closure [TC_{v,w} φ](s, t) (a
+        // recursive query): its step φ a part of its own, as a negation's,
+        // its variables renamed apart (TC may reuse outer names).
+        if (forView && !inNot) {
+          if (!n.args?.[0] || !n.args?.[1]) throw new FoldError('its transitive closure has an open end')
+          const k = ++tcN
+          const ren = new Map((n.vars ?? []).map(v => [v.id, `${v.id}~c${k}`]))
+          const body = renameIn(n.body, ren)
+          const outer = [vars, atoms]
+          vars = []; atoms = []; inNot = true
+          walk(body)
+          const own = (n.vars ?? []).map(v => ({ id: ren.get(v.id), typeId: v.typeId }))
+          const c = { t: 'tc', star: !!n.star, own, args: n.args, vars: [...own, ...vars], atoms }
+          ;[vars, atoms] = outer; inNot = false
+          atoms.push(c)
+          return
+        }
+        throw new FoldError(`its rule uses a transitive closure${forView ? ' inside a negation or another closure' : ''}; only ∃, ∧, atoms and x ≈ 'c' can be folded`)
       case 'vcmp':
         if (n.op === '≈' && n.left?.t === 'var' && n.right?.t === 'const') { atoms.push({ t: 'const', v: n.left.id, text: n.right.text }); return }
         if (n.op === '≈' && n.right?.t === 'var' && n.left?.t === 'const') { atoms.push({ t: 'const', v: n.right.id, text: n.left.text }); return }
@@ -292,6 +311,20 @@ function fragmentOf(el, kind, ctx, forView = false) {
   return { vars, atoms, roots, terms, aggs }
 }
 
+// A rule tree with some variables renamed (ren: id → id), where they are
+// declared and used.
+function renameIn(n, ren) {
+  if (Array.isArray(n)) return n.map(x => renameIn(x, ren))
+  if (!n || typeof n !== 'object') return n
+  const out = {}
+  for (const [k, x] of Object.entries(n)) {
+    if ((k === 'id' || k === 'arg') && typeof x === 'string' && ren.has(x)) out[k] = ren.get(x)
+    else if (k === 'args' && Array.isArray(x) && x.every(y => y == null || typeof y === 'string')) out[k] = x.map(y => (ren.has(y) ? ren.get(y) : y))
+    else out[k] = renameIn(x, ren)
+  }
+  return out
+}
+
 // The other side of an atomic rule, renamed for one use: its frontier
 // variables become slots (by leaf), its variables fresh ones.
 function instantiateSide(side, slotOf, fresh) {
@@ -325,9 +358,10 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   const frag = fragmentOf(el, kind, ctxX, forView)
   const S = new Slots()
   const negs = frag.atoms.filter(a => a.t === 'not')
+  const tcs = frag.atoms.filter(a => a.t === 'tc')
   const aggs = frag.aggs ?? []
-  const innerVars = new Set([...negs, ...aggs].flatMap(a => a.vars.map(v => v.id)))
-  const varType = new Map([...frag.roots, ...(frag.terms ?? []), ...frag.vars, ...negs.flatMap(a => a.vars), ...aggs.flatMap(a => a.vars)].map(v => [v.id, v.typeId]))
+  const innerVars = new Set([...negs, ...tcs, ...aggs].flatMap(a => a.vars.map(v => v.id)))
+  const varType = new Map([...frag.roots, ...(frag.terms ?? []), ...frag.vars, ...negs.flatMap(a => a.vars), ...tcs.flatMap(a => a.vars), ...aggs.flatMap(a => a.vars)].map(v => [v.id, v.typeId]))
   const innerSlots = new Set()
   const slotsMemo = new Map()
   const slotsOf = (id) => {
@@ -435,7 +469,29 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
       use(e, [[e.atomic.key, slotsOf(v.id)]])
     }
   }
-  for (const a of frag.atoms) if (a.t !== 'not') doAtom(a)
+  // An end of a closure whose type has no table of its own is bound by a
+  // step out of it (or into it), which the closure implies: ∃w' step(s, w'),
+  // ∃v' step(v', t). TC* holds for every instance, which such a type can't
+  // list.
+  let endN = 0
+  const ends = []
+  for (const c of tcs) c.args.forEach((arg, k) => {
+    const t = ctxX.otById.get(varType.get(arg))
+    if (t?.kind !== 'entity' || atomics.types.get(t.id)?.length) return
+    if (c.star) throw new FoldError(`its reflexive closure (TC*) is over ${t.name}, which has no table of its own`)
+    const ren = new Map(c.vars.map(v => [v.id, `${v.id}~e${++endN}`]))
+    ren.set(c.own[k].id, arg)
+    for (const v of c.vars) if (ren.get(v.id) !== arg) varType.set(ren.get(v.id), v.typeId)
+    const r = (id) => (ren.has(id) ? ren.get(id) : id)
+    for (const a of c.atoms) {
+      if (a.t === 'fact') ends.push({ ...a, args: a.args.map(r) })
+      else if (a.t === 'type') ends.push({ ...a, arg: r(a.arg) })
+      else if (a.t === 'const') ends.push({ ...a, v: r(a.v) })
+      else if (a.t === 'veq') ends.push({ ...a, a: r(a.a), b: r(a.b) })
+      else throw new FoldError('its transitive closure\'s step can\'t be written over the tables')
+    }
+  })
+  for (const a of [...frag.atoms, ...ends]) if (a.t !== 'not' && a.t !== 'tc') doAtom(a)
   named([...frag.roots, ...frag.vars])
   negs.forEach((n, i) => {
     grp = i
@@ -447,6 +503,15 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     grp = `a${i}`
     g.atoms.forEach(doAtom)
     named(g.vars)
+    grp = null
+  })
+  // A closure's step (group c<i>): over the values that identify its two
+  // variables, one each.
+  tcs.forEach((c, i) => {
+    for (const id of [...c.own.map(v => v.id), ...c.args]) if (slotsOf(id).length !== 1) throw new FoldError('its transitive closure is over objects with a composite identifier')
+    grp = `c${i}`
+    c.atoms.forEach(doAtom)
+    named(c.vars.filter(v => !c.own.some(o => o.id === v.id)))
     grp = null
   })
   if (kind === 'type' && frag.roots[0]?.id === SUBJECT && !asserted.has(SUBJECT)) {
@@ -489,10 +554,22 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   }
   for (const x of frag.terms ?? []) termVars(x.term).forEach(id => addFrontier(valueSlot(id)))
   for (const g of aggs) for (const v of g.own) slotsOf(v.id).forEach(s => addFrontier(S.find(s)))
+  // A closure's ends, and its own two values (in its step), are named too.
+  for (const c of tcs) for (const id of [...c.args, ...c.own.map(v => v.id)]) addFrontier(S.find(slotsOf(id)[0]))
   if (!forView) for (const s of frontier.keys()) if (S.const.has(s)) throw new FoldError('its own values are fixed by a constant')
 
   // The other side: joined through the slots.
   const ySide = finishOther(parts, S, frontier, ctxY, forView)
+  // Each closure as an atom of the pattern: { t: 'tc', star, from, to, self:
+  // [$v, $w], vars, atoms }, its step binding $v and $w.
+  if (tcs.length) {
+    const nm = (id) => frontier.get(S.find(slotsOf(id)[0]))
+    tcs.forEach((c, i) => {
+      const part = ySide.tcs?.[`c${i}`] ?? { vars: [], atoms: [] }
+      ySide.atoms.push({ t: 'tc', star: c.star, from: nm(c.args[0]), to: nm(c.args[1]), self: c.own.map(v => nm(v.id)), vars: part.vars, atoms: part.atoms })
+    })
+    delete ySide.tcs
+  }
   // The computed roles' terms over the frontier names, each aggregate with
   // its part: { t: 'agg', fn, distinct, keys: [name], body, term }.
   const nameOf = (id) => frontier.get(valueSlot(id))
@@ -680,13 +757,16 @@ function finishOther(parts, S, frontier, ctx, forView = false) {
   const local = (v, g) => where.get(v.id)?.size === 1 && where.get(v.id).has(g)
   const all = [...new Set(atoms.map(a => a.grp).filter(g => g != null))]
   const groups = all.filter(g => typeof g === 'number')
-  // An aggregate's part (group a<i>) is not in the pattern: its term reads it.
-  const aggGroups = all.filter(g => typeof g === 'string')
+  // An aggregate's part (group a<i>) is not in the pattern: its term reads
+  // it; a closure's step (c<i>) is its atom's.
+  const aggGroups = all.filter(g => typeof g === 'string' && g.startsWith('a'))
+  const tcGroups = all.filter(g => typeof g === 'string' && g.startsWith('c'))
   const strip = ({ grp, ...a }) => a
   return {
     vars: vars.filter(v => !all.some(g => local(v, g))),
     atoms: [...atoms.filter(a => a.grp == null), ...groups.map(g => ({ t: 'not', vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }))],
     ...(aggGroups.length ? { aggs: Object.fromEntries(aggGroups.map(g => [g, { vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }])) } : {}),
+    ...(tcGroups.length ? { tcs: Object.fromEntries(tcGroups.map(g => [g, { vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }])) } : {}),
   }
 }
 
@@ -812,6 +892,7 @@ export function sideToTree(side) {
     if (a.t === 'bind') return { t: 'vcmp', op: '≈', left: { t: 'var', id: a.v }, right: { t: 'fv', y: a.y } }
     if (a.t === 'const') return { t: 'vcmp', op: '≈', left: { t: 'var', id: a.v }, right: { t: 'const', text: a.text } }
     if (a.t === 'not') return { t: 'not', arg: sideToTree(a) }
+    if (a.t === 'tc') return { t: 'tc', star: !!a.star, from: a.from, to: a.to, self: a.self, body: sideToTree(a) }
     return a
   }
   const body = side.atoms.length === 1 ? node(side.atoms[0]) : { t: 'and', args: side.atoms.map(node) }
@@ -980,7 +1061,7 @@ export function recoverable(state, mapping, X, factIds) {
   const names = (rule) => {
     const s = expandSide(asSide(rule[X]), ctxX)
     const out = new Set()
-    const walk = (atoms) => { for (const a of atoms ?? []) { if (a.t === 'fact') out.add(a.factId); if (a.t === 'opt' || a.t === 'not') walk(a.atoms) } }
+    const walk = (atoms) => { for (const a of atoms ?? []) { if (a.t === 'fact') out.add(a.factId); if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') walk(a.atoms) } }
     walk(s.atoms)
     return out
   }

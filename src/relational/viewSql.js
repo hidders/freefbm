@@ -98,9 +98,43 @@ function compile(side, model, outer, counter) {
     } else if (a.t === 'not') {
       const inner = compile(a, model, { rows, vals, ys }, counter)
       where.push(inner.from.length || inner.laterals.length ? `NOT EXISTS (${selectText('1', inner)})` : `NOT (${inner.where.join(' AND ') || 'TRUE'})`)
-    } else if (!['fact', 'const', 'bind', 'type'].includes(a.t)) no(`${a.t} in a pattern`)
+    } else if (a.t === 'tc') where.push(closureSql(a, model, { rows, vals, ys }, counter))
+    else if (!['fact', 'const', 'bind', 'type'].includes(a.t)) no(`${a.t} in a pattern`)
   }
   return { from, where, laterals, ys, newYs, rows, vals }
+}
+
+// A closure [TC_{$v,$w} step]($from, $to) as a condition: $to is reached
+// from $from, by a recursive query of what $from reaches (UNION stops on
+// cycles), started at $from (PostgreSQL); Oracle cannot correlate a WITH
+// with the outer query, so its closure starts at every row, keeps where it
+// started, and stops on cycles with CYCLE. TC* also holds when the ends are
+// the same.
+function closureSql(a, model, outer, counter) {
+  const s = outer.ys.get(a.from), t = outer.ys.get(a.to)
+  if (!s || !t) no(`the ends of a transitive closure ($${a.from}, $${a.to}) are not given by the query`)
+  const [yv, yw] = a.self ?? []
+  const name = `tc${++counter.n}`
+  const ora = sqlDialect() === 'oracle'
+  if (sqlDialect() === 'sqlserver') no('a transitive closure in a SQL Server view')
+  const step = (fromTc) => {
+    const start = fromTc ? `${name}.r` : ora ? null : s
+    const ys = new Map(outer.ys)
+    ys.delete(yv); ys.delete(yw)
+    if (start) ys.set(yv, start)
+    const inner = compile(a, model, { rows: outer.rows, vals: outer.vals, ys }, counter)
+    if (!inner.ys.has(yv) || !inner.ys.has(yw)) no('a closure whose step does not give both its values')
+    if (fromTc) inner.from.unshift(name)
+    const what = ora ? [fromTc ? `${name}.s` : inner.ys.get(yv), inner.ys.get(yw)] : [inner.ys.get(yw)]
+    return { sql: selectText(what.join(', '), inner), inner }
+  }
+  const base = step(false), rec = step(true)
+  let reach
+  if (ora) {
+    for (const m of `${base.sql} ${rec.sql}`.matchAll(/\b([a-z]+\d+)\./g)) if (![...base.inner.from, ...rec.inner.from].some(f => f === m[1] || f.endsWith(` ${m[1]}`))) no('Oracle cannot use a parameter of a transitive closure from outside it')
+    reach = `EXISTS (WITH ${name}(s, r) AS (${base.sql} UNION ALL ${rec.sql}) CYCLE s, r SET ${name}_cycle TO 1 DEFAULT 0 SELECT 1 FROM ${name} WHERE ${name}.s = ${s} AND ${name}.r = ${t})`
+  } else reach = `EXISTS (WITH RECURSIVE ${name}(r) AS (${base.sql} UNION ${rec.sql}) SELECT 1 FROM ${name} WHERE ${name}.r = ${t})`
+  return a.star ? `(${s} = ${t} OR ${reach})` : reach
 }
 
 // A computed column's term in the scope of its query (c, from compile): a
@@ -205,6 +239,9 @@ export function tableViews(state, model, typeSql) {
   }
 }
 
+// Whether a rule's query reads rows of its own table.
+const readsItself = (rule, t) => JSON.stringify(rule.body ?? null).includes(`"tableId":${JSON.stringify(t.id)}`) || JSON.stringify(rule.body ?? null).includes(`"typeId":${JSON.stringify(t.id)}`)
+
 function viewsWith(state, model, typeSql, bases) {
   const out = new Map()
   let ctx = null
@@ -248,6 +285,16 @@ function viewsWith(state, model, typeSql, bases) {
             r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))
             const k = t.pk.map(c => q(c.name))
             base = `SELECT ${[...k.map(x => `u.${x}`), ...others.map(c => `s.${q(c.name)}`)].join(', ')} FROM (SELECT ${k.join(', ')} FROM ${q(res.baseName)}\n  UNION\n  ${r.text.replace(/^SELECT DISTINCT /, 'SELECT ')}) u LEFT JOIN ${q(res.baseName)} s ON ${k.map(x => `s.${x} = u.${x}`).join(' AND ')}`
+          } else if (readsItself(rowRule, t)) {
+            // A rule that reads its own rows: their least fixpoint, a
+            // recursive query of the stored rows and what the rule gives
+            // over the rows so far (UNION stops when nothing is new).
+            if (sqlDialect() !== 'postgresql') no(`a rule that reads its own table in ${sqlDialect() === 'oracle' ? 'Oracle' : 'SQL Server'}`)
+            const rec = `${t.name}_rec`
+            const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed, rec, bases)
+            r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))
+            const cs = baseCols.map(c => q(c.name)).join(', ')
+            base = `WITH RECURSIVE ${q(rec)}(${cs}) AS (${base}\n  UNION\n  ${r.text.replace(/^SELECT DISTINCT /, 'SELECT ')}) SELECT ${cs} FROM ${q(rec)}`
           } else {
             const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed, res.baseName, bases)
             r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))

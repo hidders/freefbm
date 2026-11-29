@@ -194,7 +194,7 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
   const varType = new Map()
   const scanTypes = (vars, atoms) => {
     for (const v of vars ?? []) varType.set(v.id, v.typeId)
-    for (const a of atoms ?? []) if (a.t === 'opt' || a.t === 'not') scanTypes(a.vars, a.atoms)
+    for (const a of atoms ?? []) if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') scanTypes(a.vars, a.atoms)
   }
   scanTypes(ex.vars, ex.atoms)
   // Where each $y is bound: at the top, and the optional part it guards.
@@ -221,7 +221,7 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
     }
     const visit = (atoms, nested) => {
       for (const a of atoms ?? []) if (a.t === 'bind' && a.v && a.y) bindOne(a)
-      for (const a of atoms ?? []) if (a.t === 'not' || (a.t === 'opt' && (a === inline || nested))) visit(a.atoms, true)
+      for (const a of atoms ?? []) if (a.t === 'not' || a.t === 'tc' || (a.t === 'opt' && (a === inline || nested))) visit(a.atoms, true)
     }
     visit(ex.atoms, false)
     const s = (id) => (id && subst.has(id) ? subst.get(id) : id)
@@ -241,6 +241,16 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
         case 'const': parts.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: s(a.v) }, right: { t: 'const', text: a.text } }); break
         case 'bind': if (u.eqAt.has(a) && s(a.v) !== s(u.eqAt.get(a))) parts.push(valueEq(s(a.v), s(u.eqAt.get(a)))); break
         case 'not': parts.push({ t: 'not', arg: tree(a.vars, a.atoms, u) }); break
+        case 'tc': {
+          // [TC_{v,w} step](s, t) over the values its step binds to $v, $w.
+          const own = (a.self ?? []).map(y => u.rep.get(y))
+          const ends = [a.from, a.to].map(y => u.rep.get(y))
+          if (own.some(x => !x) || ends.some(x => !x)) { parts.push({ t: 'hole' }); break }
+          const ownIds = new Set(own.map(x => s(x.id)))
+          const inner = tree(a.vars.filter(v => !ownIds.has(s(v.id))), a.atoms, u)
+          parts.push({ t: 'tc', star: !!a.star, vars: own.map(x => ({ id: s(x.id), typeId: x.typeId })), body: inner, args: ends.map(x => s(x.id)) })
+          break
+        }
         case 'opt':
           if (a === inline) {
             const inner = tree(a.vars, a.atoms, u, { quantify: false })
@@ -412,7 +422,7 @@ function renameSide(side, pre) {
       case 'fact': return { ...a, args: a.args.map(r) }
       case 'type': return { ...a, arg: r(a.arg) }
       case 'bind': case 'const': return { ...a, v: r(a.v) }
-      case 'not': case 'opt': return { ...a, vars: (a.vars ?? []).map(v => ({ ...v, id: r(v.id) })), atoms: (a.atoms ?? []).map(atom) }
+      case 'not': case 'opt': case 'tc': return { ...a, vars: (a.vars ?? []).map(v => ({ ...v, id: r(v.id) })), atoms: (a.atoms ?? []).map(atom) }
       default: return a
     }
   }

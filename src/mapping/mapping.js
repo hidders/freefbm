@@ -28,11 +28,16 @@
 //          { k: 'var', v }     the column's value, as a variable of the pattern
 //   { t: 'opt', y, body: P }   [$y](…): an optional part, guarded by $y
 //   { t: 'not', arg: P }       ¬(…), usually ¬∃…
+//   { t: 'tc', star, from, to, self: [v, w], body: P }
+//        [TC_{$v,$w} P]($from, $to) (TC* when star): $to is reached from
+//        $from in one or more steps P from $v to $w (table rules of views;
+//        $v and $w are the step's own)
 //
 // The checks work on the flat form of a pattern (treeToSide):
 //   side: { vars: [{ id, typeId }], atoms: [atom] }
 // with atoms fact, type, rel as above, { t: 'bind', v, y }, { t: 'const', v,
-// text }, { t: 'opt', y, vars, atoms } and { t: 'not', vars, atoms }.
+// text }, { t: 'opt', y, vars, atoms }, { t: 'not', vars, atoms } and { t: 'tc',
+// star, from, to, self, vars, atoms }.
 //
 // Frontier variables are named by the user (y is the name without the hat).
 // A relational atom abbreviates the encoding-B formula (Definition "relational
@@ -77,6 +82,7 @@ export function treeToSide(tree) {
       }
       case 'opt': { const p = part(n.body); atoms.push({ t: 'opt', y: n.y ?? '', ...p }); return }
       case 'not': { const p = part(n.arg); atoms.push({ t: 'not', ...p }); return }
+      case 'tc': { const p = part(n.body); atoms.push({ t: 'tc', star: !!n.star, from: n.from ?? '', to: n.to ?? '', self: n.self ?? [], ...p }); return }
       default: problems.push(`${n.t} is not allowed in a pattern`)
     }
   }
@@ -169,7 +175,7 @@ export function expandSide(side, ctx) {
             outAtoms.push(add({ t: 'not', vars: [v], atoms: [add({ t: 'fact', factId: col.fact.id, args: args(v.id) })] }))
           }
         }
-      } else if (a.t === 'opt' || a.t === 'not') {
+      } else if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') {
         const inner = expandList(a.vars, a.atoms)
         const b = { ...a, vars: inner.vars, atoms: inner.atoms }
         origin.set(b, a)
@@ -214,6 +220,7 @@ function rowsIn(node, ctx) {
   if (!node || typeof node !== 'object') return node
   if (node.t === 'opt') return { ...node, body: rowsIn(node.body, ctx) }
   if (node.t === 'not') return { ...node, arg: rowsIn(node.arg, ctx) }
+  if (node.t === 'tc') return { ...node, body: rowsIn(node.body, ctx) }
   if (node.t !== 'exists' && node.t !== 'and') return node
   const { vars, parts: raw } = scopeOf(node)
   let parts = raw.map(p => rowsIn(p, ctx))
@@ -430,6 +437,10 @@ export function checkRule(rule, mapping, state, ctxs = null) {
           if (!a.y) err('an optional part needs a guard $y')
           scan(a.vars, a.atoms)
         } else if (a.t === 'not') scan(a.vars, a.atoms)
+        else if (a.t === 'tc') {
+          if (!a.from || !a.to || a.self?.length !== 2) err('a transitive closure needs its two ends and its step\'s two values')
+          scan(a.vars, a.atoms)
+        }
       }
     }
     scan(pat.vars, pat.atoms)
@@ -489,7 +500,7 @@ export function variableNames(side, ctx) {
   const all = []
   const collect = (vars, atoms) => {
     for (const v of vars ?? []) all.push(v)
-    for (const a of atoms ?? []) if (a.t === 'opt' || a.t === 'not') collect(a.vars, a.atoms)
+    for (const a of atoms ?? []) if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') collect(a.vars, a.atoms)
   }
   collect(side.vars, side.atoms)
   const base = (v) => compactName(ctx.otById.get(v.typeId)?.name ?? ctx.factById?.get(v.typeId)?.objectifiedName ?? '') || 'x'
@@ -559,13 +570,15 @@ export function sideTokens(side, ctx) {
       })
       if (cols.length < (tb?.columns.length ?? 0)) push(cols.length ? ', …' : '…')
       push(')')
-    } else if (a.t === 'opt' || a.t === 'not') {
+    } else if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') {
       if (a.t === 'opt') { push(`[$${a.y || '□'}]`, 'fv'); push(' ') }
+      else if (a.t === 'tc') { push(a.star ? '[TC* ' : '[TC ', 'op'); push(`$${a.self?.[0] ?? '□'}, $${a.self?.[1] ?? '□'} `, 'fv') }
       else push('¬', 'op')
       if (a.vars?.length) { push('∃', 'op'); push(a.vars.map(v => vname(v.id)).join(', '), 'var'); push(' ') }
       push('(')
       list(a.atoms)
       push(')')
+      if (a.t === 'tc') { push(']', 'op'); push(`($${a.from || '□'}, $${a.to || '□'})`, 'fv') }
     }
   }
   const list = (atoms) => (atoms ?? []).forEach((a, i) => { if (i) push(' ∧ ', 'op'); atom(a) })
@@ -630,6 +643,7 @@ export function patternElements(tree) {
       case 'exists': if (n.v?.typeId) out.varTypeIds.add(n.v.typeId); walk(n.body); return
       case 'opt': walk(n.body); return
       case 'not': walk(n.arg); return
+      case 'tc': walk(n.body); return
       default:
         // A flat side (older form) lists its atoms.
         if (Array.isArray(n.atoms)) for (const a of n.atoms) walk(a)

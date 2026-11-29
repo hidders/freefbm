@@ -118,7 +118,7 @@ C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
 C9 & objectified fact type identified through its link fact types & proved \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
-C13 & derived elements as views, constraints over them & proved for fully derived fact types and unaries, view types (root ones too) and semi-derived elements (Section~\ref{sec:derived}) \\
+C13 & derived elements as views, constraints over them & proved for fully derived fact types and unaries, view types (root ones too), semi-derived elements and recursive views (Section~\ref{sec:derived}) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -307,12 +307,16 @@ $S$ is \emph{well-formed for Rmap} when:
     of Section~\ref{sec:derived}: fully derived fact types of two or more
     roles, derived unaries of stored entity types, view types and
     semi-derived binaries, fact types and subtypes, whose rules are
-    stratified, read no element they derive, and are in the fragment that
-    $\tau$ writes and a view's query can hold (Definition~\ref{def:tau}:
-    $\exists$, $\wedge$, atoms, $x \approx c$ and negations of those, no
-    negation inside a negation; a fully derived binary's computed role may
-    be a data term over aggregates whose parts are in that fragment without
-    negations, not nested); every role is
+    stratified, read no element they derive (except a semi-derived fact
+    type with a table of its own, whose rule may read it positively), and
+    are in the fragment that $\tau$ writes and a view's query can hold
+    (Definition~\ref{def:tau}: $\exists$, $\wedge$, atoms, $x \approx c$
+    and negations of those, no negation inside a negation; a fully derived
+    binary's computed role may be a data term over aggregates whose parts
+    are in that fragment without negations, not nested; a transitive
+    closure $[\mathsf{TC}_{v,w}\,\psi](s, t)$ with $\psi$ in that fragment
+    without negations, $v$ and $w$ of one entity type $E$ with a leaf key,
+    and $\mathsf{TC}^*$ only when $E \in \Tab$); every role is
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types only (no reference mode or
     composite identifier of its own) and is in no subtype link.
@@ -1015,7 +1019,12 @@ In scope (item~\ref{wf:lim} below) are:
     $V$ as its free variable (FreeFBM's derivation through the reference
     scheme: $\pop(D) = \{ o \mid \pop, r_D(o) \models \varphi_D \}$);
   \item semi-derived binaries, fact types with a table of their own and
-    subtypes, whose rule does not read the element itself.
+    subtypes, whose rule does not read the element itself, and semi-derived
+    fact types with a table of their own whose rule reads the element
+    positively (a \emph{self-reading} rule: FreeFBM requires the least
+    fixpoint of the rule over the stored facts in the population, which is
+    $\varrho_d$ again, since a population closed under $\varphi_d$ is its
+    own least fixpoint).
 \end{itemize}
 Let $S^-$ be $S$ without the fully derived elements and the constraints that
 name them, with the semi-derived elements kept as stored fact types and
@@ -1094,7 +1103,20 @@ $S^-$ unchanged.
   \item A semi-derived element is stored as Definition~\ref{def:rmap}
     places it, with rule $\mathrm{R}_d$ unmarked, and its table or columns
     get a semi-derived table rule with body $\tau(\varphi_d)$: $T$ holds
-    $\tau(\varrho_d)$.
+    $\tau(\varrho_d)$. For a self-reading rule the view $\tbl{t}_d$ is
+    the least fixpoint of $\tbl{t}_d\_\mathit{base} \cup \tau(\varphi_d)$
+    with $\tau(\varphi_d)$ reading the view (\texttt{WITH RECURSIVE},
+    \texttt{UNION}, so it stops when nothing is new); on a population that
+    satisfies $\tau(\varrho_d)$ it is the stored rows.
+  \item A transitive closure in a rule's body is written in the view's query
+    as $\tau$ writes it, $[\mathsf{TC}_{\bar y_v, \bar y_w}\,\tau\psi](\bar
+    y_s, \bar y_t)$: a recursive query of the keys that $\bar y_s$ reaches
+    by steps of $\tau\psi$, started at $\bar y_s$, with \texttt{UNION} so
+    that cycles stop ($\mathsf{TC}^*$ also holds when $\bar y_s = \bar
+    y_t$). An end whose type $E$ has no table is bound by a copy of the
+    step ($\exists w'\,\psi(s, w')$ for $s$, $\exists v'\,\psi(v', t)$ for
+    $t$), which $[\mathsf{TC}\,\psi](s, t)$ implies; for $\mathsf{TC}^*$
+    that does not hold, hence the condition $E \in \Tab$.
 \end{itemize}
 In FreeFBM $T$'s table rules are derivation rules of $T$
 (\texttt{compileTableRule}), so Lemma~\ref{lem:derived} applies to $T$ as
@@ -1147,7 +1169,16 @@ which the connective case of Lemma~\ref{lem:unfold} covers. A computed
 role's term is $\tau$ of the rule's term, so the column's value in the row
 of $o$ is the term's value for $o$ by the aggregate case of
 Lemma~\ref{lem:unfold}; where it is undefined (Avg, Min or Max of nothing)
-$d$ has no fact about $o$ and the column is \texttt{NULL}.
+$d$ has no fact about $o$ and the column is \texttt{NULL}. A transitive
+closure is the least fixpoint of its step on both sides, and the steps
+correspond by Lemma~\ref{lem:unfold}, so the recursive query gives
+$\lk$ of the pairs of the closure; the copies of the step that bind its ends
+hold whenever the closure does, so they change no answer. A self-reading
+semi-derived $d$ is stored, in $S^-$, with $\varrho_d$ among its
+constraints; $\Fwd^-(\pop^-)$ satisfies $\tau(\varrho_d)$ by
+Lemma~\ref{lem:unfold}, so the least fixpoint that the view computes from
+$\tbl{t}_d\_\mathit{base}$ adds nothing, and the view holds what $\Fwd^-$
+gives the stored $d$.
 \end{proof}
 
 \begin{theorem}[Derived elements]
@@ -1358,9 +1389,10 @@ reduces $M^s$ to $M$ instead.
   \item \emph{C13, the rest.} Derived entity types with a composite
     identifier or with subtypes, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a
-    derived binary's computed role (Rmap leaves them
-    stored or out), and self-reading semi-derived rules (recursive views, a
-    least fixpoint on both sides). The proof of Section~\ref{sec:derived}
+    derived binary's computed role, transitive closures with negations in
+    their step or $\mathsf{TC}^*$ over an entity type without a table, and
+    self-reading semi-derived rules of absorbed columns and subtypes (Rmap
+    leaves them stored or out; SQL Server gets no recursive views). The proof of Section~\ref{sec:derived}
     is about the logic of $T$; that a DBMS evaluates the views as their table
     rules say is what P5 tests for PostgreSQL.
   \item \emph{The code.} The proof is about Definition~\ref{def:rmap}.

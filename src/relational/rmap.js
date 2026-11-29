@@ -940,10 +940,11 @@ function withViews(state, plan, built, mapping, derived, byName, log) {
     const own = m.rules.find(r => r.id === rid)
     const what = d.semi ? 'semi-derived' : 'derived'
     const stays = d.semi ? 'it is stored without its rule' : 'it is stored'
-    // A semi-derived rule that reads its own element (a least fixpoint)
-    // needs a recursive view: not yet.
-    if (d.semi && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(elId))) {
-      log.push({ level: 'warn', text: `${label} is semi-derived and its rule reads itself, so ${stays} (recursive views are not written yet)` })
+    // A semi-derived rule that reads its own element (a least fixpoint) is
+    // a recursive view of its fact table (its stored rows, then the rule's
+    // over what is there so far); not yet as a column of another table.
+    if (d.semi && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(elId)) && !(d.factId && d.kind === 'table')) {
+      log.push({ level: 'warn', text: `${label} is semi-derived and its rule reads itself, so ${stays} (a recursive view is written only for a fact table)` })
       continue
     }
     // The other rules, with those of derived elements not yet done left
