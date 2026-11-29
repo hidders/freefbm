@@ -438,9 +438,14 @@ function genRootViews(d, pop, r) {
     && d.values.some(v => v.id === f.players[1]) && !objectifiedOf(d, f.players[0]))
   if (!srcs.length) return out
   const f = r.pick(srcs)
-  const R = { id: 'ot_R0', name: 'R0', src: f.id, vt: f.players[1] }
+  // Sometimes identified by a composite identifier, (E, V) of the binary
+  // f(E, V) itself: its instances are the pairs f holds.
+  const comp = r.chance(0.4) ? { E: f.players[0] } : null
+  const R = { id: 'ot_R0', name: 'R0', src: f.id, vt: f.players[1], comp }
   out.push(R)
-  const members = [...new Map((pop.factPopulations?.[f.id] ?? []).map(t => [k(t[1]), t[1]])).values()]
+  const members = comp
+    ? [...new Map((pop.factPopulations?.[f.id] ?? []).map(t => [k([t[0], t[1]]), [t[0], t[1]]])).values()]
+    : [...new Map((pop.factPopulations?.[f.id] ?? []).map(t => [k(t[1]), t[1]])).values()]
   const facts = pop.factPopulations, pops = pop.populations
   for (let j = 0, m = r.int(1, 2); j < m; j++) {
     const id = `hr${j}`
@@ -470,6 +475,22 @@ function genRootViews(d, pop, r) {
 // A root view type as object types of the model: R, its reference mode
 // fact type (identifying, so derived through R), and its rule.
 function rootViewTypes(R, role) {
+  if (R.comp) {
+    // A composite identifier: R is in E, R has V, unique together.
+    const part = (k, p, words) => ({ id: `${R.id}_p${k}`, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S,
+      roles: [role(`${R.id}_p${k}r0`, R.id, { mandatory: true }), role(`${R.id}_p${k}r1`, p)], readingParts: ['', words, ''],
+      uniqueness: [{ id: `${R.id}_p${k}u`, roles: [0] }] })
+    return {
+      type: { id: R.id, kind: 'entity', name: R.name, x: 0, y: 0, schemaId: S, isIndependent: true, derivation: 'derived',
+        derivationRule: { t: 'fact', factId: R.src, args: ['ref:0', 'ref:1'] } },
+      parts: [part(0, R.comp.E, 'is in'), part(1, R.vt, 'has')],
+      pid: { id: `${R.id}_pid`, kind: 'constraint', constraintType: 'uniqueness', x: 0, y: 0, schemaId: S,
+        sequences: [[{ kind: 'role', factId: `${R.id}_p0`, roleIndex: 1 }, { kind: 'role', factId: `${R.id}_p1`, roleIndex: 1 }]],
+        queries: [{ free: [{ id: 'q0', typeId: R.comp.E }, { id: 'q1', typeId: R.vt }], target: { id: 't', typeId: R.id },
+          body: { t: 'and', args: [{ t: 'fact', factId: `${R.id}_p0`, args: ['t', 'q0'] }, { t: 'fact', factId: `${R.id}_p1`, args: ['t', 'q1'] }] } }],
+        targetObjectTypeId: R.id, isPreferredIdentifier: true, frequency: null, exhaustive: true, exclusive: false, subtypeIds: [] },
+    }
+  }
   const rule = { t: 'exists', v: { id: 'x', typeId: null }, body: { t: 'fact', factId: R.src, args: ['x', 'ref:0'] } }
   return {
     type: { id: R.id, kind: 'entity', name: R.name, x: 0, y: 0, schemaId: S, isIndependent: true, derivation: 'derived', derivationRule: rule },
@@ -766,7 +787,8 @@ function toModel(d, pop) {
     subtypes.push({ id: `st_${D.id}_0`, kind: 'subtype', subId: D.id, superId: D.super, inheritsPreferredIdentifier: true, schemaId: S })
   }
   for (const R of d.rviews ?? []) {
-    const { type, ref } = rootViewTypes(R, role)
+    const { type, ref, parts, pid } = rootViewTypes(R, role)
+    if (R.comp) { objectTypes.push(type); factTypes.push(...parts); externalConstraints.push(pid); continue }
     type.derivationRule.v.typeId = d.facts.find(f => f.id === R.src).players[0]
     objectTypes.push(type); factTypes.push(ref)
   }
@@ -1213,7 +1235,10 @@ function check(model, seed, sur) {
             if (sIss.length) fail('P3', `legal J′ (${mu.desc}) comes back to an illegal I′: ${brief(sIss)}`)
             else if (l.length) fail('P3', `legal J′ (${mu.desc}) does not come back: ${l.join('; ')}`)
           }
-          if (legalT && p7) checkG(mu.state, s2, `J′ (${mu.desc})`)
+          // (A derived element stored without its view, TC* over a type
+          // without a table, keeps no constraint for its rule in T: J′ may
+          // hold rows the rule does not give, outside Theorem thm:derived.)
+          if (legalT && p7 && !sp.noView?.size) checkG(mu.state, s2, `J′ (${mu.desc})`)
           if (p8) checkCarried(s2, mu.state, `J′ (${mu.desc})`)
           if (!legalT && want('Pd') && !sIss.length && !l.length)
             fail('Pd', `illegal J′ (${mu.desc}: ${brief(resultIssues(mu.state, T), 1)}) comes back unchanged through a legal I′`)

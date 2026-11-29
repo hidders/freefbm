@@ -1140,8 +1140,29 @@ export function finiteCases(w, pops) {
     })
   }
   if (!nulls.size) return [pops]
+  // A null at a role with a uniqueness constraint of its own (a key) names
+  // one object: two such nulls of one role get different values, or (more
+  // of them than values) are left as they are.
+  const byRole = new Map()
+  const at = (n, r) => { const ns = byRole.get(r) ?? []; if (!ns.includes(n)) byRole.set(r, [...ns, n]) }
+  for (const f of w.ctx.facts) {
+    const unique = new Set((f.uniqueness ?? []).filter(u => u.roles?.length === 1).map(u => u.roles[0]))
+    for (const t of pops.factPopulations?.[f.id] ?? []) t.forEach((c, i) => { if (unique.has(i) && nulls.has(c)) at(c, `${f.id}:${i}`) })
+  }
+  // The instances of an entity type (a table's rows by a one-column key).
+  for (const [tid, cells] of Object.entries(pops.populations ?? {}))
+    if (w.ctx.otById.get(tid)?.kind === 'entity') for (const c of cells) if (typeof c === 'string' && nulls.has(c)) at(c, `type:${tid}`)
+  for (let changed = true; changed;) {
+    changed = false
+    for (const ns of byRole.values()) if (ns.some(n => nulls.has(n)) && (ns.some(n => !nulls.has(n)) || ns.length > nulls.get(ns[0]).length)) { ns.forEach(n => nulls.delete(n)); changed = true }
+  }
+  if (!nulls.size) return [pops]
+  const apart = (cs) => [...byRole.values()].every(ns => {
+    const vs = cs.filter(([n]) => ns.includes(n)).map(([, v]) => v)
+    return new Set(vs).size === vs.length
+  })
   let cases = [[]]
-  for (const [n, vals] of nulls) cases = cases.flatMap(cs => vals.map(v => [...cs, [n, v]])).slice(0, 16)
+  for (const [n, vals] of nulls) cases = cases.flatMap(cs => vals.map(v => [...cs, [n, v]])).filter(apart).slice(0, 16)
   const text = JSON.stringify(pops)
   return cases.map(cs => JSON.parse(cs.reduce((s, [n, v]) => s.split(JSON.stringify(n)).join(JSON.stringify(v)), text)))
 }

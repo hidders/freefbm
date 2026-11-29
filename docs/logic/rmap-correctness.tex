@@ -305,7 +305,8 @@ $S$ is \emph{well-formed for Rmap} when:
     identifier.
   \item \label{wf:lim} \emph{Limits.} Derived elements only of the kinds
     of Section~\ref{sec:derived}: fully derived fact types of two or more
-    roles, derived unaries of stored entity types, view types and
+    roles, derived unaries of stored entity types, view types (root
+    ones identified by a reference mode or a composite identifier) and
     semi-derived binaries, fact types and subtypes, whose rules are
     stratified, read no element they derive (except a semi-derived fact
     type with a table of its own, whose rule may read it positively), and
@@ -1014,10 +1015,13 @@ In scope (item~\ref{wf:lim} below) are:
     identifier through a subtype link to a stored supertype, have only
     stored supertypes, and play no stored unary; and \emph{root view
     types}: fully derived entity types $D$ without supertypes or subtypes,
-    identified by a reference mode $r_D$ to a value type $V$, playing no
-    stored unary, whose rule $\varphi_D(v)$ has the reference value $v$ of
-    $V$ as its free variable (FreeFBM's derivation through the reference
-    scheme: $\pop(D) = \{ o \mid \pop, r_D(o) \models \varphi_D \}$);
+    identified by a reference mode $r_D$ to a value type $V$ or by a
+    composite identifier $r_D = (r_1, \ldots, r_k)$ whose parts are played
+    by value types and stored entity types, playing no stored unary, whose
+    rule $\varphi_D(\bar v)$ has the reference values $\bar v$ (the value of
+    $V$, or one instance per part) as its free variables (FreeFBM's
+    derivation through the reference scheme: $\pop(D) = \{ o \mid \pop,
+    r_D(o) \models \varphi_D \}$);
   \item semi-derived binaries, fact types with a table of their own and
     subtypes, whose rule does not read the element itself, and semi-derived
     fact types with a table of their own whose rule reads the element
@@ -1082,9 +1086,9 @@ $S^-$ unchanged.
     Its rules $\mathrm{R}_u^+$ and $\mathrm{R}_u^-$ are marked derived.
   \item A view type $D$ gets the view $\tbl{d}$ with the columns $\Key_D$
     only, by the table rule with body $\tau(\varphi_D)$ and $\Key_D$ as
-    head (for a root view type, $\Key_D$ is the one column of its
-    reference value, the frontier of $\tau(\varphi_D(v))$, and $D$ has no
-    surrogate). Its absorbed stored fact types (none of them derived) go to
+    head (for a root view type, $\Key_D$ is the columns holding its
+    reference values, $\lk$ of each, the frontier of $\tau(\varphi_D(\bar
+    v))$, and $D$ has no surrogate). Its absorbed stored fact types (none of them derived) go to
     $\tbl{d}\_\mathit{base}$, keyed by $\Key_D$, with a \texttt{CHECK} that
     one of their columns is present, the foreign keys of the subtype links
     of $D$ (to its stored supertypes), and the \emph{membership} foreign key
@@ -1161,9 +1165,12 @@ and $\Fwd$ is defined on its instances only (Theorem~\ref{thm:derived}).
 A flag column has one value in every row of $\tbl{e}$ by its rule, and it
 is \texttt{true} iff some row of $\tau(\varphi_u)$ has the key $\lk(o)$,
 iff $\pop, o \models \varphi_u$ by Lemma~\ref{lem:unfold}, iff $o \in
-\pop(u)$. A root view type's rule has the value variable $v$ free, which
-$\tau$ keeps; its rows are the $v$ with $\pop, v \models \varphi_D$, which
-are $r_D$ of $D$'s instances, and $\lk_D(o) = r_D(o)$. A negation in
+\pop(u)$. A root view type's rule has the reference values $\bar v$ free, which
+$\tau$ keeps as the slots $\lk(\bar v)$; its rows are the $\lk(\bar v)$ with
+$\pop, \bar v \models \varphi_D$, which are $\lk$ of $r_D$ of $D$'s
+instances, and $\lk_D(o) = \lk(r_D(o))$; for a composite identifier the
+part atoms of $D$ are identifying facts, which $\Fwd$ does not store, so
+$\tbl{d}$ holds what they say. A negation in
 $\varphi_d$ is $\neg\tau$ of its body (\texttt{NOT EXISTS} in the view),
 which the connective case of Lemma~\ref{lem:unfold} covers. A computed
 role's term is $\tau$ of the rule's term, so the column's value in the row
@@ -1386,8 +1393,8 @@ reduces $M^s$ to $M$ instead.
     the players' columns, and the two identifications meet only through
     the uniqueness constraint), objectified fact types in subtype links, and
     objectified value types.
-  \item \emph{C13, the rest.} Derived entity types with a composite
-    identifier or with subtypes, derived unaries of derived types, rules
+  \item \emph{C13, the rest.} Derived entity types with subtypes or
+    supertypes other than view types, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a
     derived binary's computed role, transitive closures with negations in
     their step or $\mathsf{TC}^*$ over an entity type without a table, and

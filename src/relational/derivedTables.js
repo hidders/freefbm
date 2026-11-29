@@ -248,7 +248,22 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
           if (own.some(x => !x) || ends.some(x => !x)) { parts.push({ t: 'hole' }); break }
           const ownIds = new Set(own.map(x => s(x.id)))
           const inner = tree(a.vars.filter(v => !ownIds.has(s(v.id))), a.atoms, u)
-          parts.push({ t: 'tc', star: !!a.star, vars: own.map(x => ({ id: s(x.id), typeId: x.typeId })), body: inner, args: ends.map(x => s(x.id)) })
+          // Rows merged by their key may make $v and $w one variable (a
+          // step from each value to itself): the binder needs two, equal.
+          const [v0, w0] = own.map(x => ({ id: s(x.id), typeId: x.typeId }))
+          const same = v0.id === w0.id
+          const w1 = same ? { id: `${w0.id}~w`, typeId: w0.typeId } : w0
+          const body = same ? conj([inner, { t: 'vcmp', op: '≈', left: { t: 'var', id: v0.id }, right: { t: 'var', id: w1.id } }]) : inner
+          // An end of another column type (the view's own key column) is
+          // met by a value of the step's type, equal to it.
+          const args = ends.map((x, i) => {
+            if (!x.typeId || !v0.typeId || x.typeId === v0.typeId) return s(x.id)
+            const e = { id: `${s(x.id)}~e${i}`, typeId: v0.typeId }
+            extra.push(e)
+            parts.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: e.id }, right: { t: 'var', id: s(x.id) } })
+            return e.id
+          })
+          parts.push({ t: 'tc', star: !!a.star, vars: [v0, w1], body, args })
           break
         }
         case 'opt':

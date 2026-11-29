@@ -159,9 +159,10 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     return JSON.stringify(x.parts ?? null) === JSON.stringify(y.parts ?? null)
   }
   // A fully derived entity type without supertypes or subtypes, identified
-  // by a reference mode, is one too: its rule gives its reference values,
+  // by a reference mode or a composite identifier, is one too: its rule
+  // gives its reference values,
   // and its table is a view of them (the rows of a root view type).
-  const rootView = (t) => !supersOf(t.id).length && !subsOf(t.id).length && !!t.derivationRule && schemeOf(t.id, els)?.kind === 'refMode'
+  const rootView = (t) => !supersOf(t.id).length && !subsOf(t.id).length && !!t.derivationRule && ['refMode', 'composite'].includes(schemeOf(t.id, els)?.kind)
   const viewTypes = new Set(views ? ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived'
     && (rootView(t) || (supersOf(t.id).length && supersOf(t.id).every(s => ctx.otById.get(s)?.derivation !== 'derived' && sameKey(t.id, s))))
     && !ctx.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === t.id && f.derivation !== 'derived')).map(t => t.id) : [])
@@ -1000,8 +1001,10 @@ function derivedOrder(ctx, ids) {
 function viewRule(own, d, u, tb) {
   // The mapping rule's frontier names, per role and leaf, as the query names them.
   const ren = new Map()
+  // (A type's names are its key's, one list; the rule's are per reference part.)
+  const roots = d.typeId ? [u.rootNames.flat()] : u.rootNames
   for (let i = 0; i < d.roleNames.length; i++) {
-    const a = d.roleNames[i] ?? [], b = u.rootNames[i] ?? []
+    const a = d.roleNames[i] ?? [], b = roots[i] ?? []
     if (a.length !== b.length) return null
     a.forEach((y, j) => ren.set(y, b[j]))
   }
