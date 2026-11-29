@@ -266,7 +266,9 @@ $S$ is \emph{well-formed for Rmap} when:
     \emph{common held key}: a key root $\sr(D)$ in $\holds(B)$ for every
     direct supertype $B$ of $D$ (see~(\ref{eq:holds}) below). For a
     subtype $D$ that inherits, $\kr(D) \in \holds(B)$ for every direct
-    supertype $B$.
+    supertype $B$. A direct supertype $B$ that is also a supertype of
+    another direct supertype of $D$ is exempt from both: that link is
+    implied by the others and gets no foreign key.
   \item \label{wf:vt} \emph{Active domain.} A value type has as instances
     only values that play a role, and $\Sigma_S$ contains the implicit
     participation constraint of every entity type that is not independent:
@@ -356,7 +358,8 @@ each subtype link $D \sqsubseteq B$ with $B \in \Tab$, the foreign key from
 $\Key_D$ (when $D$ inherits) or $\Sup_D$ (when it has an identifier of its
 own) to the columns of $\tbl{b}$ that hold the same key root's leaf key
 ($\Key_B$ or $\Sup_B$; they exist by item~\ref{wf:own} of
-Definition~\ref{def:wf}) (C7, C8).
+Definition~\ref{def:wf}; a link implied by the others, which that item
+exempts, has none) (C7, C8).
 
 \smallskip\noindent\emph{The rules of $M$.} Write $e(\Key{:}\,\bar{\fv{y}},
 \ldots)$ for a relational atom of $\tbl{e}$ with $\bar{\fv{y}}$ in the
@@ -784,10 +787,16 @@ reduces $M^s$ to $M$ instead.
     \texttt{scripts/rmap-property-check.mjs} tests (P1: $\Fwd$ gives an
     instance; P2 and P3: $\Bwd$ and $\Fwd$ are inverse; Pb and Pd: illegal
     populations stay illegal; P4: the equivalence summary agrees; P5:
-    PostgreSQL agrees). A small executable version of
-    Definition~\ref{def:rmap}, compared with \texttt{planRelational} and
-    \texttt{buildRules} on every generated schema, would tie the two
-    together.
+    PostgreSQL agrees). Definition~\ref{def:rmap} is also executable,
+    in \texttt{scripts/rmap-spec.mjs}, written from the definition and not
+    from \texttt{rmap.js}: P6 checks on every generated schema in scope
+    that \texttt{planRelational}, the tables read back and
+    \texttt{buildRules} give the same tables, keys, \texttt{NOT NULL}s,
+    foreign keys, all-or-none \texttt{CHECK}s and rules (as identification
+    paths), and P7 that the runs are the constructions of
+    Section~\ref{sec:constructions}: the run there is $\Fwd$ and the run back is $\Bwd$, on
+    the generated population, on its legal mutations and on legal mutations
+    of its image, with surrogates read as their natural keys ($\sigma$).
 \end{itemize}
 
 \end{document}

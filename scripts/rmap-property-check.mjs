@@ -19,6 +19,15 @@
 //   P4  the equivalence summary does not say "not"
 //   P5  the PostgreSQL DDL accepts the image's rows and refuses each mutated
 //       image that breaks Σ_T (with --pg; needs initdb/pg_ctl/psql)
+//   P6  the tables, columns, keys, NOT NULLs, foreign keys, all-or-none
+//       CHECKs and rules are those of the spec (Definition 3 of
+//       docs/logic/rmap-correctness.tex, written as code in
+//       scripts/rmap-spec.mjs, independently of rmap.js)
+//   P7  the runs are the proof's constructions: run(I) = F(I) and
+//       back(J′) = G(J′) for I, legal mutations I′ and legal mutated
+//       images J′, up to σ (surrogates read as their natural keys)
+//
+// P6 and P7 skip schemas outside the proof's scope (objectified fact types).
 //
 // Σ is judged by population validation (resultIssues), which
 // scripts/population-coverage-check.mjs checks against the formulas. A failing
@@ -60,6 +69,7 @@ const { equivalence } = await load('/src/mapping/equivalence.js')
 const { exportPostgresDdl } = await load('/src/relational/ddlExport.js')
 const { populationSql } = await load('/src/relational/populationSql.js')
 const { identifiedRoles } = await load('/src/utils/independence.js')
+const spec = await load('/scripts/rmap-spec.mjs')
 
 // ── Random numbers (reproducible) ───────────────────────────────────────────
 function rng(seed) {
@@ -552,12 +562,25 @@ function check(model, seed, sur) {
   const { st, m, T } = prep
   const fail = (prop, text) => out.push({ prop, text })
   try {
+    // P6: the tables, constraints and rules are the spec's (Definition 3);
+    // P7: the runs are F and G of the proof (Section 5), up to σ.
+    const opts = { surrogates: sur?.mode ?? 'never', overrides: sur?.overrides ?? {} }
+    let sp = null, code = null
+    if ((want('P6') || want('P7')) && !spec.outOfScope(st, S)) {
+      try { sp = spec.specRmap(st, S, opts) } catch (err) { if (!/not well-formed/.test(err.message)) throw err; fail('P6', `spec: ${err.message}`) }
+      if (sp) code = spec.codeRmap(st, S, T, m, opts)
+      if (sp && want('P6')) { const d = spec.compareRmap(sp, code); if (d.length) { fail('P6', `code ≠ spec: ${d.slice(0, 6).join('; ')}${d.length > 6 ? ` (+${d.length - 6})` : ''}`); sp = null } }
+    }
+    const p7 = sp && want('P7')
+    const checkF = (s1, t1, what) => { const d = spec.rowsDiff(spec.F(sp, s1), spec.image(sp, code, t1, T)); if (d.length) fail('P7', `${what}: run there ≠ F: ${d.join('; ')}`) }
+    const checkG = (t1, s1, what) => { const d = spec.setDiff('S', spec.G(sp, spec.image(sp, code, t1, T)), spec.canonS(sp, s1)); if (d.length) fail('P7', `${what}: run back ≠ G: ${d.join('; ')}`) }
+    if (p7) { checkF(st, st, 'I'); checkG(st, st, 'J = image of I') }
     if (want('P1')) { const iss = resultIssues(st, T); if (iss.length) fail('P1', `image breaks Σ_T: ${brief(iss)}`) }
     if (want('P2')) { const rt = roundTrip(st, m, 'forward'); const l = lossOf(rt); if (l.length) fail('P2', `S → T → S differs: ${l.join('; ')}`) }
     const r = rng(seed * 7919 + 13)
     for (let k = 0; k < MUTATIONS; k++) {
       // Mutations of the image (P3, Pd).
-      if (want('P3') || want('Pd')) {
+      if (want('P3') || want('Pd') || p7) {
         const mu = mutate(st, T, r)
         if (mu) {
           const legalT = !resultIssues(mu.state, T).length
@@ -570,12 +593,13 @@ function check(model, seed, sur) {
             if (sIss.length) fail('P3', `legal J′ (${mu.desc}) comes back to an illegal I′: ${brief(sIss)}`)
             else if (l.length) fail('P3', `legal J′ (${mu.desc}) does not come back: ${l.join('; ')}`)
           }
+          if (legalT && p7) checkG(mu.state, s2, `J′ (${mu.desc})`)
           if (!legalT && want('Pd') && !sIss.length && !l.length)
             fail('Pd', `illegal J′ (${mu.desc}: ${brief(resultIssues(mu.state, T), 1)}) comes back unchanged through a legal I′`)
         }
       }
       // Mutations of S (Pb, and P1/P2 on legal ones).
-      if (want('Pb') || want('P1') || want('P2')) {
+      if (want('Pb') || want('P1') || want('P2') || p7) {
         const mu = mutate(st, S, r)
         if (mu) {
           const sIss = resultIssues(mu.state, S)
@@ -588,6 +612,7 @@ function check(model, seed, sur) {
           const whole = sIss.length && !tIss.length && !lossOf(roundTrip(mu.state, m, 'forward')).length
           if (whole && want('Pb')) fail('Pb', `illegal I′ (${mu.desc}: ${brief(sIss, 1)}) runs to a legal J′`)
           if (!sIss.length && tIss.length && want('P1')) fail('P1', `legal I′ (${mu.desc}) runs to an illegal J′: ${brief(tIss)}`)
+          if (!sIss.length && p7) checkF(mu.state, t2, `I′ (${mu.desc})`)
           if (!sIss.length && want('P2')) { const l = lossOf(roundTrip(mu.state, m, 'forward')); if (l.length) fail('P2', `legal I′ (${mu.desc}) does not come back: ${l.join('; ')}`) }
         }
       }
