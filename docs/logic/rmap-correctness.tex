@@ -118,7 +118,7 @@ C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
 C9 & objectified fact type identified through its link fact types & proved \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
-C13 & derived elements & out of scope (not stored) \\
+C13 & derived elements as views, constraints over them & proved for fully derived fact types, view types and semi-derived elements (Section~\ref{sec:derived}) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -303,7 +303,12 @@ $S$ is \emph{well-formed for Rmap} when:
     participation constraint of every entity type that is not independent:
     each instance plays some role besides those of its own preferred
     identifier.
-  \item \label{wf:lim} \emph{Limits.} No derived elements; every role is
+  \item \label{wf:lim} \emph{Limits.} Derived elements only of the kinds
+    of Section~\ref{sec:derived}: fully derived fact types of two or more
+    roles, view types and semi-derived binaries, fact types and subtypes,
+    whose rules are stratified, read no element they derive, are in the
+    fragment that $\tau$ writes (Definition~\ref{def:tau}: no aggregates),
+    and give no mandatory role to a view type; every role is
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types only (no reference mode or
     composite identifier of its own) and is in no subtype link.
@@ -317,8 +322,10 @@ it \texttt{rmap.js} drops a foreign key and warns. Item~\ref{wf:vt} is
 FreeFBM's semantics (implicit participation is a real constraint, checked
 by population validation and by accounting's \texttt{part:} entries); value
 types with instances of their own would need tables of their own.
-Item~\ref{wf:lim} leaves C13 out, and the objectified fact types that
-Rmap does not read as in Section~\ref{sec:prelim}.
+Item~\ref{wf:lim} leaves out the derived elements that Rmap does not
+write as views, and the objectified fact types that Rmap does not read as
+in Section~\ref{sec:prelim}. Until Section~\ref{sec:derived}, $S$ has no
+derived elements.
 
 \section{Rmap as construct rules}
 \label{sec:rmap}
@@ -956,6 +963,251 @@ constraints, and on the pairs the runs relate, each carried constraint holds
 in $T$ exactly when its source holds in $S$.
 \end{remark}
 
+\section{Derived elements}
+\label{sec:derived}
+
+This section lifts the ``no derived elements'' part of the Limits condition
+(item~\ref{wf:lim} of Definition~\ref{def:wf}) for the derived elements that
+Rmap writes as views (C13; the Claude doc ``Rmap for derived elements: views
+and constraints over them''). Its core is Lemma~\ref{lem:unfold}: a view's
+query is $\tau$ of its element's rule, so the view holds $\Fwd$ of what the
+rule derives.
+
+\subsection{Rules and the split of $S$}
+A \emph{derived element} is a fact type or a subtype with a derivation rule.
+Its rule is a formula $\varphi_d(\bar x)$ over $S$ with free variables the
+roles of a fact type $d$ (typed by their players), or one variable $x$ of the
+supertype for a subtype $d$. It is \emph{fully derived} when $\Sigma_S$ holds
+$\forall \bar x\,(d(\bar x) \leftrightarrow \varphi_d(\bar x))$ and
+\emph{semi-derived} when it holds $\varrho_d = \forall \bar x\,(\varphi_d(\bar
+x) \to d(\bar x))$: the rule's facts are required in the population, which
+may hold more (FreeFBM's reading, the \texttt{semiDerivedMissing} problem).
+In scope (item~\ref{wf:lim} below) are:
+\begin{itemize}
+  \item fully derived fact types of two or more roles;
+  \item \emph{view types}: fully derived subtypes $D$ that inherit their
+    identifier through a subtype link to a stored supertype, have only
+    stored supertypes, and play no stored unary;
+  \item semi-derived binaries, fact types with a table of their own and
+    subtypes, whose rule does not read the element itself.
+\end{itemize}
+Let $S^-$ be $S$ without the fully derived elements and the constraints that
+name them, with the semi-derived elements kept as stored fact types and
+subtypes and $\varrho_d$ kept among their constraints, and $\Delta$ the set
+of fully derived elements. The rules are \emph{stratified}: the graph with an
+edge $d \to d'$ when $\varphi_d$ names $d' \in \Delta$ is acyclic (FreeFBM's
+validation refuses an element derived from itself).
+
+\begin{lemma}[Derived populations]
+\label{lem:derived}
+For $\pop^- \in \Inst(S^-)$ let $D(\pop^-)$ be $\pop^-$ extended by
+$\pop(d) = \{ \bar o \mid \pop, \bar o \models \varphi_d \}$ for each $d \in
+\Delta$, in the order of the strata. Then $\pop \mapsto \pop|_{S^-}$ and $D$
+are inverse bijections between the populations of $S$ that satisfy its
+derivation rules and those of $S^-$, and $\pop \models \chi$ iff
+$\pop|_{S^-} \models \hat\chi$, where $\hat\chi$ replaces every atom
+$d(\bar t)$ with $d \in \Delta$ by $\varphi_d(\bar t)$, lowest strata last.
+\end{lemma}
+
+\begin{proof}
+Each $\varphi_d$ names only $S^-$ and lower strata, so $\pop(d)$ is fixed
+by what comes before; a population satisfying $\forall \bar x\,(d(\bar x)
+\leftrightarrow \varphi_d(\bar x))$ for every $d \in \Delta$ is therefore
+$D$ of its restriction. Replacing an atom by a formula it is equivalent to
+keeps the truth value of $\chi$. For a view type $D$, typing (a role played
+by $D$ is played by members) and the subtype link $D \sqsubseteq B$ are
+constraints that name $D$; the link holds by the typing of $\varphi_D$'s
+variable, which ranges over $\pop(B)$.
+\end{proof}
+
+\subsection{Rmap with derived elements}
+Definition~\ref{def:rmap} is extended as follows; the rest of it applies to
+$S^-$ unchanged.
+\begin{itemize}
+  \item A fully derived fact type $d$ of two or more roles is placed where
+    Definition~\ref{def:rmap} would place it if it were stored: a table
+    $\tbl{t}_d$ when $d \in \FT$ would hold, columns $c_d$ of $\tbl{e}$ when
+    it would be absorbed into $E$. A table, or a table with such columns, is
+    a \emph{view}: its rows (or the columns' values) are given by a table
+    rule of $T$ whose body is $\tau(\varphi_d)$ and whose head puts the frontier
+    tuples $\bar y_{x_1} \cdots \bar y_{x_n}$ in the columns
+    $c_{d,1}, \ldots, c_{d,n}$ (or $\Key_E, c_d$). The stored columns of a
+    table with derived columns are its part $\tbl{e}\_\mathit{base}$. Its
+    rule $\mathrm{R}_d$ in $M$ is that of a stored element, marked derived.
+  \item A view type $D$ gets the view $\tbl{d}$ with the columns $\Key_D$
+    only, by the table rule with body $\tau(\varphi_D)$ and $\Key_D$ as
+    head. Its absorbed stored fact types (none of them derived) go to
+    $\tbl{d}\_\mathit{base}$, keyed by $\Key_D$, with a \texttt{CHECK} that
+    one of their columns is present, the foreign keys of the subtype links
+    of $D$ (to its stored supertypes), and the \emph{membership} foreign key
+    $\Key_D \to \tbl{d}$. A foreign key of $\Refs$ into $\tbl{d}$ (a role
+    played by $D$) is the membership foreign key of its columns, together
+    with the foreign key to $\tbl{b}$ for the supertype $B$ that $D$'s key
+    root has a table for. The rules are $\mathrm{R}_D$, marked derived, and
+    the rules of $D$'s absorbed fact types over $\tbl{d}\_\mathit{base}$.
+  \item A semi-derived element is stored as Definition~\ref{def:rmap}
+    places it, with rule $\mathrm{R}_d$ unmarked, and its table or columns
+    get a semi-derived table rule with body $\tau(\varphi_d)$: $T$ holds
+    $\tau(\varrho_d)$.
+\end{itemize}
+In FreeFBM $T$'s table rules are derivation rules of $T$
+(\texttt{compileTableRule}), so Lemma~\ref{lem:derived} applies to $T$ as
+well: with $T^-$ the stored tables and columns of $T$ and $D_T$ the
+computation of its views, $\pop_T \mapsto \pop_T|_{T^-}$ and $D_T$ are
+inverse bijections. Let $\Fwd^-$ and $\Bwd^-$ be the constructions of
+Section~\ref{sec:constructions} for $S^-$ and $T^-$, where $\tbl{d}\_
+\mathit{base}$ is a table of $D$ whose rows are the members of $D$ playing
+one of its stored absorbed fact types, and set
+$$\Fwd(\pop) = D_T(\Fwd^-(\pop|_{S^-})), \qquad
+  \Bwd(\pop_T) = D(\Bwd^-(\pop_T|_{T^-})).$$
+
+\begin{lemma}[Views]
+\label{lem:views}
+Let $\pop$ be a population of $S$ that satisfies its derivation rules and
+$\pop^- = \pop|_{S^-} \in \Inst(S^-)$. Every view of $\Fwd(\pop)$ holds what
+$\Fwd^-$ would give its element if it were stored: the rows of $\tbl{t}_d$
+are $\{ (\lk(o_1), \ldots, \lk(o_n)) \mid \bar o \in \pop(d) \}$, the value
+of $c_d$ in the row of $o$ is $\lk(p)$ for $(o, p) \in \pop(d)$, and the
+rows of a view type's $\tbl{d}$ are $\{ \lk_D(o) \mid o \in \pop(D) \}$.
+\end{lemma}
+
+\begin{proof}
+By induction on the strata. For $d$ of the lowest stratum, $\varphi_d$ names
+stored elements of $S^-$ only, all of them mapped, and Lemma~\ref{lem:unfold}
+for $S^-$ gives $\pop^-, \bar o \models \varphi_d$ iff $\Fwd^-(\pop^-),
+\lk(\bar o) \models \tau(\varphi_d)$; the view's rows are the frontier tuples
+of $\tau(\varphi_d)$ by its table rule, and $\lk$ is a bijection from objects
+to leaf keys (Lemma~\ref{lem:ident}). For a higher stratum, an atom $d'(\bar
+t)$ of a lower derived element is translated by $\mathrm{R}_{d'}$ to an atom
+of $d'$'s view, which by induction holds exactly when $d'(\bar t)$ holds in
+$\pop$: this is the atom case of the proof of Lemma~\ref{lem:unfold}, with
+the view in place of the stored table, and the rest of that proof is
+unchanged. A derived column $c_d$ of $\tbl{e}$ is joined to $\tbl{e}\_
+\mathit{base}$ by $\Key_E$, and has at most one value per row because the
+rows of $\tau(\varphi_d)$ hold $\lk$ of facts of $d$, which has a simple
+uniqueness constraint on $E$'s role in scope (it is absorbed); when that
+constraint is not implied by the rule it is a constraint of $S$ over $d$,
+and $\Fwd$ is defined on its instances only (Theorem~\ref{thm:derived}).
+\end{proof}
+
+\begin{theorem}[Derived elements]
+\label{thm:derived}
+Let $S$ be well-formed with the derived elements in scope, $(T, M) =
+\mathrm{Rmap}(S)$ without surrogates, and populations canonical. Let
+$S^{\mathsf{nat}}$ hold the derivation rules, the $\varrho_d$ and $\Nat$ of
+$S^-$, together with the constraints of (N2) and (N3) over derived fact
+types placed as absorbed binaries or fact tables. Then $\Fwd$ and $\Bwd$ are
+inverse bijections between $\Inst(S^{\mathsf{nat}})$ and $\Inst(T)$, and
+$\sem{M^{\mathsf{nat}}}$ is the graph of $\Fwd$. For every closed $\chi$ over
+$S$, $\pop \models \chi$ iff $\Fwd(\pop) \models \tau(\chi)$, where $\tau$
+translates an atom of a derived element by its rule $\mathrm{R}_d$ as
+Definition~\ref{def:tau} does for a stored one.
+\end{theorem}
+
+\begin{proof}
+\emph{Stored part.} For $\pop \in \Inst(S^{\mathsf{nat}})$, $\pop^-$
+satisfies $\Nat$ of $S^-$, and Theorem~\ref{thm:main} for $S^-$ gives
+$\Fwd^-(\pop^-) \in \Inst(T^-)$ for the native constraints of $T^-$, with the
+inverse $\Bwd^-$ and the rules of the stored elements relating them. Two
+changes to $T^-$ need a word. A row of $\tbl{d}\_\mathit{base}$ exists only
+when one of its columns is present (its \texttt{CHECK}), so it carries no
+information besides the facts it holds, and Parts~\ref{main:fwd}
+and~\ref{main:bwd} go through for it as for an absorbed fact type of a type
+with a table: $\Fwd^-$ makes a row for each member with such a fact, $\Bwd^-$
+a fact for each present column. A role played by a view type $D$ is typed by
+the membership foreign key instead of $\Refs$: in Part~\ref{main:fwd} the
+player is in $\pop(D)$, so its key is a row of $\tbl{d}$ by
+Lemma~\ref{lem:views}; in Part~\ref{main:bwd} a value in the column is a row
+of $\tbl{d}$, hence $\lk_D$ of a member of $D$ in $\Bwd(\pop_T)$ by the same
+lemma read backwards (the foreign key to $\tbl{b}$ makes it an object of
+$B$, as in Lemma~\ref{lem:fk}). The subtype link $D \sqsubseteq B$ needs no
+foreign key: $\tau(\varphi_D)$ selects keys of $\tbl{b}$'s rows.
+
+\emph{Views and rules.} By Lemma~\ref{lem:views} each view of $\Fwd(\pop)$
+is what $\Fwd^-$ would give its element as a stored one, so
+Steps~1 and~2 of the proof of Theorem~\ref{thm:main} give every rule
+$\mathrm{R}_d$ of a derived element the same $Y$ sets on both sides, and the
+rules of stored elements have them by the stored part. The constraints of
+(N2) and (N3) over derived fact types hold in $\Fwd(\pop)$ for the same
+reason as for stored ones, read over the views. A semi-derived $d$ is stored
+in both, and $\varrho_d$ holds in $\pop$ iff $\tau(\varrho_d)$, the
+semi-derived table rule, holds in $\Fwd(\pop)$ (Lemma~\ref{lem:unfold} with
+Lemma~\ref{lem:views} for the derived elements $\varphi_d$ names). So
+$\Fwd(\pop) \in \Inst(T)$ and $(\pop, \Fwd(\pop)) \in
+\sem{M^{\mathsf{nat}}}$.
+
+Conversely, for $\pop_T \in \Inst(T)$, $\pop_T = D_T(\pop_T|_{T^-})$ and
+$\Bwd^-(\pop_T|_{T^-}) \in \Inst(S^-)$ satisfies $\Nat$ and the $\varrho_d$
+by the same arguments read backwards; $D$ adds the derived populations, and
+$\Fwd(\Bwd(\pop_T)) = D_T(\Fwd^-(\Bwd^-(\pop_T|_{T^-}))) = D_T(\pop_T|_{T^-})
+= \pop_T$ by Theorem~\ref{thm:main}~(\ref{main:fun}) for the stored part.
+$\Bwd(\Fwd(\pop)) = \pop$ likewise, using Lemma~\ref{lem:derived}. A pair in
+$\sem{M^{\mathsf{nat}}}$ agrees on the $Y$ sets of the stored elements'
+rules, so its stored parts are $\Fwd^-$ and $\Bwd^-$ of each other
+(Part~\ref{main:fun}), and the derived parts follow.
+
+\emph{Constraints.} The last claim is Lemma~\ref{lem:unfold} for $S$, whose
+atom case for a derived element is Lemma~\ref{lem:views}.
+\end{proof}
+
+So Corollaries~\ref{cor:abc} and~\ref{cor:carried} hold with derived elements
+in scope: a constraint over derived elements that is not native is carried as
+$\tau(\chi)$, a formula over the views, as Keep every constraint does.
+
+\subsection{Enforcement in SQL}
+A constraint of $T$ over a view is a constraint of $T$ like any other; what
+changes is how SQL enforces it (Section~5 of the design doc,
+\texttt{planEnforcement}).
+\begin{itemize}
+  \item \emph{Implied constraints.} Let $\Sigma_T^\Delta$ be the constraints
+    of $T$ that name a view or a derived column, and $R_T$ the table rules.
+    A $\chi \in \Sigma_T^\Delta$ is marked implied when the chase proves
+    $(\Sigma_T \setminus \Sigma_T^\Delta) \cup R_T \models \chi$
+    (\texttt{impliedEntries}: the contract check's \texttt{contractEntry}
+    with the rules as TGDs and all of $\Sigma_T^\Delta$ left out), and is
+    then written as a comment only. Since no implied constraint rests on
+    another, the constraints enforced, $E$, satisfy $E \supseteq \Sigma_T
+    \setminus \Sigma_T^\Delta$, so $E \cup R_T \models \chi$ for every
+    implied $\chi$ and $\Inst(E \cup R_T) = \Inst(T)$, given the soundness
+    of the chase (a ``guaranteed'' answer is a proof: each step applies a
+    constraint of the set). Two constraints that imply each other are both
+    enforced. An undecided one is enforced too.
+  \item \emph{Triggers.} An assertion over views changes only when a
+    stored table a view reads changes, so its triggers go on the stored
+    tables behind the views, found through the views' dependencies
+    (\texttt{storedTablesOf}).
+  \item \emph{Semi-derived rows in SQL.} A database state $J$ of $T$'s
+    stored tables need not satisfy $\tau(\varrho_d)$: the view of $d$
+    adds the rule's rows (\texttt{UNION}, or \texttt{COALESCE} for a
+    column). It stands for the instance $J^*$ that adds them to the stored
+    part, which does satisfy it; every constraint over the view is read in
+    $J^*$. $J^*$ is an instance of $T$ only when a stored value of a
+    functional semi-derived column agrees with the rule's where both are
+    given: this is that column's uniqueness constraint over the view, which
+    \texttt{COALESCE} would hide, and the export enforces it as the
+    agreement assertion (\texttt{agree:}). A view column's one value per row
+    is likewise the view's key check (\texttt{key:}).
+\end{itemize}
+
+\begin{remark}[The code and the tests]
+$\tau(\varphi_d)$ is computed by \texttt{withViews}, which unfolds the rule
+through the mapping's rules as Fold does (\texttt{unfoldDerived} with
+\texttt{forView}), up to the rewrites of the remark after
+Corollary~\ref{cor:carried}; a constant may stand in the frontier, and a
+value read at columns of different value types is bound once per type. A rule
+it cannot write leaves its element stored, with a warning; such a schema is
+out of scope. Runs skip the rules marked derived (\texttt{prepareRun}),
+which is $\Fwd = D_T \circ \Fwd^-$ and $\Bwd = D \circ \Bwd^-$: only the
+stored part is carried, and both sides compute the rest. P6 checks the
+placement, the base tables, the membership foreign keys and the table rules'
+heads against the specification (\texttt{viewTypeOf}, \texttt{semiTypeOf}),
+P7 Lemma~\ref{lem:views} on both sides' derived populations, P1--P3 the
+theorem with uniqueness constraints and mandatory roles on derived fact types
+that their rules do not imply (\texttt{genDerivedConstraints}), and P5 the
+SQL: PostgreSQL accepts $\Fwd(\pop)$'s rows and refuses illegal ones, read as
+$J^*$.
+\end{remark}
+
 \section{Surrogates}
 \label{sec:surrogates}
 
@@ -1034,10 +1286,13 @@ reduces $M^s$ to $M$ instead.
     the players' columns, and the two identifications meet only through
     the uniqueness constraint), objectified fact types in subtype links, and
     objectified value types.
-  \item \emph{C13, derived elements.} Mapped as views of their rules, with
-    constraints over them over the views (the Claude doc ``Rmap for derived
-    elements: views and constraints over them''). The proof extends through
-    Lemma~\ref{lem:unfold}: a view's query is $\tau$ of its element's rule.
+  \item \emph{C13, the rest.} Derived unaries and other derived entity types
+    (Rmap leaves them stored or out), mandatory roles of view types (a
+    member need not have a row in $\tbl{d}\_\mathit{base}$), rules with
+    aggregates, and self-reading semi-derived rules (recursive views, a
+    least fixpoint on both sides). The proof of Section~\ref{sec:derived}
+    is about the logic of $T$; that a DBMS evaluates the views as their table
+    rules say is what P5 tests for PostgreSQL.
   \item \emph{The code.} The proof is about Definition~\ref{def:rmap}.
     That \texttt{rmap.js} implements it is what
     \texttt{scripts/rmap-property-check.mjs} tests (P1: $\Fwd$ gives an

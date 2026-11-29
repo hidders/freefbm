@@ -21,7 +21,10 @@
 //
 // tableViews(state, model, typeSql) → Map(tableId → { kind: 'view' | 'base',
 //   baseName, view: text | null, derivedCols: Set(factId), semiCols:
-//   Set(factId), uses: Set(tableId), error }), for the tables that have rules.
+//   Set(factId), uses: Set(tableId), agreement: [{ factId, query, uses }],
+//   error }), for the tables that have rules. agreement: for each
+//   semi-derived column, the query of the rows whose stored value its rule
+//   contradicts (the view shows the stored one).
 //   A semi-derived column is stored without NOT NULL: the view gives its
 //   value when the stored one is missing.
 
@@ -49,7 +52,8 @@ function compile(side, model, outer, counter) {
     if (!t) continue
     const alias = `t${++counter.n}`
     rows.set(v.id, { alias, table: t })
-    from.push(`${q(counter.nameOf?.(t) ?? t.name)} ${alias}`)
+    const nm = counter.nameOf?.(t) ?? t.name
+    from.push(`${typeof nm === 'object' ? nm.sql : q(nm)} ${alias}`)
   }
   const atoms = side.atoms ?? []
   for (const a of atoms) {
@@ -61,7 +65,7 @@ function compile(side, model, outer, counter) {
     const e = `${row.alias}.${q(col.name)}`
     const v = a.args[col.v]
     if (v == null || !vals.has(v)) {
-      if (!col.notNull) where.push(`${e} IS NOT NULL`)
+      if (!col.notNull || (col.fact?.derivation && !col.pk)) where.push(`${e} IS NOT NULL`)
       if (v != null) vals.set(v, e)
     } else where.push(`${e} = ${vals.get(v)}`)
   }
@@ -106,10 +110,24 @@ function selectText(select, c, distinct = false) {
 }
 
 // One rule's query: the head's columns (key first) from its body.
-function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = null) {
+function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = null, bases = null) {
   const side = expandSide(treeToSide(rule.body).side, ctx)
+  // The columns the query reads.
+  const read = new Set()
+  const walkF = (atoms) => { for (const a of atoms ?? []) { if (a.t === 'fact') read.add(a.factId); if (a.atoms) walkF(a.atoms) } }
+  walkF(side.atoms)
   // The table's own rows: its stored part (a view can't read itself).
-  const nameOf = (t) => (t.id !== table.id ? t.name : self ?? no(`the rule of ${table.name} reads ${table.name} itself`))
+  // Another table whose rows are all stored and of which the query reads
+  // only stored columns is read from its stored part too, so views of two
+  // tables that read each other's stored columns need not wait for each
+  // other.
+  const baseUses = new Set()
+  const nameOf = (t) => {
+    if (t.id === table.id) return self ?? no(`the rule of ${table.name} reads ${table.name} itself`)
+    const b = bases?.get(t.id)
+    if (b && ![...b.derived].some(id => read.has(id))) { baseUses.add(t.id); return b.name }
+    return t.name
+  }
   const c = compile(side, model, null, { n: 0, nameOf })
   const sel = cols.map(col => {
     const h = rule.head?.[col.fact.id]
@@ -121,10 +139,30 @@ function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = 
   for (const v of side.vars ?? []) if (model.tables.some(t => t.id === v.typeId)) uses.add(v.typeId)
   const walk = (atoms) => { for (const a of atoms ?? []) { if (a.vars) for (const v of a.vars) if (model.tables.some(t => t.id === v.typeId)) uses.add(v.typeId); if (a.atoms) walk(a.atoms) } }
   walk(side.atoms)
-  return { text: selectText(sel.join(', '), c, true), uses }
+  for (const id of baseUses) uses.delete(id)
+  return { text: selectText(sel.join(', '), c, true), uses, baseUses }
 }
 
 export function tableViews(state, model, typeSql) {
+  // Tables whose rows are all stored and that have derived or semi-derived
+  // columns (stored as <name>_base); one whose view can't be written is
+  // stored whole, and the views are written again without it.
+  const bases = new Map()
+  for (const t of model.tables) {
+    const rules = tableRulesOf(t.entity).filter(r => r.body && r.head)
+    if (!rules.length || rules.some(r => r.kind === 'table')) continue
+    const key = new Set((t.pk ?? []).map(c => c.fact.id))
+    bases.set(t.id, { name: `${t.name}_base`, derived: new Set(rules.flatMap(r => Object.keys(r.head)).filter(id => !key.has(id))) })
+  }
+  for (;;) {
+    const out = viewsWith(state, model, typeSql, bases)
+    const gone = [...bases.keys()].filter(id => out.get(id)?.kind !== 'base')
+    if (!gone.length) return out
+    gone.forEach(id => bases.delete(id))
+  }
+}
+
+function viewsWith(state, model, typeSql, bases) {
   const out = new Map()
   let ctx = null
   for (const t of model.tables) {
@@ -139,7 +177,7 @@ export function tableViews(state, model, typeSql) {
       if (key.has(id)) continue
       if (r.mode === 'derived') derivedCols.add(id); else semiCols.set(id, r)
     }
-    const res = { kind: 'base', baseName: `${t.name}_base`, view: null, derivedCols, semiCols: new Set(semiCols.keys()), uses: new Set(), error: null }
+    const res = { kind: 'base', baseName: `${t.name}_base`, view: null, derivedCols, semiCols: new Set(semiCols.keys()), uses: new Set(), baseUses: new Set(), agreement: [], error: null }
     try {
       if (!t.pk?.length) no(`${t.name} has no primary key`)
       const rowsView = rowRule?.mode === 'derived'
@@ -151,39 +189,86 @@ export function tableViews(state, model, typeSql) {
       // The rows: stored, derived, or both.
       let base
       if (rowsView) {
-        const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed)
-        r.uses.forEach(u => res.uses.add(u))
+        const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed, null, bases)
+        r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))
         base = r.text
       } else {
         base = `SELECT ${baseCols.map(c => q(c.name)).join(', ')} FROM ${q(res.baseName)}`
         if (rowRule) {
-          // Semi-derived rows: the query's, besides the stored ones.
-          const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed, res.baseName)
-          r.uses.forEach(u => res.uses.add(u))
-          base = `${base}\n  UNION\n  ${r.text.replace(/^SELECT DISTINCT /, 'SELECT ')}`
+          // Semi-derived rows: the query's, besides the stored ones. When the
+          // rule gives only the key, a row it adds has the stored columns of
+          // that key, if any (a UNION of whole rows would give a stored row
+          // twice, once with NULLs).
+          const others = baseCols.filter(c => !key.has(c.fact.id))
+          if (others.length && others.every(c => !rowRule.head[c.fact.id])) {
+            const r = ruleQuery(rowRule, t, model, ctx, t.pk, typed, res.baseName, bases)
+            r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))
+            const k = t.pk.map(c => q(c.name))
+            base = `SELECT ${[...k.map(x => `u.${x}`), ...others.map(c => `s.${q(c.name)}`)].join(', ')} FROM (SELECT ${k.join(', ')} FROM ${q(res.baseName)}\n  UNION\n  ${r.text.replace(/^SELECT DISTINCT /, 'SELECT ')}) u LEFT JOIN ${q(res.baseName)} s ON ${k.map(x => `s.${x} = u.${x}`).join(' AND ')}`
+          } else {
+            const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed, res.baseName, bases)
+            r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))
+            base = `${base}\n  UNION\n  ${r.text.replace(/^SELECT DISTINCT /, 'SELECT ')}`
+          }
         }
       }
       if (rowsView && !colRules.length) res.view = `CREATE VIEW ${q(t.name)} AS\n  ${base};`
       else {
         const joins = [], sel = new Map(baseCols.map(c => [c.fact.id, `b.${q(c.name)}`]))
-        colRules.forEach((r, i) => {
+        const fromB = !rowsView && !rowRule ? `${q(res.baseName)} b` : `(${base}) b`
+        // A column rule may read columns other rules of this table give: it
+        // comes after them and reads the table as far as it is built.
+        const heads = new Map(colRules.map(r => [r, Object.keys(r.head).filter(id => !key.has(id))]))
+        const reads = new Map(colRules.map(r => {
+          const out = new Set()
+          const walk = (n) => {
+            if (!n || typeof n !== 'object') return
+            if (Array.isArray(n)) { n.forEach(walk); return }
+            if (n.t === 'fact' && model.columnByFact.get(n.factId)?.table.id === t.id) out.add(n.factId)
+            if (n.t === 'rel' && n.tableId === t.id) Object.keys(n.args ?? {}).forEach(id => out.add(id))
+            Object.values(n).forEach(walk)
+          }
+          walk(r.body)
+          return [r, out]
+        }))
+        const ordered = [], placed = new Set()
+        for (let left = [...colRules]; left.length;) {
+          const i = left.findIndex(r => [...reads.get(r)].every(id => !colRules.some(o => o !== r && !placed.has(o) && heads.get(o).includes(id))))
+          const r = left.splice(i < 0 ? 0 : i, 1)[0]
+          ordered.push(r); placed.add(r)
+        }
+        const built = new Set()
+        ordered.forEach((r, i) => {
           const a = `d${i + 1}`
-          const own = Object.keys(r.head).filter(id => !key.has(id))
+          const own = heads.get(r)
           const cols = [...t.pk, ...own.map(id => model.columnByFact.get(id))]
-          const rq = ruleQuery(r, t, model, ctx, cols, undefined, rowsView ? null : res.baseName)
+          const needsBuilt = [...reads.get(r)].some(id => built.has(id))
+          const soFar = needsBuilt
+            ? { sql: `(SELECT ${t.columns.filter(c => sel.has(c.fact.id)).map(c => `${sel.get(c.fact.id)} AS ${q(c.name)}`).join(', ')} FROM ${fromB}${joins.map(j => ` ${j}`).join('')})` }
+            : null
+          const rq = ruleQuery(r, t, model, ctx, cols, undefined, soFar ?? (rowsView ? null : res.baseName), bases)
+          rq.baseUses.forEach(u => res.baseUses.add(u))
+          own.forEach(id => built.add(id))
           rq.uses.forEach(u => res.uses.add(u))
           joins.push(`LEFT JOIN (${rq.text}) ${a} ON ${t.pk.map(c => `${a}.${q(c.name)} = b.${q(c.name)}`).join(' AND ')}`)
+          // A semi-derived column shows the stored value where there is one,
+          // so a stored value the rule contradicts would be hidden: the rows
+          // where both are given and differ break it (an assertion).
+          if (r.mode !== 'derived' && !rowsView) for (const id of own) {
+            const name = q(model.columnByFact.get(id).name)
+            res.agreement.push({ factId: id, query: `SELECT ${t.pk.map(c => `b.${q(c.name)}`).join(', ')}\nFROM ${q(res.baseName)} b\nJOIN (${rq.text}) d ON ${t.pk.map(c => `d.${q(c.name)} = b.${q(c.name)}`).join(' AND ')}\nWHERE b.${name} IS NOT NULL AND d.${name} IS NOT NULL AND b.${name} <> d.${name}`, uses: [...rq.uses, ...rq.baseUses, t.id] })
+          }
           for (const id of own) {
             const name = q(model.columnByFact.get(id).name)
             sel.set(id, r.mode === 'derived' ? `${a}.${name}` : `COALESCE(b.${name}, ${a}.${name})`)
           }
         })
         const list = t.columns.map(c => `${sel.get(c.fact.id) ?? typed(c)} AS ${q(c.name)}`)
-        const fromB = !rowsView && !rowRule ? `${q(res.baseName)} b` : `(${base}) b`
         res.view = `CREATE VIEW ${q(t.name)} AS\n  SELECT ${list.join(', ')}\n  FROM ${fromB}${joins.map(j => `\n  ${j}`).join('')};`
       }
       if (sqlDialect() === 'sqlserver') res.view = tsqlBooleans(res.view)
       res.uses.delete(t.id)
+      res.baseUses.delete(t.id)
     } catch (err) {
       if (!(err instanceof Unsupported)) throw err
       res.error = err.message
@@ -192,6 +277,23 @@ export function tableViews(state, model, typeSql) {
     out.set(t.id, res)
   }
   return out
+}
+
+// The stored tables behind tables a query reads (ids, from tableViews): a
+// view stands for the tables it reads, recursively; a table stored as
+// <name>_base for itself and the tables its rules read. A trigger on these
+// sees every change that can change what the query reads.
+export function storedTablesOf(ids, views) {
+  const out = new Set(), seen = new Set()
+  const visit = (id) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    const v = views.get(id)
+    if (v?.kind !== 'view') out.add(id)
+    if (v?.kind !== 'table') for (const u of [...(v?.uses ?? []), ...(v?.baseUses ?? [])]) visit(u)
+  }
+  for (const id of ids ?? []) visit(id)
+  return [...out]
 }
 
 // The views in an order in which each comes after the views it reads.

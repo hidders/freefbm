@@ -317,8 +317,9 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
           const c = colSql(r.row, col)
           if (pending.has(v)) {
             env.set(v, { sql: c, col }); pending.delete(v)
-            // A NOT NULL column always has a value.
-            if (!col.notNull && !col.pk) where.push({ sql: `${c} IS NOT NULL`, neg: `${c} IS NULL` })
+            // A NOT NULL column always has a value (a derived column of a
+            // view may have none, whatever its mandatory role says).
+            if ((!col.notNull || col.fact?.derivation) && !col.pk) where.push({ sql: `${c} IS NOT NULL`, neg: `${c} IS NULL` })
           } else if (bound(v)) {
             const e = term(v, env, isText(col))
             where.push({ sql: `${c} = ${e}`, neg: distinctSql(c, e) })
@@ -380,7 +381,7 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
           : sqlDialect() !== 'postgresql' && parts.length > 1
             ? countRows(parts, { ...b, where: all.map(sql => ({ sql })) })
             : `(${select(`COUNT(DISTINCT ${tupleOf(g.vars, b.env)})`, { ...b, where: all.map(sql => ({ sql })) })})`
-        const count = cnt ?? `CASE WHEN ${conj(all)} THEN 1 ELSE 0 END`
+        const count = cnt ?? `(CASE WHEN ${conj(all)} THEN 1 ELSE 0 END)`   // in parentheses: negate must not reach inside
         return g.op === '..' ? `${count} BETWEEN ${g.n} AND ${g.m}` : `${count} ${COUNT[g.op] ?? no(`the count ${g.op}`)} ${g.n}`
       }
       case 'fact': {
@@ -587,9 +588,16 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
 
   try {
     if (!f) no('there is no formula')
-    // One row of one table: a CHECK.
+    // One row of one table: a CHECK, unless it reads a derived or
+    // semi-derived column (a view's, which no CHECK of the stored part sees).
+    const derivedRead = (n) => {
+      if (!n || typeof n !== 'object') return false
+      if (Array.isArray(n)) return n.some(derivedRead)
+      if (n.t === 'fact' && model.columnByFact?.get(n.factId)?.fact?.derivation) return true
+      return Object.values(n).some(v => v && typeof v === 'object' && derivedRead(v))
+    }
     const row = f.t === 'forall' && tableById.get(f.vars[0].typeId)
-    if (row && !deontic) {
+    if (row && !deontic && !derivedRead(f)) {
       try {
         subqueries = false
         const body = f.vars.length > 1 ? { t: 'forall', vars: f.vars.slice(1), body: f.body } : f.body
@@ -639,14 +647,16 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
 export function constraintsAsSql(state, model) {
   if (!model.unwritten?.length) return []
   const ctx = makeContext(state)
-  return model.unwritten.map(c => ({
-    c,
-    entries: constraintEntries(c, state, ctx).map(entry => {
-      if (!entry.formula) return { entry, error: entry.note ?? 'it has no formula' }
-      const names = new Map()
-      renderFormula(entry.formula, ctx, names)
-      const text = formulaToString(entry.formula, ctx)
-      return { entry, text, ...formulaToSql(entry.formula, model, (v) => names.get(v)) }
-    }),
-  }))
+  return model.unwritten.map(c => ({ c, entries: constraintEntries(c, state, ctx).map(entry => entryAsSql(entry, model, ctx)) }))
 }
+
+// One formalised entry (constraintEntries, entriesOf) as SQL: { entry, text,
+// …formulaToSql } or { entry, error }.
+export function entryAsSql(entry, model, ctx) {
+  if (!entry.formula) return { entry, error: entry.note ?? 'it has no formula' }
+  const names = new Map()
+  renderFormula(entry.formula, ctx, names)
+  const text = formulaToString(entry.formula, ctx)
+  return { entry, text, ...formulaToSql(entry.formula, model, (v) => names.get(v)) }
+}
+export { makeContext as sqlContext }

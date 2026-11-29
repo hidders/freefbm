@@ -281,7 +281,7 @@ const snake = (s) => String(s ?? 'v').replace(/([a-z0-9])([A-Z])/g, '$1_$2').rep
 
 // Unfolds one derived element into a new mapping rule (pattern trees for both
 // sides, oriented as the mapping's): { rule } or throws FoldError.
-function unfold(el, kind, X, Y, ctxs, atomics) {
+function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   const ctxX = ctxs[X], ctxY = ctxs[Y]
   const els = elsOf(ctxX)
   const frag = fragmentOf(el, kind, ctxX)
@@ -398,28 +398,56 @@ function unfold(el, kind, X, Y, ctxs, atomics) {
     taken.add(name)
     frontier.set(s, name)
   }
-  for (const s of frontier.keys()) if (S.const.has(s)) throw new FoldError('its own values are fixed by a constant')
+  if (!forView) for (const s of frontier.keys()) if (S.const.has(s)) throw new FoldError('its own values are fixed by a constant')
 
   // The other side: joined through the slots.
-  const ySide = finishOther(parts, S, frontier, ctxY)
+  const ySide = finishOther(parts, S, frontier, ctxY, forView)
   // The derived element's side: its pattern over the frontier.
   const xSide = ownPattern(el, kind, ctxX, els, rootSlots.map(ss => ss.map(s => frontier.get(S.find(s)))))
   const rule = { id: uid(), name: kind === 'fact' ? readingName(el, ctxX) : el.name, [X]: sideToTree(xSide), [Y]: sideToTree(ySide) }
-  return rule
+  // The frontier names of the element's own variables, per role (a fact
+  // type) or reference part (a type), one per leaf of its key.
+  const rootNames = rootSlots.map(ss => ss.map(s => frontier.get(S.find(s))))
+  return { rule, rootNames }
+}
+
+// A derived element's rule unfolded through the mapping's atomic rules of
+// side X: { rule, rootNames } (rule as Fold makes it, rootNames the frontier
+// names of its own variables, per role or reference part and leaf), or
+// { error } when it can't be. Rmap uses it to write the element's view.
+export function unfoldDerived(state, mapping, el, kind, X = 'source', options = { forView: true }) {
+  const Y = other(X)
+  const ctxs = { source: sideContext(state, mapping.sourceSchemaId), target: sideContext(state, mapping.targetSchemaId) }
+  try {
+    return unfold(el, kind, X, Y, ctxs, atomicRules(mapping, X, ctxs[X], elsOf(ctxs[X])), options)
+  } catch (err) {
+    if (!(err instanceof FoldError)) throw err
+    return { error: err.message }
+  }
 }
 
 // The instantiated other sides as one pattern: slots in the frontier become
 // frontier variables, the others variables joined between the parts;
 // repeated rows and entities are merged.
-function finishOther(parts, S, frontier, ctx) {
+// For a view (forView), a frontier slot may be fixed by a constant: a variable
+// then holds it, equal to the constant and bound to the frontier name; and a
+// slot read at columns of different value types gets a variable per type,
+// each bound to one more frontier name ($eq1, …).
+function finishOther(parts, S, frontier, ctx, forView = false) {
   let vars = parts.flatMap(p => p.vars)
   let atoms = parts.flatMap(p => p.atoms)
   const varType = new Map(vars.map(v => [v.id, v.typeId]))
   // Slot variables: one per internal slot.
   const slotVar = new Map()
+  const typedVar = new Map(), equal = []   // forView: `${slot}|${type}` → variable, and the ≈ pairs
   const declare = (s, typeId) => {
-    if (!slotVar.has(s)) { slotVar.set(s, { id: `j${slotVar.size + 1}`, typeId }); return slotVar.get(s) }
+    if (!slotVar.has(s)) { slotVar.set(s, { id: `j${slotVar.size + typedVar.size + 1}`, typeId }); return slotVar.get(s) }
     const v = slotVar.get(s)
+    if (typeId && v.typeId && typeId !== v.typeId && forView) {
+      const k = `${s}|${typeId}`
+      if (!typedVar.has(k)) { typedVar.set(k, { id: `j${slotVar.size + typedVar.size + 1}`, typeId }); equal.push([v.id, typedVar.get(k).id]) }
+      return typedVar.get(k)
+    }
     if (typeId && v.typeId && typeId !== v.typeId) {
       const a = ctx.otById.get(typeId)?.name ?? '?', b = ctx.otById.get(v.typeId)?.name ?? '?'
       throw new FoldError(`the folded rule would join values of ${b} and ${a}`)
@@ -430,10 +458,12 @@ function finishOther(parts, S, frontier, ctx) {
   const ren = new Map()   // variable → variable
   const r = (id) => { while (ren.has(id)) id = ren.get(id); return id }
   const out = []
+  const fixed = (s) => forView && frontier.has(s) && S.const.has(s)
   for (const a of atoms) {
     if (a.t === 'bind') {
       const s = S.find(a.y)
-      if (frontier.has(s)) out.push({ t: 'bind', v: a.v, y: frontier.get(s) })
+      if (fixed(s)) ren.set(a.v, declare(s, varType.get(a.v)).id)
+      else if (frontier.has(s)) out.push({ t: 'bind', v: a.v, y: frontier.get(s) })
       else ren.set(a.v, declare(s, varType.get(a.v)).id)
     } else if (a.t === 'rel') {
       const tb = ctx.tableById.get(a.tableId)
@@ -441,18 +471,24 @@ function finishOther(parts, S, frontier, ctx) {
       for (const [c, x] of Object.entries(a.args)) {
         if (x.k !== 'fv') { args[c] = x; continue }
         const s = S.find(x.y)
-        if (frontier.has(s)) args[c] = { k: 'fv', y: frontier.get(s) }
+        if (fixed(s)) args[c] = { k: 'var', v: declare(s, tb?.columns.find(col => col.fact.id === c)?.vt.id).id }
+        else if (frontier.has(s)) args[c] = { k: 'fv', y: frontier.get(s) }
         else args[c] = { k: 'var', v: declare(s, tb?.columns.find(col => col.fact.id === c)?.vt.id).id }
       }
       out.push({ ...a, args })
     } else out.push(a)
   }
   for (const [s, v] of slotVar) if (S.const.has(s)) out.push({ t: 'const', v: v.id, text: S.const.get(s) })
-  vars = [...vars, ...slotVar.values()]
+  for (const [s, v] of slotVar) if (fixed(s)) out.push({ t: 'bind', v: v.id, y: frontier.get(s) })
+  // (Patterns compare a variable only with $y or a constant: both are bound to a $y of their own.)
+  equal.forEach(([a, b], i) => out.push({ t: 'bind', v: a, y: `eq${i + 1}` }, { t: 'bind', v: b, y: `eq${i + 1}` }))
+  vars = [...vars, ...slotVar.values(), ...typedVar.values()]
+  const typeOfVar = (id) => varType.get(id) ?? vars.find(v => v.id === id)?.typeId
   const fix = (a) => {
     if (a.t === 'fact') return { ...a, args: a.args.map(r) }
     if (a.t === 'type') return { ...a, arg: r(a.arg) }
     if (a.t === 'bind' || a.t === 'const') return { ...a, v: r(a.v) }
+    if (a.t === 'vcmp') return { ...a, left: a.left.t === 'var' ? { ...a.left, id: r(a.left.id) } : a.left, right: a.right.t === 'var' ? { ...a.right, id: r(a.right.id) } : a.right }
     if (a.t === 'rel') return { ...a, args: Object.fromEntries(Object.entries(a.args).map(([c, x]) => [c, x.k === 'var' ? { k: 'var', v: r(x.v) } : x])) }
     return a
   }
@@ -479,7 +515,7 @@ function finishOther(parts, S, frontier, ctx) {
     for (const a of atoms) {
       if (a.t !== 'bind') continue
       const had = byY.get(a.y)
-      if (had && had !== a.v && varType.get(had) === varType.get(a.v)) { ren.set(a.v, had); changed = true } else if (!had) byY.set(a.y, a.v)
+      if (had && had !== a.v && typeOfVar(had) === typeOfVar(a.v)) { ren.set(a.v, had); changed = true } else if (!had) byY.set(a.y, a.v)
     }
     atoms = atoms.map(fix)
     // Rows of one table with the same primary key.
@@ -513,6 +549,7 @@ function finishOther(parts, S, frontier, ctx) {
     if (a.t === 'fact') a.args.forEach(x => usedVars.add(x))
     if (a.t === 'type') usedVars.add(a.arg)
     if (a.t === 'bind' || a.t === 'const') usedVars.add(a.v)
+    if (a.t === 'vcmp') for (const x of [a.left, a.right]) if (x.t === 'var') usedVars.add(x.id)
     if (a.t === 'rel') Object.values(a.args).forEach(x => x.k === 'var' && usedVars.add(x.v))
   }
   const seenVar = new Set()
@@ -531,6 +568,7 @@ function dropRedundantRows(atoms) {
     if (a.t === 'fact') a.args.forEach(count)
     if (a.t === 'type') count(a.arg)
     if (a.t === 'bind' || a.t === 'const') count(a.v)
+    if (a.t === 'vcmp') for (const x of [a.left, a.right]) if (x.t === 'var') count(x.id)
     if (a.t === 'rel') Object.values(a.args).forEach(x => x.k === 'var' && count(x.v))
   }
   const out = [...atoms]
@@ -558,6 +596,7 @@ function dropBareIdentifiers(atoms, ctx) {
     if (a.t === 'fact') a.args.forEach(count)
     if (a.t === 'type') count(a.arg)
     if (a.t === 'bind' || a.t === 'const') count(a.v)
+    if (a.t === 'vcmp') for (const x of [a.left, a.right]) if (x.t === 'var') count(x.id)
     if (a.t === 'rel') Object.values(a.args).forEach(x => x.k === 'var' && count(x.v))
   }
   return atoms.filter(a => {
@@ -728,7 +767,7 @@ export function planFold(state, mapping, { side = null, check = true } = {}) {
     if (it.cyclic) { item.error = 'its rule depends on itself'; continue }
     try {
       const atomics = atomicRules(working, X, ctxX, els)
-      const rule = unfold(it.el, it.kind, X, Y, ctxs, atomics)
+      const { rule } = unfold(it.el, it.kind, X, Y, ctxs, atomics)
       item.rule = rule
       working = { ...working, rules: [...working.rules, rule] }
     } catch (err) {

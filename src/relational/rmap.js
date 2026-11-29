@@ -49,6 +49,8 @@ import { importPostgresDdl } from './ddlImport.js'
 import { relationalModel } from './relationalModel.js'
 import { plainParts } from '../verbalisation/hyphenBinding.js'
 import { uid } from '../store/storeHelpers.js'
+import { unfoldDerived } from '../mapping/fold.js'
+import { compileTableRulesInto, checkTableRule } from './derivedTables.js'
 
 export const SURROGATE_MODES = ['never', 'composite', 'always']
 
@@ -86,7 +88,7 @@ function sqlTypeOf(vt) {
   }
 }
 
-export function planRelational(state, ormSchemaId, { surrogates = 'never', overrides = {} } = {}) {
+export function planRelational(state, ormSchemaId, { surrogates = 'never', overrides = {}, views = true } = {}) {
   const log = []
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
@@ -147,11 +149,27 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const nested = []            // objectified fact types: tables of their own, as entity types
   const skipped = []
   const absorb = (typeId, item) => { if (!absorbed.has(typeId)) absorbed.set(typeId, []); absorbed.get(typeId).push(item) }
+  // A fully derived subtype that inherits its identifier from supertypes
+  // that are stored: a view of the members of its key root's table (its
+  // stored columns in a table of their own, <d>_base).
+  const sameKey = (a, b) => {
+    const x = schemeOf(a, els), y = schemeOf(b, els)
+    if (!x || !y || x.kind !== y.kind) return false
+    if (x.kind === 'refMode') return x.rm.factId === y.rm.factId
+    return JSON.stringify(x.parts ?? null) === JSON.stringify(y.parts ?? null)
+  }
+  const viewTypes = new Set(views ? ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived' && supersOf(t.id).length
+    && supersOf(t.id).every(s => ctx.otById.get(s)?.derivation !== 'derived' && sameKey(t.id, s))
+    && !ctx.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === t.id && f.derivation !== 'derived')).map(t => t.id) : [])
+  const storedType = (id) => (ctx.otById.get(id) ?? nestedOf(id))?.derivation !== 'derived' || viewTypes.has(id)
   const simpleUc = (f, i) => (f.uniqueness ?? []).some(u => (u.roles ?? []).length === 1 && u.roles[0] === i)
     || (f.preferredUniqueness ?? []).some(u => u.length === 1 && u[0] === i)
   for (const f of ctx.facts) {
     if (ident.entity.has(f.id) || ident.nested.has(f.id) || f._implicit) continue
-    if (f.derivation === 'derived') { note(`${factLabel(f, typeName)} is derived, so it is not stored`); continue }
+    // A fully derived fact type goes where it would go if it were stored, as
+    // a view (generateRelational writes its rule over the tables); a unary
+    // not yet (its false rows need a rule of their own).
+    if (f.derivation === 'derived' && (!views || f.roles.length === 1)) { note(`${factLabel(f, typeName)} is derived, so it is not stored`); continue }
     const players = f.roles.map(r => r.objectTypeId)
     const bad = players.find(p => !p || (!ctx.otById.has(p) && !nestedOf(p)) || !keyOf(p))
     if (bad !== undefined) {
@@ -161,12 +179,16 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     }
     if (f.objectified) { nested.push(f); continue }
     if (f.roles.length === 1) { absorb(players[0], { fact: f, own: 0, other: null }); continue }
+    const derived = f.derivation === 'derived'
+    // A semi-derived binary (step 4): stored where it would be, its rule
+    // added to its table (stored and derived rows, a view over t_base).
+    const semi = views && f.derivation === 'semiDerived' && f.roles.length === 2 && !f.objectified && !!f.derivationRule
     if (f.roles.length === 2 && !f.objectified) {
-      const cands = [0, 1].filter(i => simpleUc(f, i) && isEntity(players[i]) && (ctx.otById.get(players[i]) ?? nestedOf(players[i]))?.derivation !== 'derived')
+      const cands = [0, 1].filter(i => simpleUc(f, i) && isEntity(players[i]) && storedType(players[i]) && !((derived || semi) && viewTypes.has(players[i])))
       if (cands.length) {
         // One-to-one: the side whose role is mandatory (the first if both or neither).
         const own = cands.length === 2 ? (f.roles[1].mandatory && !f.roles[0].mandatory ? 1 : 0) : cands[0]
-        absorb(players[own], { fact: f, own, other: 1 - own })
+        absorb(players[own], { fact: f, own, other: 1 - own, derived, semi })
         continue
       }
     }
@@ -189,6 +211,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const hasTable = new Set()
   for (const t of ctx.objectTypes) {
     if (t.kind !== 'entity' || !keyOf(t.id)) continue
+    if (viewTypes.has(t.id)) { hasTable.add(t.id); continue }
     if (t.derivation === 'derived') { note(`${t.name} is derived, so it gets no table`); continue }
     if (absorbed.has(t.id) || t.isIndependent || supersOf(t.id).length || subsOf(t.id).length || (!inFactTables.has(t.id) && !inAbsorbed.has(t.id) && !inIdentifiers.has(t.id)))
       hasTable.add(t.id)
@@ -213,18 +236,20 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     const s = supersOf(id).find(x => hasTable.has(x))
     return s && !seen.has(s) ? rootOf(s, seen.add(id)) : id
   }
-  for (const id of hasTable) entities.set(id, { typeId: id, table: tableName(snake(typeName(id))), root: rootOf(id), superId: supersOf(id).find(x => hasTable.has(x)) ?? null })
+  for (const id of hasTable) entities.set(id, { typeId: id, table: tableName(snake(typeName(id))), root: rootOf(id), superId: supersOf(id).find(x => hasTable.has(x)) ?? null, view: viewTypes.has(id),
+    // A semi-derived subtype (step 4): its table holds the stored members,
+    // its rule's added to them (d_base and the view d).
+    semi: views && !!supersOf(id).length && ctx.otById.get(id)?.derivation === 'semiDerived' && !!ctx.otById.get(id)?.derivationRule })
+  // The stored tables that hold a view type's members: its nearest stored
+  // supertypes'.
+  const storedSupers = (id, seen = new Set()) => (viewTypes.has(id) && !seen.has(id)
+    ? supersOf(id).filter(s => hasTable.has(s)).flatMap(s => storedSupers(s, seen.add(id))) : [id])
   // A subtype with a preferred identifier of its own (no subtype link it
   // inherits one through) is keyed by that identifier; it keeps its
   // supertypes' key as a column of its own (UNIQUE NOT NULL, foreign key to
   // each supertype). Its key root is itself; other subtypes share the key of
   // their nearest supertype that has one.
-  const sameScheme = (a, b) => {
-    const x = schemeOf(a, els), y = schemeOf(b, els)
-    if (!x || !y || x.kind !== y.kind) return false
-    if (x.kind === 'refMode') return x.rm.factId === y.rm.factId
-    return JSON.stringify(x.parts ?? null) === JSON.stringify(y.parts ?? null)
-  }
+  const sameScheme = sameKey
   for (const e of entities.values()) e.ownKey = e.root !== e.typeId && !sameScheme(e.typeId, e.superId)
   const keyRootOf = (id, seen = new Set()) => {
     const e = entities.get(id)
@@ -361,6 +386,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       t.columns.push(col)
       return col
     }
+    const addCol0 = addCol
     if (t.kind === 'entity' || e.ownKey) {
       if (e.surrogate) { const s = addCol({ ...e.surrogate, notNull: true, generated: 'identity' }); t.pk = [s.name] }
       const nat = heldOf(e.typeId).map(it => addCol({ ...colOf(it), notNull: true }))
@@ -405,10 +431,39 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       const cols = keyColsOf(entities.get(e.keyRoot)).map(c => addCol({ ...c, notNull: true }))
       e.keyCols = cols
       t.pk = cols.map(c => c.name)
-      superFks(e, e.keyRoot, t.pk)
+      // A view takes no foreign keys: its rows are its supertypes'.
+      if (e.view) t.view = true
+      else superFks(e, e.keyRoot, t.pk)
+    }
+    // A view type's stored fact types go to a table of their own, keyed
+    // like it, with a foreign key to the stored tables holding its members
+    // and one to the view (its rows are members: an assertion). A row is
+    // there for a member that plays one of them.
+    let tgt = t, addTo = addCol
+    if (e.view && (absorbed.get(e.typeId) ?? []).some(a => !a.derived)) {
+      const b = { name: tableName(`${e.table}_base`), kind: 'subtype', typeId: e.typeId, baseOf: e.typeId, columns: [], pk: [], uniques: [], fks: [], checks: [], parts: [] }
+      const names = new Set()
+      addTo = (c) => {
+        let n = c.name
+        for (let i = 2; names.has(n); i++) n = `${c.name}_${i}`
+        names.add(n)
+        const col = { ...c, name: n }
+        b.columns.push(col)
+        return col
+      }
+      const cols = keyColsOf(entities.get(e.keyRoot)).map(c => addTo({ ...c, notNull: true }))
+      b.pk = cols.map(c => c.name)
+      e.baseObj = b
+      e.baseKeyCols = cols
+      for (const s of storedSupers(e.typeId)) b.fks.push({ cols: b.pk, refTypeId: s })
+      b.fks.push({ cols: b.pk, refTypeId: e.typeId, member: true })
+      tgt = b
+      note(`${typeName(e.typeId)} is derived: ${e.table} is a view of its members, and its stored fact types are in ${b.name}`)
     }
     // Absorbed fact types.
     for (const a of absorbed.get(e.typeId) ?? []) {
+      const t = a.derived || !e.baseObj ? e.tableObj : tgt
+      const addCol = t === tgt ? addTo : addCol0
       const f = a.fact
       if (a.other == null) {
         // NOT NULL: true when the row's instance plays the unary, false when
@@ -441,15 +496,22 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
         t.checks.push({ name, cond: `(${qn.map(n => `${n} IS NULL`).join(' AND ')}) OR (${qn.map(n => `${n} IS NOT NULL`).join(' AND ')})` })
         note(`${cols.map(c => c.name).join(', ')} of ${t.name} are filled in together (a CHECK)`)
       }
-      t.parts.push({ fact: f, own: a.own, other: a.other, cols })
+      t.parts.push({ fact: f, own: a.own, other: a.other, cols, derived: !!a.derived, semi: !!a.semi })
     }
     tables.push(t)
+    if (e.baseObj) {
+      // No row without a fact: one of its columns is filled in.
+      const b = e.baseObj
+      const cs = b.parts.flatMap(p => p.cols.slice(0, 1))
+      if (cs.length) b.checks.push({ name: `${b.name}_check`.slice(0, 63), cond: cs.map(c => `${quoteIdent(c.name)} IS NOT NULL`).join(' OR ') })
+      tables.push(b)
+    }
   }
   for (const f of factTables) {
     const label = snake([...f.roles.map(r => typeName(r.objectTypeId)), readingWords(f)].join(' '))
     const t = { name: tableName(f.objectified && f.objectifiedName ? snake(f.objectifiedName) : snake(plainParts(f.readingParts ?? [], f.roles.length)
       .flatMap((w, i) => [w, i < f.roles.length ? typeName(f.roles[i].objectTypeId) : '']).join(' ')) || label),
-      kind: 'fact', factId: f.id, columns: [], pk: [], uniques: [], fks: [], checks: [], roleCols: [] }
+      kind: 'fact', factId: f.id, derived: f.derivation === 'derived', semi: views && f.derivation === 'semiDerived' && !!f.derivationRule && f.roles.length >= 2, columns: [], pk: [], uniques: [], fks: [], checks: [], roleCols: [] }
     const colNames = new Set()
     const players = f.roles.map(r => r.objectTypeId)
     f.roles.forEach((role, i) => {
@@ -491,6 +553,12 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     t.checks.push({ name, cond, constraintId: c.id })
     note(`${CHECK_KINDS[c.constraintType]} over ${cols.join(', ')} becomes a CHECK of ${t.name}`)
   }
+  // A reference to a view type: a foreign key to the stored tables holding
+  // its members too (the one to the view is an assertion).
+  for (const t of tables) for (const fk of [...t.fks]) {
+    if (!viewTypes.has(fk.refTypeId) || fk.member) continue
+    for (const s of storedSupers(fk.refTypeId)) if (!t.fks.some(x => x.refTypeId === s && x.cols.join() === fk.cols.join())) t.fks.push({ cols: fk.cols, refTypeId: s })
+  }
   // Foreign keys resolved to their table and columns.
   for (const t of tables) for (const fk of t.fks) {
     const e = entities.get(fk.refTypeId)
@@ -502,7 +570,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   note(`${tables.length} tables: ${tables.filter(t => t.kind === 'entity').length} for entity types, ${tables.filter(t => t.kind === 'subtype').length} for subtypes, ${tables.filter(t => t.kind === 'fact').length} for fact types`)
   const nSur = [...entities.values()].filter(e => e.root === e.typeId && e.surrogate).length
   if (nSur) note(`${nSur} surrogate key${nSur === 1 ? '' : 's'} (generated as identity); natural keys stay UNIQUE`)
-  return { tables, entities, keyOf, heldOf, refCols, ctx, els, log, skipped }
+  return { tables, entities, keyOf, heldOf, refCols, ctx, els, log, skipped, viewTypes }
 }
 
 const CHECK_KINDS = { inclusiveOr: 'An inclusive-or', exclusiveOr: 'An exclusive-or', exclusion: 'An exclusion', equality: 'An equality', subset: 'A subset constraint' }
@@ -525,7 +593,7 @@ function constraintCheck(c, tables) {
   for (const [m] of seqs) {
     let found = null
     for (const t of tables) for (const p of t.parts ?? []) if (p.fact.id === m.factId && p.own === m.roleIndex) found = { t, p }
-    if (!found || (table && found.t !== table)) return null
+    if (!found || found.p.derived || found.p.semi || (table && found.t !== table)) return null
     table = found.t
     parts.push(found.p)
   }
@@ -662,6 +730,9 @@ function heldArgs(rsc, plan, rel, cols, items, names) {
 
 function buildRules(plan, rel) {
   const rules = []
+  // Rules of derived elements: rule id → { factId, table, kind, roleNames }
+  // (the frontier names of each role's leaves), for their views.
+  const derived = new Map()
   const typeName = (id) => plan.ctx.otById.get(id)?.name ?? plan.ctx.factById.get(id)?.objectifiedName ?? '?'
   const push = (name, osc, oMain, rsc, rMain) => rules.push({
     id: uid(), name,
@@ -670,14 +741,14 @@ function buildRules(plan, rel) {
   })
   // The frontier names of a table row's key (its key root's natural
   // columns), and the row's arguments for them.
-  const rowKey = (e, rsc) => {
-    const t = e.tableObj
+  const rowKey = (e, rsc, t = e.tableObj) => {
     const root = plan.entities.get(e.keyRoot)
     const ys = plan.keyOf(e.keyRoot).map(c => c.name)
     const own = (cols) => heldArgs(rsc, plan, rel, cols.map(c => ({ table: t.name, name: c.name })), plan.heldOf(e.keyRoot), ys)
+    const keyCols = t === e.baseObj ? e.baseKeyCols : e.keyCols
     if (t.kind === 'entity' || e.ownKey) return { names: ys, args: own(e.naturalCols) }
-    if (!root.surrogate) return { names: ys, args: own(e.keyCols) }
-    return { names: ys, args: refArgs(rsc, plan, rel, e.keyRoot, [{ table: t.name, name: e.keyCols[0].name }], ys) }
+    if (!root.surrogate) return { names: ys, args: own(keyCols) }
+    return { names: ys, args: refArgs(rsc, plan, rel, e.keyRoot, [{ table: t.name, name: keyCols[0].name }], ys) }
   }
   // The frontier names for a player referred to by columns: the columns'
   // names, or for a surrogate, names after the column for its natural key.
@@ -717,11 +788,12 @@ function buildRules(plan, rel) {
         if (args.every(Boolean)) typeAtom = { t: 'fact', factId: nf.id, args }
       }
       push(typeName(e.typeId), osc, typeAtom, rsc, { t: 'rel', tableId: rel.table(t.name), args: k.args })
+      if (e.view || (e.semi && !e.ownKey && !plan.ctx.otById.get(e.typeId)?.isIndependent)) derived.set(rules.at(-1).id, { typeId: e.typeId, table: t.name, kind: 'table', roleNames: [k.names], semi: !e.view })
     }
-    // Absorbed fact types.
-    for (const p of t.parts) {
+    // Absorbed fact types (a view type's: in its stored part).
+    for (const [t, p] of [...e.tableObj.parts.map(p => [e.tableObj, p]), ...(e.baseObj?.parts ?? []).map(p => [e.baseObj, p])]) {
       const osc = scope(), rsc = scope()
-      const k = rowKey(e, rsc)
+      const k = rowKey(e, rsc, t)
       const f = p.fact
       const args = f.roles.map(() => null)
       const x = osc.mk(f.roles[p.own].objectTypeId)
@@ -732,7 +804,7 @@ function buildRules(plan, rel) {
         relArgs[rel.col(t.name, p.cols[0].name)] = { k: 'const', text: 'true' }
         // The rows with false: instances that do not play it.
         const nsc = scope(), nrsc = scope()
-        const nk = rowKey(e, nrsc)
+        const nk = rowKey(e, nrsc, t)
         const nx = nsc.mk(f.roles[0].objectTypeId)
         identify(nsc, plan, nx, f.roles[0].objectTypeId, nk.names)
         nsc.atoms.push({ t: 'not', arg: { t: 'fact', factId: f.id, args: [nx] } })
@@ -746,24 +818,34 @@ function buildRules(plan, rel) {
         Object.assign(relArgs, refArgs(rsc, plan, rel, player, p.cols.map(c => ({ table: t.name, name: c.name })), ys))
       }
       push(factLabel(f, typeName), osc, { t: 'fact', factId: f.id, args }, rsc, { t: 'rel', tableId: rel.table(t.name), args: relArgs })
+      if (p.derived || p.semi) {
+        const roleNames = []
+        roleNames[p.own] = k.names
+        roleNames[p.other] = refNames(f.roles[p.other].objectTypeId, p.cols)
+        derived.set(rules.at(-1).id, { factId: f.id, table: t.name, kind: 'columns', roleNames, cols: p.cols.map(c => rel.col(t.name, c.name)), semi: p.semi })
+      }
     }
   }
   // Fact tables.
   for (const t of plan.tables.filter(x => x.kind === 'fact')) {
     const f = plan.ctx.factById.get(t.factId)
     const osc = scope(), rsc = scope()
-    const args = [], relArgs = {}
+    const args = [], relArgs = {}, roleNames = []
     f.roles.forEach((r, i) => {
       const cols = t.roleCols[i]
       const ys = refNames(r.objectTypeId, cols)
+      roleNames.push(ys)
       const x = osc.mk(r.objectTypeId)
       args.push(x)
       identify(osc, plan, x, r.objectTypeId, ys)
       Object.assign(relArgs, refArgs(rsc, plan, rel, r.objectTypeId, cols.map(c => ({ table: t.name, name: c.name })), ys))
     })
     push(factLabel(f, typeName), osc, { t: 'fact', factId: f.id, args }, rsc, { t: 'rel', tableId: rel.table(t.name), args: relArgs })
+    if (t.derived || t.semi) derived.set(rules.at(-1).id, { factId: f.id, table: t.name, kind: 'table', roleNames, semi: t.semi })
   }
-  return rules
+  // (A semi-derived element's rule carries its stored part, so runs keep it.)
+  for (const r of rules) if (derived.has(r.id) && !derived.get(r.id).semi) r.derived = true
+  return { rules, derived }
 }
 
 export function generateRelational(state, ormSchemaId, { schemaId = null, surrogates = 'never', overrides = {}, mappingName = null, schemaName = 'ORM2' } = {}) {
@@ -777,8 +859,154 @@ export function generateRelational(state, ormSchemaId, { schemaId = null, surrog
     colObj: (table, col) => byName.get(table)?.columns.find(c => c.name === col),
     col: (table, col) => byName.get(table)?.columns.find(c => c.name === col)?.fact.id,
   }
-  const rules = buildRules(plan, rel)
+  const { rules, derived } = buildRules(plan, rel)
   const mapping = { id: uid(), name: mappingName ?? 'ORM2 to tables', sourceSchemaId: ormSchemaId, targetSchemaId: schemaId, rules }
   const log = [...plan.log, ...built.log.filter(l => l.level === 'warn')]
+  if (derived.size) Object.assign(built, withViews(state, plan, built, mapping, derived, byName, log))
   return { sql, built, mapping, plan, log }
+}
+
+// ── Views of derived elements ────────────────────────────────────────────────
+
+// The built tables with a table rule for each derived element: its rule over
+// S unfolded through the mapping's other rules (fold.js) into a query over
+// the tables, the head the row its mapping rule names. A fact table becomes
+// a view (kind table), an absorbed column a derived column of its table
+// (kind columns, the table then a view over its stored part). Elements are
+// done in the order their rules use each other, so a view may read another.
+// An element whose rule can't be unfolded keeps its place as stored, with
+// a warning. Returns { objectTypes, facts } of the built schema.
+function withViews(state, plan, built, mapping, derived, byName, log) {
+  const T = mapping.targetSchemaId ?? '__rmap_target__'
+  const tag = (xs) => xs.map(x => (x.schemaId ? x : { ...x, schemaId: T }))
+  let st = {
+    ...state,
+    schemas: [...(state.schemas ?? []), { id: T, name: 'T', profile: 'relational' }],
+    objectTypes: [...state.objectTypes, ...tag(built.objectTypes)],
+    facts: [...state.facts, ...tag(built.facts)],
+    constraints: [...(state.constraints ?? []), ...tag(built.constraints)],
+  }
+  const m = { ...mapping, targetSchemaId: T }
+  const typeName = (id) => plan.ctx.otById.get(id)?.name ?? '?'
+  const ruleOf = new Map([...derived].map(([rid, d]) => [d.factId ?? d.typeId, rid]))
+  const order = derivedOrder(plan.ctx, [...derived.values()].map(d => d.factId ?? d.typeId))
+  const done = new Set()
+  for (const elId of order) {
+    const rid = ruleOf.get(elId), d = derived.get(rid)
+    const f = d.factId ? plan.ctx.factById.get(elId) : plan.ctx.otById.get(elId)
+    const label = d.factId ? factLabel(f, typeName) : f.name
+    const own = m.rules.find(r => r.id === rid)
+    const what = d.semi ? 'semi-derived' : 'derived'
+    const stays = d.semi ? 'it is stored without its rule' : 'it is stored'
+    // A semi-derived rule that reads its own element (a least fixpoint)
+    // needs a recursive view: not yet.
+    if (d.semi && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(elId))) {
+      log.push({ level: 'warn', text: `${label} is semi-derived and its rule reads itself, so ${stays} (recursive views are not written yet)` })
+      continue
+    }
+    // The other rules, with those of derived elements not yet done left
+    // out (a semi-derived element's carries its stored part: kept).
+    const usable = { ...m, rules: m.rules.filter(r => !derived.has(r.id) || derived.get(r.id).semi || done.has(r.id)) }
+    const u = unfoldDerived(st, usable, f, d.factId ? 'fact' : 'type', 'source')
+    const tb = byName.get(d.table)
+    const head = u.error ? null : viewRule(own, d, u, tb)
+    if (!head) {
+      log.push({ level: 'warn', text: `${label} is ${what}, but its rule can't be written over the tables (${u.error ?? 'its key is not in its rule'}), so ${stays}` })
+      own.derived = false
+      continue
+    }
+    const rule = { id: uid(), name: label, kind: d.kind, mode: d.semi ? 'semiDerived' : 'derived', body: head.body, head: head.head }
+    st = { ...st, objectTypes: st.objectTypes.map(o => (o.id === tb.id ? { ...o, tableRules: [...(o.tableRules ?? []), rule] } : o)) }
+    const c = compileTableRulesInto(st, tb.id)
+    const problems = checkTableRule(st, st.objectTypes.find(o => o.id === tb.id), rule).filter(i => i.severity === 'error')
+    if (problems.length) {
+      log.push({ level: 'warn', text: `${label} is ${what}, but its view over ${d.table} has problems (${problems[0].text}), so ${stays}` })
+      st = { ...st, objectTypes: st.objectTypes.map(o => (o.id === tb.id ? { ...o, tableRules: (o.tableRules ?? []).filter(r => r.id !== rule.id) } : o)) }
+      own.derived = false
+      continue
+    }
+    st = { ...st, objectTypes: c.objectTypes, facts: c.facts }
+    done.add(rid)
+    log.push({ level: 'note', text: d.semi && d.typeId ? `${label} is semi-derived: ${d.table} is a view of its stored members (${d.table}_base) and its rule's` : d.semi ? `${label} is semi-derived: ${d.kind === 'table' ? `${d.table} is a view of its stored rows (${d.table}_base) and its rule's` : `a column of ${d.table}, stored or else computed by its rule (${d.table} is a view over ${d.table}_base)`}` : d.typeId ? `${label} is derived: ${d.table} is a view of its members` : d.kind === 'table' ? `${label} is derived: ${d.table} is a view of its rule` : `${label} is derived: a column of ${d.table} computed by its rule (${d.table} is a view over its stored part)` })
+  }
+  const ids = new Set(built.objectTypes.map(o => o.id)), fids = new Set(built.facts.map(f => f.id))
+  const back = (x) => (mapping.targetSchemaId ? x : { ...x, schemaId: null })
+  return { objectTypes: st.objectTypes.filter(o => ids.has(o.id)).map(back), facts: st.facts.filter(f => fids.has(f.id)).map(back) }
+}
+
+// The derived fact types in an order in which each comes after those its
+// rule uses (a cycle, which a fully derived rule can't have, at the end).
+function derivedOrder(ctx, ids) {
+  const set = new Set(ids)
+  const uses = new Map(ids.map(id => {
+    const s = JSON.stringify((ctx.factById.get(id) ?? ctx.otById.get(id))?.derivationRule ?? null)
+    return [id, ids.filter(o => o !== id && s.includes(JSON.stringify(o)))]
+  }))
+  const out = [], done = new Set()
+  for (let progress = true; progress;) {
+    progress = false
+    for (const id of ids) if (!done.has(id) && uses.get(id).every(o => done.has(o) || !set.has(o))) { out.push(id); done.add(id); progress = true }
+  }
+  return [...out, ...ids.filter(id => !done.has(id))]
+}
+
+// The table rule of a derived element: { head, body } from its mapping rule
+// (the row it names, and the joins through surrogate rows) and its unfolded
+// rule u (the query over the tables, with frontier names u.rootNames per
+// role and leaf). Null when a name of the row is not in the query.
+function viewRule(own, d, u, tb) {
+  // The mapping rule's frontier names, per role and leaf, as the query names them.
+  const ren = new Map()
+  for (let i = 0; i < d.roleNames.length; i++) {
+    const a = d.roleNames[i] ?? [], b = u.rootNames[i] ?? []
+    if (a.length !== b.length) return null
+    a.forEach((y, j) => ren.set(y, b[j]))
+  }
+  const name = (y) => ren.get(y) ?? y
+  // The target side: ∃R (row ∧ joins).
+  const vars = [], atoms = []
+  const walk = (n) => {
+    if (n?.t === 'exists') { vars.push(n.v); walk(n.body); return }
+    if (n?.t === 'and') { n.args.forEach(walk); return }
+    atoms.push(n)
+  }
+  walk(own.target)
+  const [row, ...joins] = atoms
+  if (row?.t !== 'rel') return null
+  // Variables of the row (surrogates) become frontier names of their own.
+  const taken = new Set(u.rootNames.flat())
+  const varName = new Map()
+  for (const a of Object.values(row.args)) if (a?.k === 'var' && !varName.has(a.v)) {
+    let y = `sur_${a.v}`
+    for (let k = 2; taken.has(y); k++) y = `sur_${a.v}_${k}`
+    taken.add(y); varName.set(a.v, y)
+  }
+  const arg = (a) => (a?.k === 'fv' ? { k: 'fv', y: name(a.y) } : a?.k === 'var' && varName.has(a.v) ? { k: 'fv', y: varName.get(a.v) } : a)
+  const head = Object.fromEntries(Object.entries(row.args).map(([c, a]) => [c, arg(a)]))
+  if (Object.values(head).some(a => a?.k !== 'fv')) return null
+  const renamed = joins.map(j => (j.t === 'rel' ? { ...j, args: Object.fromEntries(Object.entries(j.args).map(([c, a]) => [c, arg(a)])) } : j))
+  // A derived column of a table keyed by a surrogate: the row names it by
+  // its natural key, so the surrogate is found through the table's row with
+  // that key (UNIQUE).
+  const missing = (tb?.pk ?? []).filter(c => !head[c.fact.id])
+  if (missing.length && d.kind === 'columns') {
+    const derivedCols = new Set(d.cols ?? [])
+    const args = Object.fromEntries(Object.entries(head).filter(([c]) => !derivedCols.has(c)))
+    for (const c of missing) {
+      let y = `key_${c.name}`
+      for (let k = 2; taken.has(y); k++) y = `key_${c.name}_${k}`
+      taken.add(y)
+      head[c.fact.id] = { k: 'fv', y }
+      args[c.fact.id] = { k: 'fv', y }
+    }
+    renamed.push({ t: 'rel', tableId: tb.id, args })
+    // The row of a column rule is the key and the derived columns.
+    const pk = new Set(tb.pk.map(c => c.fact.id))
+    for (const c of Object.keys(head)) if (!pk.has(c) && !derivedCols.has(c)) delete head[c]
+  }
+  const inner = vars.filter(v => !varName.has(v.id))
+  const conj = (xs) => (xs.length === 1 ? xs[0] : { t: 'and', args: xs })
+  const query = u.rule.target
+  const body = renamed.length ? exists(inner, conj([query, ...renamed])) : query
+  return { head, body }
 }
