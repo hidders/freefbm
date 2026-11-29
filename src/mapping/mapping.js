@@ -612,6 +612,8 @@ export function loadMappings(raw, schemaIds, state = null) {
       rules: (Array.isArray(m.rules) ? m.rules : []).filter(r => r && typeof r === 'object').map(r => ({
         id: String(r.id ?? uid()), name: String(r.name ?? ''),
         source: rows(normPattern(r.source), m.sourceSchemaId), target: rows(normPattern(r.target), m.targetSchemaId),
+        // A derived element's rule (Rmap's views): runs skip it.
+        ...(r.derived ? { derived: true } : {}),
       })),
       // Elements a same-model mapping carries unchanged (sameModel.js).
       ...(Array.isArray(m.unchanged) && m.unchanged.length ? { unchanged: m.unchanged.filter(p => Array.isArray(p) && p.length === 2).map(([a, b]) => [String(a), String(b)]) } : {}),

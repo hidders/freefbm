@@ -656,7 +656,10 @@ export function makePopulationEvaluator(rawData) {
         const ys = typing.sorts.get(eq.left), ts = typing.sorts.get(eq.right)
         const t = ev.terms(env)
         let text
-        if (ys == null || ts == null) text = eq.right.t === 'var' ? ev.varValue(env, eq.right.id)?.raw : undefined
+        // A labelled null (accounting) read as it is: its value is itself.
+        const lv = eq.right.t === 'var' ? ev.varValue(env, eq.right.id) : null
+        if (lv?.labelled) text = lv.raw
+        else if (ys == null || ts == null) text = eq.right.t === 'var' ? ev.varValue(env, eq.right.id)?.raw : undefined
         else {
           const v = t.value(eq.right)
           text = v === undefined ? undefined : valueText(v, ys)

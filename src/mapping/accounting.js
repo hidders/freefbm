@@ -40,7 +40,7 @@
 import { formalise } from '../logic/constraintFormulas.js'
 import { counterexample } from '../verbalisation/negative.js'
 import { computePopulationIssues, projCellKey } from '../utils/populationValidation.js'
-import { makePopulationEvaluator, formulaConstraintPopulationIssues } from '../logic/derivedPopulation.js'
+import { makePopulationEvaluator, formulaConstraintPopulationIssues, withDerivedPopulations } from '../logic/derivedPopulation.js'
 import { isFormulaConstraint, formulaElements } from '../logic/formulaConstraint.js'
 import { identifyingFactIds } from '../utils/refMode.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
@@ -360,13 +360,34 @@ function issuesOf(w, pops, constraintId) {
     ? w.els.constraints.filter(c => c.id === constraintId || c.isPreferredIdentifier)
     : w.els.constraints.filter(c => c.isPreferredIdentifier || (c.sequences ?? []).some(sq => (sq ?? []).some(m => factIds.has(m?.factId))) || active.has(c.targetObjectTypeId)
       || (isFormulaConstraint(c) && [...formulaElements(c.rule).facts].some(id => factIds.has(id))))
-  const data = { ...w.els, schemas: w.ctx.schema ? [w.ctx.schema] : [], facts: stable(w, facts), constraints: stable(w, constraints), ...pops, nestedEntityMappings: {}, subtypeMappings: {} }
+  const data = { ...w.els, schemas: w.ctx.schema ? [w.ctx.schema] : [], facts: stable(w, facts), constraints: stable(w, constraints), ...withDerivedFacts(w, pops), nestedEntityMappings: {}, subtypeMappings: {} }
   // Formula constraints are checked by evaluating their formula (over all of
   // the side's fact types, which the formula may name beyond those populated).
   const formulas = constraints.filter(isFormulaConstraint)
   const formulaIssues = formulas.length ? formulaConstraintPopulationIssues({ ...data, facts: w.els.facts, constraints: w.els.constraints }, formulas) : []
   return [...computePopulationIssues(data), ...formulaIssues]
     .filter(i => !NOISE.has(i.kind) && !onNull(i) && !flagRowIssue(w, i))
+}
+
+// The facts of fully derived fact types that the rules give over pops, added
+// to those pops holds (as validation reads a population with its derived
+// facts: an instance playing only a derived role plays a role).
+function withDerivedFacts(w, pops) {
+  const derived = w.els.facts.filter(f => f.derivation === 'derived')
+  if (!derived.length) return pops
+  let full
+  try {
+    full = withDerivedPopulations({ ...w.els, schemas: w.ctx.schema ? [w.ctx.schema] : [], ...pops, nestedEntityMappings: {}, subtypeMappings: {} })
+  } catch { return pops }
+  const k = (t) => JSON.stringify(t)
+  const factPopulations = { ...pops.factPopulations }
+  for (const f of derived) {
+    const have = factPopulations[f.id] ?? []
+    const seen = new Set(have.map(k))
+    const more = (full.factPopulations?.[f.id] ?? []).filter(t => !seen.has(k(t)))
+    if (more.length) factPopulations[f.id] = [...have, ...more]
+  }
+  return { ...pops, factPopulations }
 }
 
 // A flag column (true where its table rule's query matches, else false) has

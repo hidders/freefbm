@@ -170,13 +170,29 @@ export function withInheritedIdentifiers(state, schemaIds) {
     nestedMemo.set(id, out)
     return out
   }
-  const changes = (typeId) => !!holderOf(typeId) || !!nestedOf(typeId)
+  // An entity type with a composite identifier, a part of which changes:
+  // its cells change part by part (the players of its identifying roles).
+  const compMemo = new Map()
+  const compositeOf = (id) => {
+    if (compMemo.has(id)) return compMemo.get(id)
+    compMemo.set(id, null)
+    const t = otById.get(id)
+    const cp = t?.kind === 'entity' && !holderOf(id) ? findCompositePI(t, facts, objectTypes, constraints) : null
+    const players = !cp ? null : cp.factIds
+      ? cp.factIds.map((fid, i) => factById.get(fid)?.roles?.[cp.identifyingRoleIndices[i]]?.objectTypeId)
+      : cp.identifyingRoleIndices.map(ri => factById.get(cp.factId)?.roles?.[ri]?.objectTypeId)
+    const out = players && players.every(Boolean) && players.some(p => changes(p)) ? players : null
+    compMemo.set(id, out)
+    return out
+  }
+  const changes = (typeId) => !!holderOf(typeId) || !!nestedOf(typeId) || !!compositeOf(typeId)
   // The copy's cell of a cell of a type, undefined when it has none.
   const convert = (typeId, cell) => {
     if (holderOf(typeId)) return canonOf(typeId, cell)
     const nf = nestedOf(typeId)
-    if (!nf || !Array.isArray(cell)) return cell
-    const parts = nf.roles.map((r, i) => convert(r.objectTypeId, cell[i]))
+    const players = nf ? nf.roles.map(r => r.objectTypeId) : compositeOf(typeId)
+    if (!players || !Array.isArray(cell)) return cell
+    const parts = players.map((p, i) => convert(p, cell[i]))
     return parts.some(c => c === undefined) ? undefined : parts
   }
   const populations = {}

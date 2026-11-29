@@ -116,9 +116,10 @@ function viewTypeOf(sc, id) {
   const o = sc.ot.get(id)
   if (o?.kind !== 'entity' || o.derivation !== 'derived') return false
   const links = sc.subtypes.filter(l => l.subId === id)
-  // A root view type: no supertypes or subtypes, a reference mode, its rule
-  // over its reference value.
-  if (!links.length) return !sc.subtypes.some(l => l.superId === id) && !!o.derivationRule && !!findRefMode(o, sc.facts, sc.objectTypes)
+  // A root view type: no supertypes or subtypes, a reference mode or a
+  // composite identifier, its rule over its reference values.
+  if (!links.length) return !sc.subtypes.some(l => l.superId === id) && !!o.derivationRule
+    && !!(findRefMode(o, sc.facts, sc.objectTypes) || findCompositePI(o, sc.facts, sc.objectTypes, sc.constraints))
     && !sc.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === id && f.derivation !== 'derived')
   if (!links.length || links.some(l => l.inheritsPreferredIdentifier === false || sc.ot.get(l.superId)?.derivation === 'derived')) return false
   if (findRefMode(o, sc.facts, sc.objectTypes) || findCompositePI(o, sc.facts, sc.objectTypes, sc.constraints)) return false
@@ -525,7 +526,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   }
   for (const f of FT) rules.push(`fact:${f.id} ⟺ ${row(`F:${f.id}`, f.roles.flatMap((r, i) => argsFor(`r${i}:`, r.objectTypeId, `r${i}`)))}`)
 
-  return { S, tables, rules, Tab, Sur, viewTypes, kr, ancestors, supersOf, nested, sr: (D) => (ownKey(D) ? sr(D) : null), leaves, N, H, absorbed, FT, partsOf, ownKey, subtypes, isValue, isEntity, objectTypes: sc.objectTypes, stored, placed }
+  return { S, tables, rules, Tab, Sur, viewTypes, kr, ancestors, supersOf, nested, sr: (D) => (ownKey(D) ? sr(D) : null), leaves, N, H, absorbed, FT, partsOf, ownKey, subtypes, isValue, isEntity, objectTypes: sc.objectTypes, stored, placed, noView }
 }
 
 // ── What rmap.js generated, in the same form ────────────────────────────────
