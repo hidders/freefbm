@@ -1,0 +1,793 @@
+\documentclass[11pt]{amsart}
+\usepackage{geometry}
+\geometry{a4paper}
+\usepackage{amssymb}
+\usepackage{stmaryrd}
+\usepackage{booktabs}
+\usepackage[dvipsnames]{xcolor}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+% ── Notation of FBM logic and schema-mappings.tex ───────────────────────────
+\definecolor{datacol}{HTML}{2E7D32}
+\newcommand{\FBM}{FBM logic}
+\newcommand{\DataValues}{\mathcal{V}}
+\newcommand{\pop}{\mathcal{P}}
+\newcommand{\sem}[1]{\llbracket #1 \rrbracket}
+\newcommand{\dataVal}[1]{\textcolor{datacol}{#1}}
+\newcommand{\dataEq}{\mathrel{\approx}}
+\newcommand{\fv}[1]{\textcolor{BrickRed}{\$\mathit{#1}}}
+\newcommand{\corr}{\;\Longleftrightarrow\;}
+\newcommand{\IdSchemes}{\mathcal{I}}
+
+% ── New in this document ─────────────────────────────────────────────────────
+\newcommand{\Inst}{\mathrm{Inst}}
+\newcommand{\Tab}{\mathsf{Tab}}
+\newcommand{\Abs}{\mathsf{Abs}}
+\newcommand{\FT}{\mathsf{FT}}
+\newcommand{\kr}{\mathit{kr}}
+\newcommand{\sr}{\mathit{sr}}
+\newcommand{\holds}{\mathit{H}}
+\newcommand{\lk}{\lambda}
+\newcommand{\nk}{n}
+\newcommand{\Refs}{\mathsf{Ref}}
+\newcommand{\Fwd}{\mathbf{F}}
+\newcommand{\Bwd}{\mathbf{G}}
+\newcommand{\can}{\mathrm{can}}
+\newcommand{\Nat}{\Sigma^{\mathsf{nat}}}
+\newcommand{\tbl}[1]{\mathtt{#1}}
+\newcommand{\Key}{\mathsf{K}}
+\newcommand{\Sup}{\mathsf{S}}
+\newcommand{\true}{\dataVal{\mathsf{true}}}
+\newcommand{\false}{\dataVal{\mathsf{false}}}
+
+\title{Generate tables (Rmap) is correct: specification and proof}
+\author{Jan Hidders}
+\date{November 2026 (draft)}
+
+\begin{document}
+\maketitle
+
+\setcounter{tocdepth}{1}
+\tableofcontents
+
+\section{Goal}
+
+FreeFBM's Generate tables (\texttt{src/relational/rmap.js}) maps an ORM2
+schema $S$ to a relational schema $T$ and writes a mapping $M$ between
+them, the way Halpin's Rmap procedure does. This document states what it
+means for that to be correct and proves it for a core fragment.
+
+Correct means that $M$ relates the instances of $S$ and of $T$ one to one,
+up to the choice of objects: $\sem{M}$ is the graph of a bijection
+$\Inst(S)/{\cong} \to \Inst(T)/{\cong}$, which is information-capacity
+equivalence in Hull's absolute sense. We split this into three parts:
+\begin{itemize}
+  \item[(A)] \emph{totality}: every instance of $S$ is related to an
+    instance of $T$;
+  \item[(B)] \emph{injectivity}: related instances are isomorphic exactly
+    when the instances they are related to are;
+  \item[(C)] \emph{surjectivity}: every instance of $T$ is related to an
+    instance of $S$.
+\end{itemize}
+(A) and (B) hold outright. (C) holds for the constraints of $S$ that
+Rmap writes as table constraints (the \emph{native} ones, $\Nat$); for
+the others, the ``Keep every constraint'' option adds their translations
+to $T$, and (C) for those is a statement about the translation
+(Section~\ref{sec:rest}).
+
+The proof is about a specification of Rmap (Definition~\ref{def:rmap}),
+written construct by construct, not about \texttt{rmap.js}. The
+property-based tests check the
+code against the same three properties on random schemas (\texttt{rmap-property-check.mjs} in \texttt{scripts}), so the two meet
+in the middle. Writing the proof of (C) found one gap in the code: a table
+holding the key of an entity type without a table had no foreign key to the
+table of a part of that key (Remark~\ref{rem:partfk}); it is fixed together
+with this document.
+
+The notation is that of \texttt{schema-mappings.tex} (patterns, rules,
+$\sem{M}$, key-safety, identified coverage, Theorem~6 there) and
+\texttt{fbm-logic.tex} (populations, constraints). The construct numbers
+C1--C13 are those of the Claude doc ``Proving Rmap correct: plan and
+theorem statements''.
+
+\subsection*{Scope}
+\begin{center}
+\begin{tabular}{lp{0.55\textwidth}p{0.25\textwidth}}
+\toprule
+& Construct & Here \\
+\midrule
+C1 & entity type with a table, reference mode or composite identifier & proved \\
+C2, C3 & functional binary absorbed into a table (1:1 on the mandatory side) & proved \\
+C4 & unary as a boolean column & proved \\
+C5 & other fact type as a table of its own & proved \\
+C6 & entity type without a table & proved \\
+C7 & subtype inheriting its identifier & proved \\
+C8 & subtype with an identifier of its own & proved \\
+C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
+C9 & objectified fact type & not yet \\
+C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & not yet \\
+C11 & carried constraints (assertions) & not yet (Lemma~4 of the plan) \\
+C13 & derived elements & out of scope (not stored) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Schemas, populations and keys}
+\label{sec:prelim}
+
+\subsection{Schemas}
+An ORM2 schema $S = (V_S, \Sigma_S)$ has entity types, value types, fact
+types with roles $1, \ldots, n$ played by $\pi_f(1), \ldots, \pi_f(n)$,
+subtype links $D \sqsubseteq B$ and preferred identifiers;
+$\Sigma_S$ holds the formulas of its constraints. A relational schema is
+in encoding~B (\texttt{schema-mappings.tex}, Section~2.3): a table is an
+entity type whose instances are its rows, a column is a binary fact type
+from the table to a value type, \texttt{NOT NULL} is a mandatory role,
+the primary key is the table's preferred identifier, \texttt{UNIQUE} is an
+external uniqueness constraint, a foreign key is a subset constraint, and
+a \texttt{CHECK} is a formula about one row. An absent column value
+(SQL's \texttt{NULL}) is a row that plays no role in the column's fact
+type.
+
+\subsection{Identification}
+An entity type $X$ has an identifier \emph{of its own} when its preferred
+identifier is a reference mode or a composite identifier
+$\IdSchemes(X) = (r_1, \ldots, r_k)$: binary fact types $X\,r_i\,q_i$,
+each mandatory and functional for $X$ and jointly unique. Otherwise it
+inherits its identifier through a subtype link $X \sqsubseteq B$ (the link
+that ``provides the preferred identifier''), and its \emph{key root}
+$\kr(X)$ is that of $B$; for $X$ with an identifier of its own,
+$\kr(X) = X$. For a value type $V$ we set $\kr(V) = V$.
+
+\begin{definition}[Leaf keys]
+\label{def:leafkey}
+For a type $T$ let $\nk_T$ be the number of value-type leaves of its
+identifier: $\nk_V = 1$ for a value type, and $\nk_T = \sum_i
+\nk_{q_i}$ when $\IdSchemes(\kr(T)) = (r_1, \ldots, r_k)$ with parts
+$q_1, \ldots, q_k$. In a population $\pop$ that satisfies the
+identification constraints, the \emph{leaf key} of an object $o \in
+\pop(T)$ is
+$$\lk_T(o) = \begin{cases}
+  (o) & T \text{ a value type,}\\
+  \lk_{q_1}(o_1) \cdots \lk_{q_k}(o_k) & (o, o_i) \in \pop(r_i),\
+    \IdSchemes(\kr(T)) = (r_1, \ldots, r_k),
+\end{cases}$$
+a tuple of $\nk_T$ data values (juxtaposition is concatenation). The
+\emph{identification pattern} $\iota_T(x, \bar{\fv{y}})$, for $x$ a
+variable of type $T$ and $\bar{\fv{y}}$ a tuple of $\nk_T$ frontier
+variables, is $x \dataEq \fv{y}_1$ for a value type and otherwise
+$$\iota_T(x, \bar{\fv{y}}_1 \cdots \bar{\fv{y}}_k) \;=\;
+  \exists w_1 \ldots w_k \textstyle\bigwedge_{i=1}^k \big( r_i(x, w_i)
+  \wedge \iota_{q_i}(w_i, \bar{\fv{y}}_i) \big)$$
+with $w_i$ of type $q_i$ (the role order inside $r_i$ is immaterial).
+\end{definition}
+
+These are \texttt{keyOf} (the leaves, with their column names) and
+\texttt{identify} (the pattern) in \texttt{rmap.js}. By acyclic
+identification (Definition~\ref{def:wf}) both are well defined.
+
+\subsection{Populations and object identity}
+A population $\pop$ gives each type hierarchy (connected component of the
+subtype graph) a finite set of objects, each entity type $E$ of it a
+subset $\pop(E)$, each value type a set of data values, and each fact
+type a set of tuples over its players' populations (\emph{typing}). A
+subtype link $D \sqsubseteq B$ is the constraint $\forall x\,(D(x) \to
+B(x))$ of $\Sigma_S$: it relates objects, not identifiers. A subtype
+$D$ with an identifier of its own therefore has two leaf keys for each of
+its objects, $\lk_D$ and that of its supertypes; the first is an ordinary
+injective function (Definition~\ref{def:wf}, item~\ref{wf:own}), the
+second says which supertype object it is. This is the reading that
+\texttt{subtypeMappings} and \texttt{withInheritedIdentifiers} implement.
+
+$\pop \cong \pop'$ when a bijection of objects preserves types, facts and
+data values. Let $R_\mathcal{H}$ be the root of hierarchy $\mathcal{H}$.
+
+\begin{lemma}[Identification patterns]
+\label{lem:ident}
+Let $\pop$ satisfy typing, the subtype links and the identification
+constraints of the types with an identifier of their own. Then for every
+type $T$, object $o$ and $\bar v \in \DataValues^{\nk_T}$,
+$$\pop \models \iota_T(o, \bar v) \iff o \in \pop(T) \text{ and }
+  \lk_T(o) = \bar v,$$
+and $\lk_T$ is injective on $\pop(T)$.
+\end{lemma}
+
+\begin{proof}
+By induction along the (acyclic) identification order. For a value type
+both claims are immediate. Let $T$ be an entity type with $\IdSchemes(\kr(T))
+= (r_1, \ldots, r_k)$. Since $T$ inherits from $\kr(T)$ through subtype
+links, $\pop(T) \subseteq \pop(\kr(T))$. ($\Rightarrow$) The variable $x$
+ranges over $\pop(T)$, so $o \in \pop(T)$; a witness $w_i$ has $(o, w_i)
+\in \pop(r_i)$ and, by induction, $\lk_{q_i}(w_i) = \bar v_i$; since $r_i$
+is functional for $\kr(T)$, $w_i$ is the $o_i$ of
+Definition~\ref{def:leafkey}, so $\lk_T(o) = \bar v$. ($\Leftarrow$)
+$r_i$ is mandatory for $\kr(T)$, so the $o_i$ exist, are in $\pop(q_i)$ by
+typing, and satisfy $\iota_{q_i}(o_i, \bar v_i)$ by induction.
+Injectivity: if $\lk_T(o) = \lk_T(o')$ then, as each $\lk_{q_i}$ has the
+fixed length $\nk_{q_i}$ and is injective by induction, $o_i = o_i'$ for
+all $i$, and $o = o'$ because the $r_i$ are jointly unique for
+$\kr(T)$.
+\end{proof}
+
+\begin{lemma}[Canonical form]
+\label{lem:can}
+Let $\pop$ be as in Lemma~\ref{lem:ident} and write
+$\kappa(o) = (\mathcal{H}, \lk_{R_\mathcal{H}}(o))$ for an object $o$ of
+hierarchy $\mathcal{H}$ and $\kappa(v) = v$ for a data value. Then
+$\kappa$ is injective, and the population $\can(\pop)$ that replaces
+every object $o$ by $\kappa(o)$ satisfies $\can(\pop) \cong \pop$. For two
+such populations, $\pop \cong \pop'$ if and only if $\can(\pop) =
+\can(\pop')$.
+\end{lemma}
+
+\begin{proof}
+Every object of $\mathcal{H}$ is in $\pop(R_\mathcal{H})$ (one root per
+hierarchy, Definition~\ref{def:wf}), where $\lk_{R_\mathcal{H}}$ is
+injective by Lemma~\ref{lem:ident}; objects of different hierarchies get
+different tags. An isomorphism preserves facts and data values, and
+$\kappa$ is computed from those alone, so it commutes with $\kappa$.
+\end{proof}
+
+From now on populations are canonical, so $\cong$ is $=$; a relational
+instance is canonical in the same way, a row of $\tbl{t}$ being
+$(\tbl{t}, \text{its primary key values})$. $\sem{M}$ is closed under
+$\cong$ on both sides (\texttt{schema-mappings.tex}, Section~4).
+
+\section{Well-formed schemas}
+\label{sec:wf}
+
+\begin{definition}[Well-formed schema]
+\label{def:wf}
+$S$ is \emph{well-formed for Rmap} when:
+\begin{enumerate}
+  \item \label{wf:id} \emph{Identification.} Every entity type has exactly
+    one preferred identifier: one of its own, or one inherited through
+    exactly one of its subtype links.
+  \item \label{wf:acyc} \emph{Acyclic identification.} The graph with an
+    edge $X \to q_i$ for each part of each $\IdSchemes(X)$ is acyclic.
+  \item \label{wf:root} \emph{One root per hierarchy.} The subtype graph is
+    acyclic and each hierarchy $\mathcal{H}$ has one root
+    $R_\mathcal{H}$, which has an identifier of its own.
+  \item \label{wf:own} \emph{Own identifiers below the root.} For a subtype
+    $D$ with an identifier of its own, $\IdSchemes(D)$ is mandatory,
+    functional and injective on $\pop(D)$ (it is the identifier of
+    $D$'s rows, not of its objects), and the supertypes of $D$ have a
+    \emph{common held key}: a key root $\sr(D)$ in $\holds(B)$ for every
+    direct supertype $B$ of $D$ (see~(\ref{eq:holds}) below). For a
+    subtype $D$ that inherits, $\kr(D) \in \holds(B)$ for every direct
+    supertype $B$.
+  \item \label{wf:vt} \emph{Active domain.} A value type has as instances
+    only values that play a role, and $\Sigma_S$ contains the implicit
+    participation constraint of every entity type that is not independent:
+    each instance plays some role besides those of its own preferred
+    identifier.
+  \item \label{wf:lim} \emph{Limits.} No derived elements and no objectified
+    fact types; every role is played by a type with a leaf key.
+\end{enumerate}
+\end{definition}
+
+Items~\ref{wf:id}--\ref{wf:root} are what FreeFBM's validation checks
+(``each entity type must belong to exactly one root type hierarchy'').
+Item~\ref{wf:own} is the condition \texttt{superRootOf} looks for; without
+it \texttt{rmap.js} drops a foreign key and warns. Item~\ref{wf:vt} is
+FreeFBM's semantics (implicit participation is a real constraint, checked
+by population validation and by accounting's \texttt{part:} entries); value
+types with instances of their own would need tables of their own.
+Item~\ref{wf:lim} leaves C9 and C13 out.
+
+\section{Rmap as construct rules}
+\label{sec:rmap}
+
+\begin{definition}[Rmap, without surrogates]
+\label{def:rmap}
+Rmap maps a well-formed $S$ to $(T, M)$ as follows.
+
+\smallskip\noindent\emph{Absorption.} A binary fact type $f$ with roles
+played by $E$ and $F$ is \emph{absorbed} into $E$ when $E$ is an entity
+type and $E$'s role has a simple uniqueness constraint; if both roles
+qualify (1:1), into the side whose role is mandatory, the first if both or
+neither are (C2, C3). A unary $u$ of $E$ is absorbed into $E$ (C4).
+$\Abs(E)$ is the set of fact types absorbed into $E$, and $\FT$ the set of
+other fact types that are not identifying (C5).
+
+\smallskip\noindent\emph{Tables.} $\Tab$ is the least set of entity types
+that contains every $E$ with $\Abs(E) \neq \emptyset$, every independent
+$E$, every $E$ in a subtype link, and every $E$ that plays no role outside
+identifiers of its own and no role in an absorbed fact type, a fact type
+of $\FT$ or an identifier of another type; and that contains each
+supertype of each of its members (C1, C6, C7).
+
+\smallskip\noindent\emph{Held keys.} For $E \in \Tab$ let
+\begin{equation}
+\label{eq:holds}
+\holds(E) = \begin{cases}
+  \{\kr(E), \sr(E)\} & E \text{ a subtype with an identifier of its own,}\\
+  \{\kr(E)\} & \text{otherwise,}
+\end{cases}
+\end{equation}
+the key roots whose leaf keys the table of $E$ holds.
+
+\smallskip\noindent\emph{The tables of $T$.} For each $E \in \Tab$ a table
+$\tbl{e}$ with
+\begin{itemize}
+  \item key columns $\Key_E$, $\nk_{E}$ of them, holding $\lk_E$: the
+    primary key (C1, C7, C8);
+  \item for a subtype with an identifier of its own, columns $\Sup_E$,
+    $\nk_{\sr(E)}$ of them, holding $\lk_{\sr(E)}$: \texttt{NOT NULL},
+    \texttt{UNIQUE} (C8);
+  \item for each binary $f \in \Abs(E)$ with other player $F$, columns
+    $c_f$, $\nk_F$ of them: \texttt{NOT NULL} if $E$'s role is
+    mandatory, \texttt{UNIQUE} if $F$'s role has a simple uniqueness
+    constraint, and, if $\nk_F > 1$ and $E$'s role is optional, a
+    \texttt{CHECK} that they are all filled in or none (C2);
+  \item for each unary $u \in \Abs(E)$ a boolean column $c_u$,
+    \texttt{NOT NULL} (C4).
+\end{itemize}
+For each $f \in \FT$ a table $\tbl{t}_f$ with columns $c_{f,i}$, $\nk_{\pi_f(i)}$
+of them, for each role $i$, all \texttt{NOT NULL}; its primary key is
+the columns of the roles of its first uniqueness constraint (all columns if
+it has none), and each other uniqueness constraint is a \texttt{UNIQUE}
+(C5).
+
+\smallskip\noindent\emph{Foreign keys.} For columns $c$ holding the leaf
+key of a type $Q$, let
+$$\Refs(Q, c) = \begin{cases}
+  \{ c \to \Key_Q \} & Q \in \Tab,\\
+  \bigcup_{i} \Refs(q_i, c_i) & Q \notin \Tab \text{ an entity type},
+    \ \IdSchemes(\kr(Q)) \text{ with parts } q_1 \ldots q_k,\\
+  \emptyset & Q \text{ a value type,}
+\end{cases}$$
+where $c = c_1 \cdots c_k$ is split as $\lk_Q$ is. $T$ has the foreign keys
+$\Refs(F, c_f)$ for each absorbed binary, $\Refs(\pi_f(i), c_{f,i})$ for each
+fact table, $\bigcup_i \Refs(q_i, \Key_{E,i})$ for each $E \in \Tab$ with an
+identifier of its own (parts $q_i$; the part foreign keys of C1), and, for
+each subtype link $D \sqsubseteq B$ with $B \in \Tab$, the foreign key from
+$\Key_D$ (when $D$ inherits) or $\Sup_D$ (when it has an identifier of its
+own) to the columns of $\tbl{b}$ that hold the same key root's leaf key
+($\Key_B$ or $\Sup_B$; they exist by item~\ref{wf:own} of
+Definition~\ref{def:wf}) (C7, C8).
+
+\smallskip\noindent\emph{The rules of $M$.} Write $e(\Key{:}\,\bar{\fv{y}},
+\ldots)$ for a relational atom of $\tbl{e}$ with $\bar{\fv{y}}$ in the
+columns $\Key_E$ and the wildcard $\_$ in the columns not named.
+For each $E \in \Tab$:
+$$(\mathrm{R}_E)\quad \exists x\,\big(\tau_E(x) \wedge \iota_E(x, \bar{\fv{y}})
+    \,[\wedge\, \iota_{\sr(E)}(x, \bar{\fv{z}})]\big)
+  \corr e(\Key{:}\,\bar{\fv{y}} \,[,\, \Sup{:}\,\bar{\fv{z}}]).$$
+For each binary $f \in \Abs(E)$ with other player $F$:
+$$(\mathrm{R}_f)\quad \exists x\,\exists y\,\big(\iota_E(x, \bar{\fv{y}}) \wedge
+    f(x, y) \wedge \iota_F(y, \bar{\fv{z}})\big)
+  \corr e(\Key{:}\,\bar{\fv{y}},\ c_f{:}\,\bar{\fv{z}}).$$
+For each unary $u \in \Abs(E)$:
+\begin{align*}
+(\mathrm{R}_u^+)&\quad \exists x\,\big(\iota_E(x, \bar{\fv{y}}) \wedge u(x)\big)
+  \corr e(\Key{:}\,\bar{\fv{y}},\ c_u{:}\,\true),\\
+(\mathrm{R}_u^-)&\quad \exists x\,\big(\iota_E(x, \bar{\fv{y}}) \wedge \neg u(x)\big)
+  \corr e(\Key{:}\,\bar{\fv{y}},\ c_u{:}\,\false).
+\end{align*}
+For each $f \in \FT$ with $n$ roles:
+$$(\mathrm{R}_t)\quad \exists \bar x\,\big(f(x_1, \ldots, x_n) \wedge
+    \textstyle\bigwedge_i \iota_{\pi_f(i)}(x_i, \bar{\fv{y}}_i)\big)
+  \corr t_f(c_{f,1}{:}\,\bar{\fv{y}}_1, \ldots, c_{f,n}{:}\,\bar{\fv{y}}_n).$$
+Here $x$ is of type $E$ (in $\mathrm{R}_f$ of type $E$ and $F$ for $x$ and $y$,
+$x_i$ of type $\pi_f(i)$), $\tau_E(x)$ is the type atom $E(x)$ for a
+subtype and $\top$ otherwise, and the bracketed parts are there only for a
+subtype with an identifier of its own.
+\end{definition}
+
+\begin{remark}
+These are the rules of \texttt{buildRules}: \texttt{identify} writes
+$\iota$, \texttt{rowKey} and \texttt{refArgs} the relational arguments, the
+type atom of a subtype's row is \texttt{typeAtom}, the second
+\texttt{identify} of an own-identifier subtype names $\sr(E)$
+(\texttt{e.superRoot}), and the unary's rule for $\false$ is the one PR
+\#294 added. The type atom $\tau_E$ is implied by the typing of $x$, which
+ranges over $\pop(E)$; it is kept because $\iota_E$ uses fact types that
+the key root plays. $\Tab$ is \texttt{hasTable}, $\holds$ is
+\texttt{holdsOf}, $\Refs$ is \texttt{partFks} together with the foreign keys
+to players with a table.
+\end{remark}
+
+\begin{remark}
+\label{rem:partfk}
+Before this document, \texttt{rmap.js} wrote $\Refs(Q, c)$ only one level
+deep: for $Q \notin \Tab$ it added foreign keys only from surrogate columns.
+So a fact table holding the key of a type $E$ without a table, identified
+by $(Q, \mathit{code})$ with $Q \in \Tab$, did not refer to $\tbl{q}$, and a
+row naming a $Q$ that $\tbl{q}$ lacks was legal in $T$ while no instance of
+$S$ corresponds to it: (C) failed. Step~2 of the proof of
+Theorem~\ref{thm:main} is where the recursive $\Refs$ is needed.
+\end{remark}
+
+\subsection{Native constraints}
+\begin{definition}
+\label{def:nat}
+$\Nat \subseteq \Sigma_S$ consists of
+\begin{itemize}
+  \item[(N1)] the identification constraints of every type with an
+    identifier of its own (mandatory, functional, unique), including those
+    of item~\ref{wf:own} of Definition~\ref{def:wf};
+  \item[(N2)] the uniqueness constraints of absorbed binaries and of the
+    fact types in $\FT$;
+  \item[(N3)] the mandatory role of $E$ in an absorbed binary of $E$;
+  \item[(N4)] the subtype links;
+  \item[(N5)] the implicit participation constraints of the entity types
+    not in $\Tab$.
+\end{itemize}
+$S^{\mathsf{nat}} = (V_S, \Nat)$, and $M^{\mathsf{nat}}$ is $M$ read
+between $S^{\mathsf{nat}}$ and $T$.
+\end{definition}
+
+Every other constraint of $S$ (mandatory roles in fact tables or on the far
+side of an absorbed binary, implicit participation of a type with a table,
+exclusion and totality of subtypes, external constraints, frequencies,
+rings, value ranges, \ldots) is what accounting reports lost, and what Keep
+every constraint carries.
+
+\section{The two constructions}
+\label{sec:constructions}
+
+\subsection{From $S$ to $T$}
+\begin{definition}
+\label{def:fwd}
+For a canonical $\pop_S \models \Nat$ let $\Fwd(\pop_S)$ be the relational
+population with
+\begin{itemize}
+  \item for each $E \in \Tab$ and $o \in \pop_S(E)$, one row $r_o$ of
+    $\tbl{e}$ with $\Key_E = \lk_E(o)$, $\Sup_E = \lk_{\sr(E)}(o)$ (if $E$ has
+    them), $c_f = \lk_F(p)$ for the $p$ with $(o, p) \in \pop_S(f)$ and
+    absent if there is none, and $c_u = \true$ if $o \in \pop_S(u)$, else
+    $\false$;
+  \item for each $f \in \FT$ and $(o_1, \ldots, o_n) \in \pop_S(f)$, one row
+    of $\tbl{t}_f$ with $c_{f,i} = \lk_{\pi_f(i)}(o_i)$.
+\end{itemize}
+\end{definition}
+
+The $p$ is unique by (N2), and $\lk_{\sr(E)}(o)$ is defined since $E$ is a
+subtype of $\sr(E)$ or $\sr(E)$ itself.
+
+\subsection{From $T$ to $S$}
+Going back, a row's object must be found from the keys it holds. For a key
+root $X \in \Tab$ and a relational population $\pop_T$ satisfying the foreign
+keys, let $\rho_X$ map the leaf keys of $X$ held in $\tbl{x}$ to leaf keys
+of the root:
+$$\rho_X(\bar v) = \begin{cases}
+  \bar v & X \text{ is a root,}\\
+  \rho_{\sr(X)}(\bar w) & \text{the row of } \tbl{x} \text{ with }
+    \Key_X = \bar v \text{ has } \Sup_X = \bar w.
+\end{cases}$$
+Since $\Sup_X$ is \texttt{NOT NULL} with a foreign key to a table holding
+$\lk_{\sr(X)}$, and that table's row has a key of $\kr$ or a $\Sup$ again,
+$\rho_X$ is defined on the keys of $\tbl{x}$'s rows; it is injective there
+because each step is (primary key, then \texttt{UNIQUE} on $\Sup_X$). For an
+entity type $Q$ of hierarchy $\mathcal{H}$ and leaves $\bar v$ let
+$$\nu_Q(\bar v) = \begin{cases}
+  (\mathcal{H}, \rho_{\kr(Q)}(\bar v)) & Q \in \Tab,\\
+  (\mathcal{H}, \bar v) & Q \notin \Tab,
+\end{cases}
+\qquad \nu_V(v) = v \text{ for a value type.}$$
+A type without a table is alone in its hierarchy and is its own key root,
+so in both cases $\nu_Q(\bar v)$ is the canonical object with leaf key
+$\bar v$ for $Q$ (Lemma~\ref{lem:can}).
+
+\begin{definition}
+\label{def:bwd}
+For $\pop_T \in \Inst(T)$ let $\Bwd(\pop_T)$ be the least population such
+that
+\begin{itemize}
+  \item for each $E \in \Tab$ and row $r$ of $\tbl{e}$, $\nu_E(\Key_E(r)) \in
+    \pop(E)$; if $c_f(r)$ is present, $(\nu_E(\Key_E(r)), \nu_F(c_f(r))) \in
+    \pop(f)$; if $c_u(r) = \true$, $\nu_E(\Key_E(r)) \in \pop(u)$;
+  \item for each $f \in \FT$ and row $r$ of $\tbl{t}_f$,
+    $(\nu_{\pi_f(1)}(c_{f,1}(r)), \ldots) \in \pop(f)$;
+  \item (\emph{closure}) whenever $\nu_Q(\bar v)$ is a player of a fact of
+    $\pop$, it is in $\pop(Q)$; and whenever $o = \nu_Q(\bar v) \in
+    \pop(Q)$ for a key root $Q$ with $\IdSchemes(Q) = (r_1, \ldots, r_k)$
+    with parts $q_i$, then $(o, \nu_{q_i}(\bar v_i)) \in \pop(r_i)$ for the
+    split $\bar v = \bar v_1 \cdots \bar v_k$. For $Q \in \Tab$ the
+    $\bar v$ here is the $\Key_Q$ of $Q$'s row.
+\end{itemize}
+\end{definition}
+
+The closure is finite by acyclic identification. The next lemma is where
+the foreign keys are used.
+
+\begin{lemma}[Foreign keys close the tables]
+\label{lem:fk}
+Let $\pop_T \in \Inst(T)$ and $\pop_S = \Bwd(\pop_T)$. For every $Q \in
+\Tab$, $\pop_S(Q) = \{ \nu_Q(\Key_Q(r)) \mid r \in \pop_T(\tbl{q}) \}$:
+the closure adds no object to a type with a table.
+\end{lemma}
+
+\begin{proof}
+An object $\nu_Q(\bar v)$ enters $\pop_S(Q)$ by closure only as the player
+of a fact. If the fact is of an absorbed binary or of a fact table, $\bar
+v$ is held by columns $c$ with a foreign key $c \to \Key_Q$ in
+$\Refs(Q, c)$, so $\bar v$ is a key of $\tbl{q}$. If it is an identifying fact
+$(o, \nu_Q(\bar v)) \in \pop(r_i)$ of an object $o = \nu_P(\bar w)$ of a key
+root $P$, then either $P \in \Tab$, and the part foreign key
+$\Refs(Q, \Key_{P,i})$ applies, or $P \notin \Tab$ and $o$ entered by closure
+itself, as the player of a fact whose columns $c$ hold $\bar w$; then
+$\Refs(P, c) \supseteq \Refs(Q, c_i)$ by the recursive case of $\Refs$. By
+induction on the closure, $\bar v$ is a key of $\tbl{q}$ in every case.
+
+The subtype links need the same: a row $r$ of $\tbl{d}$, $D \sqsubseteq B$,
+gives $\nu_D(\Key_D(r)) \in \pop_S(D)$, and the foreign key from $\Key_D$ or
+$\Sup_D$ to $\tbl{b}$ gives a row $r'$ of $\tbl{b}$ with $\nu_B(\Key_B(r'))
+= \nu_D(\Key_D(r))$: when $D$ inherits, $\kr(D) = \kr(B)$ or $\kr(D) =
+\sr(B)$, and $\rho$ of the shared columns is the same object; when $D$ has
+an identifier of its own, $\nu_D(\Key_D(r)) = (\mathcal{H},
+\rho_{\sr(D)}(\Sup_D(r)))$ and $r'$ holds $\Sup_D(r)$ in its columns for
+$\sr(D)$, whose $\rho$ is $\rho_{\kr(B)}(\Key_B(r'))$ by the definition of
+$\rho$.
+\end{proof}
+
+\section{The theorem}
+\label{sec:theorem}
+
+\begin{theorem}
+\label{thm:main}
+Let $S$ be well-formed, $(T, M) = \mathrm{Rmap}(S)$ without surrogates, and
+populations canonical.
+\begin{enumerate}
+  \item \label{main:fwd} For every $\pop_S \in \Inst(S^{\mathsf{nat}})$,
+    $\Fwd(\pop_S) \in \Inst(T)$ and $(\pop_S, \Fwd(\pop_S)) \in
+    \sem{M^{\mathsf{nat}}}$.
+  \item \label{main:bwd} For every $\pop_T \in \Inst(T)$,
+    $\Bwd(\pop_T) \in \Inst(S^{\mathsf{nat}})$ and $(\Bwd(\pop_T), \pop_T)
+    \in \sem{M^{\mathsf{nat}}}$.
+  \item \label{main:fun} If $(\pop_S, \pop_T) \in \sem{M^{\mathsf{nat}}}$,
+    then $\pop_T = \Fwd(\pop_S)$ and $\pop_S = \Bwd(\pop_T)$.
+\end{enumerate}
+So $\Fwd$ and $\Bwd$ are inverse bijections between $\Inst(S^{\mathsf{nat}})$
+and $\Inst(T)$, and $\sem{M^{\mathsf{nat}}}$ is the graph of $\Fwd$.
+\end{theorem}
+
+For a rule $\gamma = \varphi \corr \psi$ write $Y_\gamma(\pop_S)$ and
+$Y_\gamma(\pop_T)$ for the sets of frontier assignments that satisfy
+$\exists \bar x\,\varphi$ and $\exists \bar z\,\psi$; a pair is in
+$\sem{M}$ exactly when both are instances and the two sets agree for every
+rule.
+
+\begin{proof}
+\emph{Step 1: the $Y$ sets of $\pop_S$.} Let $\pop_S$ satisfy typing,
+(N1) and (N4). By Lemma~\ref{lem:ident},
+\begin{align*}
+Y_{\mathrm{R}_E}(\pop_S) &= \{ (\lk_E(o)[, \lk_{\sr(E)}(o)]) \mid o \in \pop_S(E) \},\\
+Y_{\mathrm{R}_f}(\pop_S) &= \{ (\lk_E(o), \lk_F(p)) \mid (o, p) \in \pop_S(f) \},\\
+Y_{\mathrm{R}_u^\pm}(\pop_S) &= \{ \lk_E(o) \mid o \in \pop_S(E),\ o \in \pop_S(u)
+  \text{ (for $+$), } o \notin \pop_S(u) \text{ (for $-$)} \},\\
+Y_{\mathrm{R}_t}(\pop_S) &= \{ (\lk_{\pi_f(1)}(o_1), \ldots) \mid (o_1, \ldots)
+  \in \pop_S(f) \} \quad (f \in \FT),
+\end{align*}
+using typing for the players of facts.
+
+\emph{Step 2: the $Y$ sets of $\pop_T$.} A relational atom holds for the
+assignments that some row has in the columns it names, with all of them
+present. So $Y_{\mathrm{R}_E}(\pop_T)$ is the set of $\Key_E$ (and $\Sup_E$)
+values of the rows of $\tbl{e}$, $Y_{\mathrm{R}_f}(\pop_T)$ the $(\Key_E,
+c_f)$ of the rows with $c_f$ present, $Y_{\mathrm{R}_u^\pm}(\pop_T)$ the
+$\Key_E$ of the rows with $c_u = \true$ or $\false$, and
+$Y_{\mathrm{R}_t}(\pop_T)$ for $f \in \FT$ the rows of $\tbl{t}_f$.
+
+\emph{Part~\ref{main:fwd}.} $\Fwd(\pop_S)$ is a relational instance: the
+rows of $\tbl{e}$ have distinct keys because $\lk_E$ is injective
+(Lemma~\ref{lem:ident}); those of $\tbl{t}_f$ because distinct tuples differ on
+the roles of each uniqueness constraint (N2). It satisfies $\Sigma_T$:
+\texttt{NOT NULL} on $c_f$ by (N3) and on $c_u$ by definition;
+\texttt{UNIQUE} on $c_f$ and on fact tables by (N2); \texttt{UNIQUE} on
+$\Sup_E$ because $\lk_{\sr(E)}$ is injective on $\pop_S(\sr(E)) \supseteq
+\pop_S(E)$; the all-or-none \texttt{CHECK} since $c_f$ is all of $\lk_F(p)$
+or absent; a foreign key in $\Refs(Q, c)$ because the object held in $c$ is in
+$\pop_S(Q)$ by typing, and, for $Q \notin \Tab$, its identifying parts are
+in the populations of the parts by (N1) and typing; the foreign keys of
+subtype links by (N4). Comparing Step~1 with Step~2 on the rows of
+Definition~\ref{def:fwd}, every rule has the same $Y$ sets on both sides.
+(The rule $\mathrm{R}_u^-$ matches because $c_u$ is $\false$ exactly when
+$o \notin \pop_S(u)$.)
+
+\emph{Part~\ref{main:bwd}.} Let $\pop_S = \Bwd(\pop_T)$. It satisfies typing
+by closure, and (N1): each object of a key root gets exactly one identifying
+fact per $r_i$, the one closure adds, since no rule makes facts of
+identifying fact types otherwise (the own identifier of a subtype is
+written by closure from its row's $\Key$, and its row is unique for its
+object because $\rho$ is injective); mandatory and functional hold, and
+uniqueness holds because $\nu_Q$ is injective. Hence by
+Lemma~\ref{lem:ident}, $\lk_Q(\nu_Q(\bar v)) = \bar v$. (N2): an object of
+$E$ is one row of $\tbl{e}$, which holds at most one $c_f$; two rows with the
+same $c_f$ violate \texttt{UNIQUE}; two tuples of $f \in \FT$ with the same
+values on a uniqueness constraint would be two rows with the same primary
+key, or violate a \texttt{UNIQUE}. (N3): \texttt{NOT NULL}. (N4) and the
+rest of $\pop_S(Q) = \{\nu_Q(\Key_Q(r))\}$ for $Q \in \Tab$: Lemma~\ref{lem:fk}.
+(N5): an object of a type without a table enters only by closure, as the
+player of a fact of a mapped fact type or as the part of another object's
+identifier, both roles other than those of its own identifier. So $\pop_S
+\in \Inst(S^{\mathsf{nat}})$, with the active domain of item~\ref{wf:vt}.
+
+By Step~1 and Lemma~\ref{lem:fk}, $Y_{\mathrm{R}_E}(\pop_S) = \{ \Key_E(r)
+\mid r \in \pop_T(\tbl{e}) \} = Y_{\mathrm{R}_E}(\pop_T)$ (with $\Sup_E(r)$
+alongside, which is $\lk_{\sr(E)}$ of the object by the definition of
+$\rho$); facts of absorbed binaries, unaries and fact tables are made only
+by the first two items of Definition~\ref{def:bwd}, so their $Y$ sets are
+those of Step~2. For $\mathrm{R}_u^-$: an object of $E$ is a row $r$; it is
+not in $\pop_S(u)$ iff $c_u(r) \neq \true$, iff $c_u(r) = \false$, because
+$c_u$ is a \texttt{NOT NULL} boolean. Here the \texttt{NOT NULL} is needed:
+with a nullable column a row with $c_u$ absent gives an object in
+$Y_{\mathrm{R}_u^-}(\pop_S)$ but not in $Y_{\mathrm{R}_u^-}(\pop_T)$.
+
+\emph{Part~\ref{main:fun}.} Let $(\pop_S, \pop_T) \in \sem{M^{\mathsf{nat}}}$.
+Every fact of $\pop_T$ is determined by the $Y$ sets: the rows of $\tbl{e}$
+by $Y_{\mathrm{R}_E}$; whether $c_f$ is present, and its values, by
+$Y_{\mathrm{R}_f}$, because by the all-or-none \texttt{CHECK} a row has all
+of $c_f$ or none (without the \texttt{CHECK} a row with part of $c_f$ is in no
+$Y$ set); $c_u$ by $Y_{\mathrm{R}_u^+}$ and $Y_{\mathrm{R}_u^-}$; the rows of
+fact tables by theirs. Every column of $T$ is one of these. Since the
+$Y$ sets of $\pop_T$ are those of $\pop_S$, which are those of
+$\Fwd(\pop_S)$ by Part~\ref{main:fwd}, $\pop_T = \Fwd(\pop_S)$.
+
+Every fact of $\pop_S$ is determined by them too: the objects of types with
+a table by $Y_{\mathrm{R}_E}$ (an object of a subtype is the object of its
+root with $\rho$ of its key); the facts of absorbed and $\FT$ fact types by
+their rules; the identifying facts by the objects (N1); an object of a type
+$Q \notin \Tab$ plays, by (N5), a role in a fact of a mapped fact type or in
+the identifier of another object, and by acyclic identification a chain of
+the latter ends in an object of a type with a table or in a mapped fact;
+values by item~\ref{wf:vt}. These are the clauses of
+Definition~\ref{def:bwd}, so $\pop_S = \Bwd(\pop_T)$.
+\end{proof}
+
+\begin{corollary}[Theorems A, B and C of the plan]
+\label{cor:abc}
+Let $S$ be well-formed and $(T, M) = \mathrm{Rmap}(S)$ without surrogates.
+\begin{itemize}
+  \item[(A)] For every $\pop_S \in \Inst(S)$ there is a $\pop_T$ with
+    $(\pop_S, \pop_T) \in \sem{M}$, namely $\Fwd(\can(\pop_S))$, and it is
+    unique up to $\cong$.
+  \item[(B)] If $(\pop_S, \pop_T), (\pop_S', \pop_T') \in \sem{M}$, then
+    $\pop_S \cong \pop_S'$ if and only if $\pop_T \cong \pop_T'$.
+  \item[(C)] For every $\pop_T \in \Inst(T)$, $\Bwd(\pop_T)$ satisfies
+    $\Nat$, and $(\Bwd(\pop_T), \pop_T) \in \sem{M}$ if and only if
+    $\Bwd(\pop_T)$ satisfies $\Sigma_S \setminus \Nat$. When $\Sigma_S =
+    \Nat$, $\sem{M}$ induces a bijection $\Inst(S)/{\cong} \to
+    \Inst(T)/{\cong}$.
+\end{itemize}
+\end{corollary}
+
+\begin{proof}
+$\Inst(S) \subseteq \Inst(S^{\mathsf{nat}})$ and $\sem{M} = \sem{M^{\mathsf{nat}}}
+\cap (\Inst(S) \times \Inst(T))$; apply Theorem~\ref{thm:main} to canonical
+forms (Lemma~\ref{lem:can}).
+\end{proof}
+
+\begin{remark}[Relation to Theorem~6 of \texttt{schema-mappings.tex}]
+Part~\ref{main:fun} for the direction $\pop_T \mapsto \pop_S$ is the
+argument of Theorem~6 specialised to Rmap: every rule of
+Definition~\ref{def:rmap} is key-safe, and every variable of it is
+determined by (D1) and (D2) alone (each object variable through $\iota$,
+each row variable of $T$ through its primary key, or through $\Key_E$ for a
+row named by its own identifier), so every occurrence is identified; the
+proof of Part~\ref{main:fun} shows that these occurrences cover every fact
+of both sides, which is identified $S$- and $T$-coverage. Theorem~6 then
+gives (B) on its own. The direct proof above also gives (A) and (C), which
+Theorem~6 leaves to constraint accounting, and shows which table constraints
+each step needs: the recursive $\Refs$ (Remark~\ref{rem:partfk}), the
+all-or-none \texttt{CHECK} on composite references, and the \texttt{NOT NULL}
+boolean column for unaries.
+\end{remark}
+
+\section{Surrogates}
+\label{sec:surrogates}
+
+With surrogates (decision Q4: never, for composite identifiers, always, with
+overrides per type), Rmap chooses a set $\mathcal{S} \subseteq \Tab$ of key
+roots with a surrogate. The table $\tbl{x}$ of $X \in \mathcal{S}$ gets a
+generated column $s_X$ as primary key, and $\Key_X$ becomes \texttt{UNIQUE NOT
+NULL}; the tables of subtypes inheriting from $X$ are keyed by a column
+holding $s_X$. Every group of columns that held $\lk_Q$ with $\kr(Q) \in
+\mathcal{S}$ is replaced by one column holding $s_{\kr(Q)}$, with a foreign key
+to $\tbl{x}$; inside a leaf key this happens part by part (\texttt{heldOf}:
+a part whose player's key root has a surrogate is held by that surrogate,
+recursively). In the rules, such a column is joined through the row of
+$\tbl{x}$: where $\mathrm{R}$ had the leaves $\bar{\fv{y}}$ in those columns,
+it now has $\exists s\,(x(s_X{:}\,s,\ \Key{:}\,\bar{\fv{y}}) \wedge \ldots
+s \ldots)$ (\texttt{joinRoot}, \texttt{heldArgs}). Call the result $(T^s,
+M^s)$, and let $(T, M)$ be Rmap without surrogates.
+
+Surrogate values carry no information: two instances of $T^s$ that differ by
+a bijection of the values of each $s_X$, applied in every column holding
+$s_X$, are \emph{equal up to renaming}, $\pop \cong_s \pop'$.
+
+\begin{definition}
+For $\pop \in \Inst(T^s)$ let $\sigma(\pop)$ be the relational population
+of $T$ that replaces each value $v$ of a column holding $s_X$ by the $\Key_X$
+of the row of $\tbl{x}$ with $s_X = v$, innermost surrogates first, and drops
+the columns $s_X$.
+\end{definition}
+
+The row exists by the foreign key, and is unique because $s_X$ is the primary
+key; ``innermost first'' terminates by acyclic identification (a part's
+surrogate occurs in $\Key_X$ only for a part below $X$). This is what the
+property tests' round-based renaming of invented surrogates does.
+
+\begin{theorem}[Surrogates]
+\label{thm:surrogates}
+For $\pop_T \in \Inst(T^s)$: $\sigma(\pop_T) \in \Inst(T)$; every instance
+of $T$ is $\sigma(\pop_T)$ for some $\pop_T$; $\sigma(\pop_T) =
+\sigma(\pop_T')$ if and only if $\pop_T \cong_s \pop_T'$; and
+$(\pop_S, \pop_T) \in \sem{M^s}$ if and only if $(\pop_S, \sigma(\pop_T)) \in
+\sem{M}$. So Theorem~\ref{thm:main} and Corollary~\ref{cor:abc} hold for
+$(T^s, M^s)$ with $\cong$ on $T$ read as $\cong_s$.
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+In $\pop_T$, $s_X \mapsto \Key_X$ is a bijection between the surrogates and
+the natural keys of $\tbl{x}$'s rows (primary key on $s_X$, \texttt{UNIQUE
+NOT NULL} on $\Key_X$). Hence $\sigma(\pop_T)$ has distinct primary keys,
+and each constraint of $T^s$ is, under $\sigma$, the constraint of $T$ it
+replaces: \texttt{UNIQUE NOT NULL} on $\Key_X$ becomes the primary key of
+$\tbl{x}$, a foreign key from a surrogate column to $s_X$ becomes the foreign
+key of $\Refs$ to $\Key_X$, and the other constraints are about columns
+$\sigma$ maps one to one. Conversely, numbering the rows of each $\tbl{x}$
+in an instance of $T$ (innermost first) gives a preimage; any two numberings
+differ by a renaming, and $\sigma$ forgets exactly the numbering. For the
+rules, the join $\exists s\,(x(s_X{:}\,s,\ \Key{:}\,\bar{\fv{y}}) \wedge \ldots)$
+holds in $\pop_T$ for exactly the $\bar{\fv{y}}$ that $\sigma(\pop_T)$ has in
+the columns that replace $s$, so $Y_\gamma^{M^s}(\pop_T) =
+Y_\gamma^{M}(\sigma(\pop_T))$ for every rule, and the $S$ sides of the rules
+are the same.
+\end{proof}
+
+With surrogates, a row is found only through the \texttt{UNIQUE} constraint
+of its natural key, which is (D3), so identified $T$-coverage fails and
+Theorem~6 does not apply to $M^s$ directly; Theorem~\ref{thm:surrogates}
+reduces $M^s$ to $M$ instead.
+
+\section{What is left}
+\label{sec:rest}
+
+\begin{itemize}
+  \item \emph{C9, objectified fact types.} Rmap treats an objectified fact
+    type as an entity type identified through its link fact types (with its
+    own uniqueness constraint as primary key, or \texttt{objectifiedIdentifier}),
+    and the rules name the link facts. The proof above goes through once
+    the instances of an objectified fact type are given leaf keys through
+    the link facts and the fact type's own tuples are added to $\Nat$'s
+    identification constraints (each instance is one tuple). This needs
+    open issue~4 of \texttt{schema-mappings.tex} written down first.
+  \item \emph{C10, CHECKs.} Value ranges, and inclusive-/exclusive-or,
+    exclusion, equality and subset constraints over roles absorbed into one
+    table, are written as \texttt{CHECK}s. Each needs a small lemma that
+    the \texttt{CHECK}'s formula over one row is, under $\Fwd$ and $\Bwd$,
+    the constraint's formula; they then join $\Nat$.
+  \item \emph{C11, carried constraints (Lemma~4 of the plan).} For a
+    constraint $\chi \in \Sigma_S \setminus \Nat$, Keep every constraint adds
+    $\chi' = \texttt{translateEntry}(\chi)$ to $T$. What is needed is
+    $\pop_T \models \chi'$ iff $\Bwd(\pop_T) \models \chi$. With that,
+    Corollary~\ref{cor:abc}(C) holds for all of $\Sigma_S$. It is a
+    statement about \texttt{translateEntry} and \texttt{simplify}: by
+    Theorem~\ref{thm:main}, $\Bwd$ is defined by the rules, so it amounts to
+    showing that unfolding each atom of $\chi$ through the rule that maps
+    it (the atomic rules of Fold) is sound for $\Bwd$.
+  \item \emph{The code.} The proof is about Definition~\ref{def:rmap}.
+    That \texttt{rmap.js} implements it is what
+    \texttt{scripts/rmap-property-check.mjs} tests (P1: $\Fwd$ gives an
+    instance; P2 and P3: $\Bwd$ and $\Fwd$ are inverse; Pb and Pd: illegal
+    populations stay illegal; P4: the equivalence summary agrees; P5:
+    PostgreSQL agrees). A small executable version of
+    Definition~\ref{def:rmap}, compared with \texttt{planRelational} and
+    \texttt{buildRules} on every generated schema, would tie the two
+    together.
+\end{itemize}
+
+\end{document}
