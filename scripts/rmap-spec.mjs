@@ -72,10 +72,13 @@ export function outOfScope(state, S) {
   }
   // Fully derived binaries are in scope (as views, step 2 of the plan for
   // derived elements); other derived elements not yet.
-  // Semi-derived binaries too (step 4), unless their rule reads themselves.
+  // Semi-derived binaries too (step 4); one whose rule reads itself only as
+  // a fact table (no simple uniqueness constraint: a recursive view).
   // Fully derived unaries of stored entity types too (a boolean column
   // computed by the rule).
-  const view = (f) => ((f.derivation === 'derived' || (f.derivation === 'semiDerived' && !JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id)))) && f.roles.length === 2 && !f.objectified)
+  const selfReading = (f) => JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id))
+  const factTable = (f) => !(f.uniqueness ?? []).some(u => (u.roles ?? []).length === 1) && !(f.preferredUniqueness ?? []).some(u => u.length === 1)
+  const view = (f) => ((f.derivation === 'derived' || (f.derivation === 'semiDerived' && (!selfReading(f) || factTable(f)))) && f.roles.length === 2 && !f.objectified)
     || derivedUnary(sc, f)
   if (sc.facts.some(f => (f.derivation && f.derivation !== 'none' && !view(f)) || (f.derivationRule && !view(f)))) return 'derived elements other than fully and semi-derived binaries and view types'
   // View types (step 3): fully derived subtypes inheriting their identifier
@@ -184,7 +187,10 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   // A fully derived binary is placed where it would be if it were stored,
   // as a view: its fact table a view, or its column a derived column.
   const placed = facts.filter(f => !ident.has(f.id) && !f.objectified && !f._link && (f.derivation !== 'derived' || f.roles.length === 2 || derivedUnary(sc, f)))
-  const isView = (f) => f.derivation === 'derived'
+  // (A derived binary whose rule has a reflexive closure TC* over an entity
+  // type without a table stays stored: the view can't list its instances.)
+  const noView = new Set()
+  const isView = (f) => f.derivation === 'derived' && !noView.has(f.id)
   const isSemi = (f) => f.derivation === 'semiDerived'
   for (const f of placed) {
     const players = f.roles.map(r => r.objectTypeId)
@@ -218,6 +224,19 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   for (let changed = true; changed;) {
     changed = false
     for (const id of [...Tab]) for (const s of supersOf(id)) if (!Tab.has(s)) { Tab.add(s); changed = true }
+  }
+  for (const f of placed) {
+    if (f.derivation !== 'derived') continue
+    const types = new Map(f.roles.map(r => [`role:${r.id}`, r.objectTypeId]))
+    for (const v of f.derivationRule?.extraVars ?? []) types.set(v.id, v.typeId)
+    const walk = (n) => {
+      if (!n || typeof n !== 'object') return
+      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (n.t === 'exists' && n.v) types.set(n.v.id, n.v.typeId)
+      if (n.t === 'tc' && n.star && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)))) noView.add(f.id)
+      Object.values(n).forEach(walk)
+    }
+    walk(f.derivationRule?.body)
   }
 
   // ── Surrogates (C12) and held keys ──
