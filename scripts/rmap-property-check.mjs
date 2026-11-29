@@ -85,6 +85,9 @@ const { roundTrip, runMapping, withRunApplied } = await load('/src/mapping/runMa
 const { equivalence } = await load('/src/mapping/equivalence.js')
 const { exportPostgresDdl } = await load('/src/relational/ddlExport.js')
 const { populationSql } = await load('/src/relational/populationSql.js')
+const { relationalModel } = await load('/src/relational/relationalModel.js')
+const { tableViews } = await load('/src/relational/viewSql.js')
+const { tableShape, tableRecords } = await load('/src/relational/records.js')
 const { identifiedRoles } = await load('/src/utils/independence.js')
 const spec = await load('/scripts/rmap-spec.mjs')
 const { entriesOf } = await load('/src/mapping/accounting.js')
@@ -565,6 +568,41 @@ function genDerivedConstraints(d, pop, r) {
   }
 }
 
+// Fully derived binaries whose value an aggregate computes: E has N, N
+// the count of the other players of a stored binary f that E plays (of any
+// type), or the sum, minimum, maximum or average of them (an integer value
+// type), sometimes plus one; functional in E, with no value for an E that
+// plays no f when the aggregate is undefined then (min, max, avg).
+function genAggregates(d, r) {
+  const out = []
+  const base = d.facts.filter(f => f.players.length === 2 && !f.objectified && !f.players.some(p => objectifiedOf(d, p)))
+  if (!base.length || !r.chance(0.4)) return out
+  const n = r.int(1, 2)
+  for (let k = 0; k < n; k++) {
+    const f = r.pick(base)
+    const opts = [0, 1].filter(i => d.entities.some(e => e.id === f.players[i]))
+    if (!opts.length) continue
+    const i = r.pick(opts)
+    const other = f.players[1 - i]
+    const vt = d.values.find(v => v.id === other)
+    const fns = vt?.dt?.datatypeId === 'integer' ? ['count', 'sum', 'min', 'max', 'avg'] : ['count']
+    const fn = r.pick(fns)
+    out.push({ id: `ag${k}`, src: [f.id], i, fn, distinct: fn !== 'count' && r.chance(0.3), plusOne: r.chance(0.25), players: [f.players[i], `vt_AG${k}`], ucs: [[0]] })
+  }
+  return out
+}
+
+function aggregateFactType(g, role, d) {
+  const f = d.facts.find(x => x.id === g.src[0])
+  const x = `role:${g.id}_r0`
+  const args = [null, null]; args[g.i] = x; args[1 - g.i] = 'a'
+  let term = { t: 'agg', fn: g.fn, distinct: !!g.distinct, vars: [{ id: 'a', typeId: f.players[1 - g.i] }], cond: { t: 'fact', factId: f.id, args }, term: g.fn === 'count' ? null : { t: 'var', id: 'a' } }
+  if (g.plusOne) term = { t: 'op', op: 'add', args: [term, { t: 'const', text: '1' }] }
+  return { id: g.id, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S, derivation: 'derived',
+    derivationRule: { body: { t: 'type', typeId: g.players[0], arg: x }, extraVars: [], terms: { [`${g.id}_r1`]: term } },
+    roles: g.players.map((p, k) => role(`${g.id}_r${k}`, p)), readingParts: ['', `has ${g.fn}`, ''], uniqueness: [{ id: `${g.id}_u0`, roles: [0] }] }
+}
+
 // A derived binary as a fact type of the model, its rule over its sources.
 function derivedFactType(d, g, role) {
   const rv = (k) => `role:${g.id}_r${k}`
@@ -655,6 +693,10 @@ function toModel(d, pop) {
       ...(f.objectified ? { objectified: true, objectifiedKind: 'entity', objectifiedName: `O${f.id}`, isIndependent: !!f.independent, objectifiedIdentifier: f.identifier ?? null } : {}) })
   }
   for (const g of d.derived ?? []) factTypes.push(derivedFactType(d, g, role))
+  for (const g of d.daggs ?? []) {
+    objectTypes.push({ id: g.players[1], kind: 'value', name: `AG${g.id.slice(2)}`, x: 0, y: 0, schemaId: S, datatypeAssignment: g.fn === 'avg' ? { profileId: 'abstract', datatypeId: 'decimal', params: {} } : INT })
+    factTypes.push(aggregateFactType(g, role, d))
+  }
   for (const u of d.dunaries ?? []) factTypes.push(derivedUnaryType(u, role))
   for (const x of d.ext ?? []) externalConstraints.push({ id: x.id, kind: 'constraint', constraintType: x.type, x: 0, y: 0, schemaId: S,
     sequences: x.seqs.map(q => q.map(({ fid, i }) => ({ kind: 'role', factId: fid, roleIndex: i }))), queries: x.seqs.map(() => null),
@@ -1018,7 +1060,7 @@ function check(model, seed, sur) {
     const why = (want('P6') || want('P7')) && spec.outOfScope(st, S)
     if (why) scopeStats.out[why] = (scopeStats.out[why] ?? 0) + 1
     if ((want('P6') || want('P7')) && !why) {
-      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++; if (st.facts.some(f => f.schemaId === S && f.derivation && (f.roles.some(ro => ro.mandatory) || (f.uniqueness ?? []).length > 1))) scopeStats.overDerived++ } catch (err) {
+      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++; if (st.facts.some(f => f.schemaId === S && f.derivation && (f.roles.some(ro => ro.mandatory) || (f.uniqueness ?? []).length > 1))) scopeStats.overDerived++; if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"agg"'))) { scopeStats.aggs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"k":"term"'))) scopeStats.aggViews++ } } catch (err) {
         if (!/not well-formed/.test(err.message)) throw err
         // A schema the generator made that is not well-formed (item own of
         // Definition 2): fine when Generate tables warns about it too.
@@ -1138,7 +1180,7 @@ function evaluable(state, schemaId) {
   return out
 }
 const p8Stats = { pairs: 0, skipped: 0, compared: 0, broken: 0 }
-const scopeStats = { viewTypes: 0, semi: 0, semiTypes: 0, overDerived: 0, out: {} }
+const scopeStats = { viewTypes: 0, semi: 0, semiTypes: 0, overDerived: 0, aggs: 0, aggViews: 0, out: {} }
 function carriedTruth(st, S, T, carried) {
   const sEntries = evaluable(st, S), tEntries = evaluable(st, T)
   const keys = new Set(carried.map(c => c.carriedFrom.key))
@@ -1187,7 +1229,7 @@ function pgStart() {
   run('initdb', ['-D', dir, '-A', 'trust', '-U', 'postgres'])
   run('pg_ctl', ['-D', dir, '-o', `-p ${port} -k ${dir}`, '-l', path.join(dir, 'log'), '-w', 'start'])
   pg = { bin, dir, port, run, n: 0 }
-  process.on('exit', () => { try { run('pg_ctl', ['-D', dir, '-m', 'immediate', 'stop']) } catch { /* gone */ } })
+  process.on('exit', () => { try { run('pg_ctl', ['-D', dir, '-m', 'immediate', 'stop']) } catch { /* gone */ } try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* gone */ } })
   return pg
 }
 function psql(db, sql) {
@@ -1195,17 +1237,61 @@ function psql(db, sql) {
   const res = spawnSync(path.join(p.bin, 'psql'), ['-h', p.dir, '-p', p.port, '-U', 'postgres', '-d', db, '-v', 'ON_ERROR_STOP=1', '-q', '-X'], { input: sql, encoding: 'utf8' })
   return { ok: res.status === 0, err: (res.stderr || '').trim().split('\n')[0] }
 }
-function pgCheck(st, T, r) {
+// The rows PostgreSQL's views give are those FreeFBM derives (records.js),
+// as sets of rows of normalised values (numbers by value, booleans t/f).
+function viewRowsCheck(st, T, db) {
   const out = []
+  const model = relationalModel(st, T)
+  const views = tableViews(st, model, () => 'text')
+  const norm = (v) => {
+    if (v == null || v === '') return ''
+    const s = String(v)
+    if (s === 'true' || s === 't') return 't'
+    if (s === 'false' || s === 'f') return 'f'
+    return NUMERIC.test(s) ? String(Number(s)) : s
+  }
+  for (const [id, v] of views) {
+    if (!v.view) continue
+    const t = model.tables.find(x => x.id === id)
+    const shape = tableShape(st, T, id)
+    if (!shape) continue
+    const cols = shape.columns.map(c => c.name)
+    const want = new Set(tableRecords(st, shape).map(rec => JSON.stringify(shape.columns.map(c => norm(rec.values[c.factId])))))
+    const res = psqlQuery(db, `SELECT ${cols.map(c => `"${c}"`).join(', ')} FROM "${t.name}";`)
+    if (!res.ok) { out.push({ prop: 'P5', text: `the view ${t.name} can't be read: ${res.err}` }); continue }
+    const got = new Set(res.rows.map(r => JSON.stringify(r.map(norm))))
+    const missing = [...want].filter(x => !got.has(x)), extra = [...got].filter(x => !want.has(x))
+    if (missing.length || extra.length) out.push({ prop: 'P5', text: `the view ${t.name} gives other rows than FreeFBM derives (${cols.join(', ')}): ${missing.length ? `missing ${missing.slice(0, 2).join(' ')}` : ''}${extra.length ? ` extra ${extra.slice(0, 2).join(' ')}` : ''}` })
+  }
+  return out
+}
+const NUMERIC = /^[+-]?(\d+\.?\d*|\.\d+)$/
+function psqlQuery(db, sql) {
+  const p = pgStart()
+  const res = spawnSync(path.join(p.bin, 'psql'), ['-h', p.dir, '-p', p.port, '-U', 'postgres', '-d', db, '-v', 'ON_ERROR_STOP=1', '-q', '-X', '-A', '-t', '-F', '\t', '-P', 'null=\u0001'], { input: sql, encoding: 'utf8' })
+  if (res.status !== 0) return { ok: false, err: (res.stderr || '').trim().split('\n')[0] }
+  return { ok: true, rows: res.stdout.split('\n').filter(l => l.length).map(l => l.split('\t').map(x => (x === '\u0001' ? null : x))) }
+}
+
+function pgCheck(st, T, r) {
   const ddl = exportPostgresDdl(st, T)
   const sql = typeof ddl === 'string' ? ddl : ddl.sql
-  const fresh = () => { const db = `t${++pgStart().n}`; psql('postgres', `CREATE DATABASE ${db};`); return db }
+  // (Each database is dropped once checked, so long runs keep the disk.)
+  const made_ = []
+  const drop = () => { for (const x of made_) psql('postgres', `DROP DATABASE IF EXISTS ${x};`) }
+  const fresh = () => { const db = `t${++pgStart().n}`; psql('postgres', `CREATE DATABASE ${db};`); made_.push(db); return db }
+  try { return pgChecks(st, T, r, sql, fresh) } finally { drop() }
+}
+
+function pgChecks(st, T, r, sql, fresh) {
+  const out = []
   const db = fresh()
   const made = psql(db, sql)
   if (!made.ok) return [{ prop: 'P5', text: `DDL refused: ${made.err}` }]
   const rows = populationSql(st, T, { format: 'insert' })
   const ins = psql(db, typeof rows === 'string' ? rows : rows.sql)
   if (!ins.ok) out.push({ prop: 'P5', text: `the image's rows are refused: ${ins.err}` })
+  else out.push(...viewRowsCheck(st, T, db))
   for (let k = 0; k < MUTATIONS; k++) {
     const mu = mutate(st, T, r)
     if (!mu) continue
@@ -1242,11 +1328,12 @@ function shrink(d, pop, seed, prop) {
     ;(cur.d.dfacts ?? []).forEach((g0, i) => tries.push(() => { const x = clone(cur); x.d.dfacts.splice(i, 1); delete x.pop.factPopulations[g0.id]; return x }))
     ;(cur.d.rviews ?? []).forEach((R, i) => (cur.d.dfacts ?? []).some(g => g.players.includes(R.id)) || tries.push(() => { const x = clone(cur); x.d.rviews.splice(i, 1); return x }))
     ;(cur.d.dunaries ?? []).forEach((u, i) => tries.push(() => { const x = clone(cur); x.d.dunaries.splice(i, 1); return x }))
+    ;(cur.d.daggs ?? []).forEach((g, i) => tries.push(() => { const x = clone(cur); x.d.daggs.splice(i, 1); return x }))
     ;(cur.d.dsubs ?? []).forEach((D, i) => (cur.d.dfacts ?? []).some(g => g.players.includes(D.id)) || tries.push(() => { const x = clone(cur); x.d.dsubs.splice(i, 1); return x }))
-    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dsubs ?? []).some(D => D.src === f0.id) || (cur.d.dunaries ?? []).some(u => u.src === f0.id) || (cur.d.rviews ?? []).some(R => R.src === f0.id) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
+    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dsubs ?? []).some(D => D.src === f0.id) || (cur.d.dunaries ?? []).some(u => u.src === f0.id) || (cur.d.rviews ?? []).some(R => R.src === f0.id) || (cur.d.daggs ?? []).some(g => g.src.includes(f0.id)) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
     ;(cur.d.ext ?? []).forEach((_, i) => tries.push(() => { const x = clone(cur); x.d.ext.splice(i, 1); return x }))
     cur.d.entities.forEach((e, i) => {
-      if (cur.d.entities.some(o => o.supers.includes(e.id) || o.composite?.partEntity === e.id) || [...cur.d.facts, ...(cur.d.derived ?? []), ...(cur.d.dfacts ?? [])].some(f => f.players.includes(e.id)) || (cur.d.dunaries ?? []).some(u => u.E === e.id) || (cur.d.dsubs ?? []).some(D => D.super === e.id)) return
+      if (cur.d.entities.some(o => o.supers.includes(e.id) || o.composite?.partEntity === e.id) || [...cur.d.facts, ...(cur.d.derived ?? []), ...(cur.d.dfacts ?? []), ...(cur.d.daggs ?? [])].some(f => f.players.includes(e.id)) || (cur.d.dunaries ?? []).some(u => u.E === e.id) || (cur.d.dsubs ?? []).some(D => D.super === e.id)) return
       tries.push(() => { const x = clone(cur); x.d.entities.splice(i, 1); delete x.pop.populations[e.id]; delete x.pop.objs[e.id]; for (const k of Object.keys(x.pop.factPopulations)) if (k.startsWith(`${e.id}_`)) delete x.pop.factPopulations[k]; return x })
     })
     for (const [fid, ts] of Object.entries(cur.pop.factPopulations)) ts.forEach((_, i) => {
@@ -1296,6 +1383,7 @@ for (let run = 0; run < RUNS; run++) {
   d.dunaries = DERIVED ? genDerivedUnaries(d, rng(seed * 9013 + 7)) : []
   if (DERIVED) genViewMandatory(d, pop, rng(seed * 9029 + 1))
   d.rviews = DERIVED ? genRootViews(d, pop, rng(seed * 9041 + 3)) : []
+  d.daggs = DERIVED ? genAggregates(d, rng(seed * 9059 + 7)) : []
   // --save: every generated schema S with its population, as seed<n>.ffbm.
   if (SAVE) fs.writeFileSync(path.join(OUT, `seed${seed}.ffbm`), JSON.stringify(toModel(d, pop), null, 1))
   const t1 = Date.now()
@@ -1309,7 +1397,7 @@ for (let run = 0; run < RUNS; run++) {
   }
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
-if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types, ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
+if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types, ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type, ${scopeStats.aggs} with aggregates (${scopeStats.aggViews} as computed columns); out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
 if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {

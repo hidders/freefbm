@@ -51,7 +51,8 @@ export const tableRulesOf = (ot) => (Array.isArray(ot?.tableRules) ? ot.tableRul
 export function tableRuleAsMapping(table, rule) {
   // A flag column (true when the query matches the row, else false) is no
   // part of the row the query gives.
-  const args = Object.fromEntries(Object.entries(rule.head ?? {}).filter(([, a]) => a?.k !== 'flag'))
+  // Nor is a computed column (its term, aggregates over parts of their own).
+  const args = Object.fromEntries(Object.entries(rule.head ?? {}).filter(([, a]) => a?.k !== 'flag' && a?.k !== 'term'))
   const mrule = { id: rule.id, name: rule.name ?? '', source: rule.body ?? hole(), target: { t: 'rel', tableId: table.id, args } }
   const mapping = { id: `table:${table.id}`, name: table.name, sourceSchemaId: table.schemaId, targetSchemaId: table.schemaId, rules: [mrule], tableRule: true }
   return { mapping, rule: mrule }
@@ -102,6 +103,12 @@ export function checkTableRule(state, table, rule, ctx = sideContext(state, tabl
       else if (col.vt.datatypeAssignment?.datatypeId !== 'boolean') err(`${col.name} is not boolean, so it can't be true where the query matches`)
       continue
     }
+    if (arg?.k === 'term') {
+      if (rule.kind !== 'columns') err(`${col.name}: only a rule for columns can compute a column`)
+      else if (pk.includes(col)) err(`${col.name} is a key column, so it can't be computed`)
+      else for (const y of termNames(arg.term)) if (!use.get(y)?.top) err(`${col.name}: $${y} is not given by the query`)
+      continue
+    }
     if (arg?.k !== 'fv' && arg?.k !== 'opt') { err(`${col.name}: a column of the row takes $y or $y?`); continue }
     const u = use.get(arg.y)
     if (pk.includes(col) && arg.k === 'opt') err(`${col.name} is a key column, so it can't be NULL ($${arg.y}?)`)
@@ -139,6 +146,25 @@ export function tableRuleIssues(state) {
     if (!rules.length) continue
     if (!ctxs.has(ot.schemaId)) ctxs.set(ot.schemaId, sideContext(state, ot.schemaId))
     for (const r of rules) for (const i of checkTableRule(state, ot, r, ctxs.get(ot.schemaId))) out.push({ table: ot, rule: r, ...i })
+  }
+  return out
+}
+
+// The $y a computed column's term reads outside its aggregates.
+export function termNames(t, out = new Set()) {
+  if (t?.t === 'var' && t.y) out.add(t.y)
+  else if (t?.t === 'op') (t.args ?? []).forEach(a => termNames(a, out))
+  return out
+}
+
+// The parts of a computed column's aggregates: each { vars, atoms } (flat,
+// expanded), so what they read can be found.
+export function termParts(t, ctx, out = []) {
+  if (t?.t === 'op') (t.args ?? []).forEach(a => termParts(a, ctx, out))
+  else if (t?.t === 'agg') {
+    const fl = treeToSide(t.body ?? hole())
+    out.push(expandSide(fl.side, ctx))
+    if (t.term) termParts(t.term, ctx, out)
   }
   return out
 }
@@ -284,6 +310,71 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
         terms: { [f.roles[col.v].id]: { t: 'if', cond, then: { t: 'const', text: 'true' }, else: { t: 'const', text: 'false' } } } } })
       continue
     }
+    if (arg?.k === 'term') {
+      // A computed column: the row, identified as for any column, and the
+      // value its term computes (an aggregate over its part, whose $y are
+      // the row's where the query gives them, else the part's own).
+      const u = unify(new Map())
+      const ident = []
+      const alias = ex.vars.find(v => v.typeId === table.id && keyArgs.every(k => ex.atoms.some(a =>
+        a.t === 'fact' && a.factId === k.col.fact.id && a.args[k.col.t] === v.id && topBinds.get(k.y).includes(a.args[k.col.v]))))
+      if (alias) u.subst.set(alias.id, rowVar)
+      else for (const k of keyArgs) {
+        const kv = u.s(u.rep.get(k.y).id)
+        const args = (val) => { const r = [null, null]; r[k.col.t] = rowVar; r[k.col.v] = val; return r }
+        if (varType.get(kv) === k.col.vt.id) ident.push({ t: 'fact', factId: k.col.fact.id, args: args(kv) })
+        else {
+          const kc = `key:${k.col.fact.id}`
+          ident.push({ t: 'exists', v: { id: kc, typeId: k.col.vt.id }, body: conj([{ t: 'fact', factId: k.col.fact.id, args: args(kc) }, valueEq(kc, kv)]) })
+        }
+      }
+      let aggN = 0, error = null
+      const term = (t, local = null) => {
+        switch (t?.t) {
+          case 'var': {
+            const r = local?.get(t.y) ?? u.rep.get(t.y)
+            if (!r) { error ??= `$${t.y} is not given by the query`; return { t: 'hole' } }
+            return { t: 'var', id: local?.has(t.y) ? r.id : u.s(r.id) }
+          }
+          case 'const': return { t: 'const', text: t.text }
+          case 'op': return { t: 'op', op: t.op, args: (t.args ?? []).map(a => term(a, local)) }
+          case 'agg': {
+            if (local) { error ??= 'an aggregate inside an aggregate'; return { t: 'hole' } }
+            // The part's variables, renamed apart from the query's.
+            const pre = `g${++aggN}_`
+            const fl = treeToSide(t.body ?? hole())
+            if (fl.problems.length) { error ??= fl.problems[0]; return { t: 'hole' } }
+            const ax = renameSide(expandSide(fl.side, ctx), pre)
+            scanTypes(ax.vars, ax.atoms)
+            // Its own $y: the first variable bound to it; the query's: equal to the query's.
+            const own = new Map(), subst = new Map(), eqAt = new Map()
+            for (const a of ax.atoms) {
+              if (a.t !== 'bind' || !a.v || !a.y) continue
+              const outer = u.rep.get(a.y)
+              const r = outer ? { id: u.s(outer.id), typeId: outer.typeId } : own.get(a.y)
+              if (!r) { own.set(a.y, { id: a.v, typeId: varType.get(a.v) }); continue }
+              if (r.id === a.v) continue
+              if (!subst.has(a.v) && varType.get(a.v) === r.typeId) subst.set(a.v, r.id)
+              else eqAt.set(a, r.id)
+            }
+            const keys = (t.keys ?? []).map(y => own.get(y))
+            if (keys.some(k => !k)) { error ??= 'an aggregate counts a value its part does not give'; return { t: 'hole' } }
+            const s2 = (id) => (id && subst.has(id) ? subst.get(id) : id)
+            const keyIds = new Set(keys.map(k => k.id))
+            const cond = tree(ax.vars.filter(v => !keyIds.has(v.id)), ax.atoms, { s: s2, subst, eqAt })
+            return { t: 'agg', fn: t.fn, distinct: !!t.distinct, vars: keys.map(k => ({ id: k.id, typeId: k.typeId })), cond,
+              term: t.term ? term(t.term, own) : null }
+          }
+          default: error ??= 'a term a computed column can\'t have'; return { t: 'hole' }
+        }
+      }
+      const value = term(arg.term)
+      if (error) return { error: `${col.name}: ${error}` }
+      const inner = tree(ex.vars, ex.atoms, u, { quantify: false })
+      columns.push({ factId: fid, rule: { body: conj([...ident, inner.body]), extraVars: inner.vars.map(v => ({ id: v.id, typeId: v.typeId })),
+        terms: { [f.roles[col.v].id]: value } } })
+      continue
+    }
     if (!arg?.y) continue
     const opt = guards.get(arg.y) ?? null
     const vs = opt ? opt.atoms.filter(a => a.t === 'bind' && a.y === arg.y && a.v).map(a => a.v) : topBinds.get(arg.y) ?? []
@@ -311,6 +402,21 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
     columns.push({ factId: fid, rule: { body: conj([...ident, inner.body]), extraVars: inner.vars.map(v => ({ id: v.id, typeId: v.typeId })), terms } })
   }
   return { table: tableRule, columns }
+}
+
+// A flat, expanded pattern with its variables renamed (prefix + id).
+function renameSide(side, pre) {
+  const r = (id) => (id == null ? id : `${pre}${id}`)
+  const atom = (a) => {
+    switch (a.t) {
+      case 'fact': return { ...a, args: a.args.map(r) }
+      case 'type': return { ...a, arg: r(a.arg) }
+      case 'bind': case 'const': return { ...a, v: r(a.v) }
+      case 'not': case 'opt': return { ...a, vars: (a.vars ?? []).map(v => ({ ...v, id: r(v.id) })), atoms: (a.atoms ?? []).map(atom) }
+      default: return a
+    }
+  }
+  return { ...side, vars: (side.vars ?? []).map(v => ({ ...v, id: r(v.id) })), atoms: (side.atoms ?? []).map(atom) }
 }
 
 // ── Applying rules to the state ─────────────────────────────────────────────

@@ -310,7 +310,9 @@ $S$ is \emph{well-formed for Rmap} when:
     stratified, read no element they derive, and are in the fragment that
     $\tau$ writes and a view's query can hold (Definition~\ref{def:tau}:
     $\exists$, $\wedge$, atoms, $x \approx c$ and negations of those, no
-    negation inside a negation, no aggregates); every role is
+    negation inside a negation; a fully derived binary's computed role may
+    be a data term over aggregates whose parts are in that fragment without
+    negations, not nested); every role is
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types only (no reference mode or
     composite identifier of its own) and is in no subtype link.
@@ -889,7 +891,16 @@ in which
     $\exists^{op\,k} x\,\varphi$ becomes $\exists^{op\,k} \bar y_x\,(\gamma_E
     \wedge \tau\varphi)$, a count of tuples; $[\mathsf{TC}_{x,x'}\varphi](s,
     t)$ becomes $[\mathsf{TC}_{\bar y_x, \bar y_{x'}}\,\tau\varphi](\bar y_s,
-    \bar y_t)$.
+    \bar y_t)$;
+  \item an aggregate term $\mathit{Fn}_{\bar x}(\varphi : t)$ (the bag of the
+    values of $t$, one per assignment of $\bar x$ that satisfies $\varphi$;
+    \texttt{distinct} the set) becomes $\mathit{Fn}_{\bar y_{\bar x}}
+    (\bigwedge_i \gamma_{E_i}(\bar y_{x_i}) \wedge \tau\varphi : \tau t)$.
+    In SQL (\texttt{viewSql.js}) it is a subquery over the distinct rows
+    $(\bar y_{\bar x}, \tau t)$ of $\tau\varphi$ correlated with the outer
+    row: \texttt{COUNT(*)}, \texttt{COALESCE(SUM(v), 0)}, and \texttt{AVG},
+    \texttt{MIN}, \texttt{MAX}, which are \texttt{NULL} (no fact) over no
+    rows, as Avg, Min and Max of an empty bag are undefined.
 \end{itemize}
 \end{definition}
 
@@ -924,7 +935,13 @@ object of $E$ plays one of the roles of $\gamma_E$ by (N5), so its $\lk$ is
 in the set by the atom case; conversely a $\bar v$ in the set is $\lk$ of the
 player at that role, which is in $\pop_S(E)$ by typing. Injectivity is
 Lemma~\ref{lem:ident}. A count counts the same objects as tuples, through
-the same bijection; $\mathsf{TC}$ is the least fixpoint of its step, and the
+the same bijection, and an aggregate's bag is the same: its assignments of
+$\bar x$ that satisfy $\varphi$ are carried by $\lk$ one to one onto the
+$\bar y_{\bar x}$ that satisfy the guards and $\tau\varphi$ (the guards make
+the bijection onto, the inner case the satisfaction), and $t$ and $\tau t$
+have the same value under each, so a row $(\bar y_{\bar x}, \tau t)$ per
+assignment gives the bag (several assignments with one value of $t$ are
+apart by their $\bar y_{\bar x}$); $\mathsf{TC}$ is the least fixpoint of its step, and the
 steps correspond, so the closures do.
 
 For the second part, $\pop_T = \Fwd(\Bwd(\pop_T))$ by
@@ -1042,7 +1059,11 @@ $S^-$ unchanged.
     tuples $\bar y_{x_1} \cdots \bar y_{x_n}$ in the columns
     $c_{d,1}, \ldots, c_{d,n}$ (or $\Key_E, c_d$). The stored columns of a
     table with derived columns are its part $\tbl{e}\_\mathit{base}$. Its
-    rule $\mathrm{R}_d$ in $M$ is that of a stored element, marked derived.
+    rule $\mathrm{R}_d$ in $M$ is that of a stored element, marked derived A
+    derived column takes no \texttt{CHECK} (the all-or-none one of a
+    composite reference included): its rule gives it a whole $\lk$ or none.
+    A computed role (a term over aggregates) is the column $c_d$ whose value
+    in the row of $o$ is $\tau$ of the term (Definition~\ref{def:tau}).
   \item A derived unary $u$ of $E$ is the boolean column $c_u$ of
     $\tbl{e}$ that it would be if it were stored, a \emph{flag column}:
     its value in the row with key $\bar k$ is \texttt{true} when
@@ -1122,7 +1143,11 @@ iff $\pop, o \models \varphi_u$ by Lemma~\ref{lem:unfold}, iff $o \in
 $\tau$ keeps; its rows are the $v$ with $\pop, v \models \varphi_D$, which
 are $r_D$ of $D$'s instances, and $\lk_D(o) = r_D(o)$. A negation in
 $\varphi_d$ is $\neg\tau$ of its body (\texttt{NOT EXISTS} in the view),
-which the connective case of Lemma~\ref{lem:unfold} covers.
+which the connective case of Lemma~\ref{lem:unfold} covers. A computed
+role's term is $\tau$ of the rule's term, so the column's value in the row
+of $o$ is the term's value for $o$ by the aggregate case of
+Lemma~\ref{lem:unfold}; where it is undefined (Avg, Min or Max of nothing)
+$d$ has no fact about $o$ and the column is \texttt{NULL}.
 \end{proof}
 
 \begin{theorem}[Derived elements]
@@ -1332,7 +1357,8 @@ reduces $M^s$ to $M$ instead.
     objectified value types.
   \item \emph{C13, the rest.} Derived entity types with a composite
     identifier or with subtypes, derived unaries of derived types, rules
-    with aggregates or with a negation inside a negation (Rmap leaves them
+    with a negation inside a negation or an aggregate other than in a
+    derived binary's computed role (Rmap leaves them
     stored or out), and self-reading semi-derived rules (recursive views, a
     least fixpoint on both sides). The proof of Section~\ref{sec:derived}
     is about the logic of $T$; that a DBMS evaluates the views as their table

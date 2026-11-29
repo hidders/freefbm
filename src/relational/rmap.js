@@ -502,8 +502,9 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       else if (!isValue) partFks(t, player, cols)
       // An optional reference of several columns: all filled in or none, or
       // a row could hold part of a reference, which no rule reads (and which
-      // a foreign key, MATCH SIMPLE, lets through).
-      if (cols.length > 1 && !f.roles[a.own].mandatory) {
+      // a foreign key, MATCH SIMPLE, lets through). (Not for a derived
+      // reference: its columns are in the view, and its rule fills them.)
+      if (cols.length > 1 && !f.roles[a.own].mandatory && !a.derived) {
         const qn = cols.map(c => quoteIdent(c.name))
         let name = `${t.name}_${cols.map(c => c.name).join('_')}_check`.slice(0, 63)
         for (let i = 2; t.checks.some(x => x.name === name); i++) name = `${name.slice(0, 60)}_${i}`
@@ -1025,9 +1026,11 @@ function viewRule(own, d, u, tb) {
   const arg = (a) => (a?.k === 'fv' ? { k: 'fv', y: name(a.y) } : a?.k === 'var' && varName.has(a.v) ? { k: 'fv', y: varName.get(a.v) } : a)
   // A derived unary's column: true where the query matches (its rule for
   // true rows names it so), false elsewhere.
+  // A computed role's column: its term (aggregates with parts of their own).
   const head = Object.fromEntries(Object.entries(row.args).map(([c, a]) =>
-    [c, d.flag && (d.cols ?? []).includes(c) && a?.k === 'const' && a.text === 'true' ? { k: 'flag' } : arg(a)]))
-  if (Object.values(head).some(a => a?.k !== 'fv' && a?.k !== 'flag')) return null
+    [c, d.flag && (d.cols ?? []).includes(c) && a?.k === 'const' && a.text === 'true' ? { k: 'flag' }
+      : a?.k === 'fv' && u.terms?.[name(a.y)] ? { k: 'term', term: u.terms[name(a.y)] } : arg(a)]))
+  if (Object.values(head).some(a => a?.k !== 'fv' && a?.k !== 'flag' && a?.k !== 'term')) return null
   const renamed = joins.map(j => (j.t === 'rel' ? { ...j, args: Object.fromEntries(Object.entries(j.args).map(([c, a]) => [c, arg(a)])) } : j))
   // A derived column of a table keyed by a surrogate: the row names it by
   // its natural key, so the surrogate is found through the table's row with
