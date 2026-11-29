@@ -110,7 +110,7 @@ function Dialog({ ormSchemaId }) {
                           ))}
                         </div>
                         {t.fks.length > 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: 'var(--ink-3)' }}>
-                          {t.fks.map((fk, i) => <span key={i}>{i ? ', ' : ''}FOREIGN KEY ({fk.cols.join(', ')}) → {plan.entities.get(fk.refTypeId)?.table ?? typeName(fk.refTypeId)}</span>)}
+                          {t.fks.map((fk, i) => <span key={i}>{i ? ', ' : ''}FOREIGN KEY ({fk.cols.join(', ')}) → {fk.refTable ?? plan.entities.get(fk.refTypeId)?.table ?? typeName(fk.refTypeId)}</span>)}
                         </div>}
                       </td>
                     </tr>

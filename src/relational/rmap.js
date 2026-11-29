@@ -158,8 +158,12 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     if (x.kind === 'refMode') return x.rm.factId === y.rm.factId
     return JSON.stringify(x.parts ?? null) === JSON.stringify(y.parts ?? null)
   }
-  const viewTypes = new Set(views ? ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived' && supersOf(t.id).length
-    && supersOf(t.id).every(s => ctx.otById.get(s)?.derivation !== 'derived' && sameKey(t.id, s))
+  // A fully derived entity type without supertypes or subtypes, identified
+  // by a reference mode, is one too: its rule gives its reference values,
+  // and its table is a view of them (the rows of a root view type).
+  const rootView = (t) => !supersOf(t.id).length && !subsOf(t.id).length && !!t.derivationRule && schemeOf(t.id, els)?.kind === 'refMode'
+  const viewTypes = new Set(views ? ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived'
+    && (rootView(t) || (supersOf(t.id).length && supersOf(t.id).every(s => ctx.otById.get(s)?.derivation !== 'derived' && sameKey(t.id, s))))
     && !ctx.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === t.id && f.derivation !== 'derived')).map(t => t.id) : [])
   const storedType = (id) => (ctx.otById.get(id) ?? nestedOf(id))?.derivation !== 'derived' || viewTypes.has(id)
   const simpleUc = (f, i) => (f.uniqueness ?? []).some(u => (u.roles ?? []).length === 1 && u.roles[0] === i)
@@ -264,7 +268,8 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     const natural = keyOf(e.typeId)
     e.natural = natural
     if (e.keyRoot !== e.typeId) continue
-    const want = !nestedOf(e.typeId) && (overrides[e.typeId] ?? (surrogates === 'always' || (surrogates === 'composite' && natural.length > 1)))
+    // (A view has no generated values: a root view type keeps its natural key.)
+    const want = !nestedOf(e.typeId) && !e.view && (overrides[e.typeId] ?? (surrogates === 'always' || (surrogates === 'composite' && natural.length > 1)))
     if (want) {
       let n = `${e.table}_id`
       if (natural.some(c => c.name === n)) n = `${e.table}_sid`
@@ -416,6 +421,8 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
         }
         if (!uc) warn(`${typeName(nf.id)} has no uniqueness constraint; its table is keyed by all its columns`)
       }
+      // A root view type's table is a view of its reference values.
+      if (e.view) t.view = true
       // Parts of the identifier that are entity types with a table: foreign keys.
       partFks(t, e.typeId, nat)
       if (e.ownKey) {
@@ -563,11 +570,27 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // A reference to a view type: a foreign key to the stored tables holding
   // its members too (the one to the view is an assertion).
   for (const t of tables) for (const fk of [...t.fks]) {
-    if (!viewTypes.has(fk.refTypeId) || fk.member || fk.toBase) continue
+    if (fk.direct || !viewTypes.has(fk.refTypeId) || fk.member || fk.toBase) continue
     for (const s of storedSupers(fk.refTypeId)) if (!t.fks.some(x => x.refTypeId === s && x.cols.join() === fk.cols.join())) t.fks.push({ cols: fk.cols, refTypeId: s })
+  }
+  // A mandatory role of a view type outside its stored part (a reference to
+  // it, a table of a fact type it plays): every member is in the columns
+  // holding the role, a foreign key from the view to them (not a key: an
+  // assertion), as the one to d_base is for its stored part.
+  const mandatoryAt = (f, i, t, cols) => {
+    const D = f.roles[i].objectTypeId
+    if (!viewTypes.has(D) || !f.roles[i].mandatory || f.derivation === 'derived') return
+    const e = entities.get(D)
+    if (!e?.tableObj || t === e.tableObj || t === e.baseObj) return
+    e.tableObj.fks.push({ cols: e.tableObj.pk, refTable: t.name, refCols: cols.map(c => c.name), direct: true })
+  }
+  for (const t of tables) {
+    for (const p of t.parts ?? []) if (p.other != null) mandatoryAt(p.fact, p.other, t, p.cols)
+    if (t.kind === 'fact') { const f = ctx.factById.get(t.factId); f?.roles.forEach((_, i) => mandatoryAt(f, i, t, t.roleCols[i])) }
   }
   // Foreign keys resolved to their table and columns.
   for (const t of tables) for (const fk of t.fks) {
+    if (fk.direct) continue
     const e = entities.get(fk.refTypeId)
     const root = entities.get(e.keyRoot)
     if (fk.toBase) { fk.refTable = e.baseObj.name; fk.refCols = e.baseKeyCols.map(c => c.name); continue }

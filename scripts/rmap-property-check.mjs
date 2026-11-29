@@ -422,6 +422,60 @@ function genViewMandatory(d, pop, r) {
   }
 }
 
+// Fully derived entity types identified by a reference mode (root view
+// types): R's instances are the values that role 1 of a stored binary holds
+// (R is referred to by that value type). R plays an attribute (in R's
+// stored part) or is referred to from an entity type. Independent, so its
+// instances need play nothing.
+function genRootViews(d, pop, r) {
+  const out = []
+  if (!r.chance(0.4)) return out
+  const k = (x) => JSON.stringify(x)
+  const srcs = d.facts.filter(f => f.players.length === 2 && !f.objectified && d.entities.some(e => e.id === f.players[0])
+    && d.values.some(v => v.id === f.players[1]) && !objectifiedOf(d, f.players[0]))
+  if (!srcs.length) return out
+  const f = r.pick(srcs)
+  const R = { id: 'ot_R0', name: 'R0', src: f.id, vt: f.players[1] }
+  out.push(R)
+  const members = [...new Map((pop.factPopulations?.[f.id] ?? []).map(t => [k(t[1]), t[1]])).values()]
+  const facts = pop.factPopulations, pops = pop.populations
+  for (let j = 0, m = r.int(1, 2); j < m; j++) {
+    const id = `hr${j}`
+    if (r.chance(0.6)) {
+      const vt = `vt_VR${j}`
+      d.values.push({ id: vt, name: `VR${j}`, dt: INT })
+      const g = { id, kind: 'attr', players: [R.id, vt], ucs: r.chance(0.7) ? [[0]] : [[0, 1]], mandatory: [false, false] }
+      const tuples = []
+      for (const x of members) for (const v of ['1', '2']) if (r.chance(0.4) && !g.ucs.some(u => tuples.some(t => u.every(i => k(t[i]) === k(i ? v : x))))) tuples.push([x, v])
+      facts[id] = tuples
+      for (const t of tuples) { pops[vt] = pops[vt] ?? []; if (!pops[vt].includes(t[1])) pops[vt].push(t[1]) }
+      d.dfacts.push(g)
+    } else {
+      const ents = d.entities.filter(e => !objectifiedOf(d, e.id))
+      if (!ents.length) continue
+      const E2 = r.pick(ents)
+      const g = { id, kind: 'ref', players: [E2.id, R.id], ucs: [[0]], mandatory: [false, false] }
+      const tuples = []
+      if (members.length) for (const y of Object.values(pop.objs?.[E2.id] ?? {})) if (r.chance(0.5)) tuples.push([y, r.pick(members)])
+      facts[id] = tuples
+      d.dfacts.push(g)
+    }
+  }
+  return out
+}
+
+// A root view type as object types of the model: R, its reference mode
+// fact type (identifying, so derived through R), and its rule.
+function rootViewTypes(R, role) {
+  const rule = { t: 'exists', v: { id: 'x', typeId: null }, body: { t: 'fact', factId: R.src, args: ['x', 'ref:0'] } }
+  return {
+    type: { id: R.id, kind: 'entity', name: R.name, x: 0, y: 0, schemaId: S, isIndependent: true, derivation: 'derived', derivationRule: rule },
+    ref: { id: `${R.id}_ref`, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S,
+      roles: [role(`${R.id}_r0`, R.id, { mandatory: true }), role(`${R.id}_r1`, R.vt)], readingParts: ['', 'has', ''],
+      uniqueness: [{ id: `${R.id}_u0`, roles: [0] }, { id: `${R.id}_u1`, roles: [1] }], preferredUniqueness: [[1]] },
+  }
+}
+
 // A derived subtype as an object type of the model, with its rule.
 function derivedSubtype(D) {
   const body = { t: 'fact', factId: D.src, args: ['subject', 'v'] }
@@ -587,7 +641,12 @@ function toModel(d, pop) {
     objectTypes.push(derivedSubtype(D))
     subtypes.push({ id: `st_${D.id}_0`, kind: 'subtype', subId: D.id, superId: D.super, inheritsPreferredIdentifier: true, schemaId: S })
   }
-  const name = (id) => d.entities.find(e => e.id === id)?.name ?? (d.dsubs ?? []).find(e => e.id === id)?.name ?? d.values.find(v => v.id === id)?.name ?? (objectifiedOf(d, id) ? `O${id}` : id)
+  for (const R of d.rviews ?? []) {
+    const { type, ref } = rootViewTypes(R, role)
+    type.derivationRule.v.typeId = d.facts.find(f => f.id === R.src).players[0]
+    objectTypes.push(type); factTypes.push(ref)
+  }
+  const name = (id) => d.entities.find(e => e.id === id)?.name ?? (d.dsubs ?? []).find(e => e.id === id)?.name ?? (d.rviews ?? []).find(e => e.id === id)?.name ?? d.values.find(v => v.id === id)?.name ?? (objectifiedOf(d, id) ? `O${id}` : id)
   for (const f of [...d.facts, ...(d.dfacts ?? [])]) {
     const words = f.kind === 'unary' ? ['', `is p${f.id}`] : f.players.length === 2 ? ['', `r${f.id}`, ''] : ['', `r${f.id}`, 'with', '']
     factTypes.push({ id: f.id, kind: 'fact', x: 0, y: 0, arity: f.players.length, schemaId: S,
@@ -1181,9 +1240,10 @@ function shrink(d, pop, seed, prop) {
     const tries = []
     ;(cur.d.derived ?? []).forEach((g0, i) => (cur.d.derived ?? []).some(g => g.src.includes(g0.id)) || tries.push(() => { const x = clone(cur); x.d.derived.splice(i, 1); return x }))
     ;(cur.d.dfacts ?? []).forEach((g0, i) => tries.push(() => { const x = clone(cur); x.d.dfacts.splice(i, 1); delete x.pop.factPopulations[g0.id]; return x }))
+    ;(cur.d.rviews ?? []).forEach((R, i) => (cur.d.dfacts ?? []).some(g => g.players.includes(R.id)) || tries.push(() => { const x = clone(cur); x.d.rviews.splice(i, 1); return x }))
     ;(cur.d.dunaries ?? []).forEach((u, i) => tries.push(() => { const x = clone(cur); x.d.dunaries.splice(i, 1); return x }))
     ;(cur.d.dsubs ?? []).forEach((D, i) => (cur.d.dfacts ?? []).some(g => g.players.includes(D.id)) || tries.push(() => { const x = clone(cur); x.d.dsubs.splice(i, 1); return x }))
-    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dsubs ?? []).some(D => D.src === f0.id) || (cur.d.dunaries ?? []).some(u => u.src === f0.id) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
+    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dsubs ?? []).some(D => D.src === f0.id) || (cur.d.dunaries ?? []).some(u => u.src === f0.id) || (cur.d.rviews ?? []).some(R => R.src === f0.id) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
     ;(cur.d.ext ?? []).forEach((_, i) => tries.push(() => { const x = clone(cur); x.d.ext.splice(i, 1); return x }))
     cur.d.entities.forEach((e, i) => {
       if (cur.d.entities.some(o => o.supers.includes(e.id) || o.composite?.partEntity === e.id) || [...cur.d.facts, ...(cur.d.derived ?? []), ...(cur.d.dfacts ?? [])].some(f => f.players.includes(e.id)) || (cur.d.dunaries ?? []).some(u => u.E === e.id) || (cur.d.dsubs ?? []).some(D => D.super === e.id)) return
@@ -1235,6 +1295,7 @@ for (let run = 0; run < RUNS; run++) {
   if (DERIVED) genDerivedConstraints(d, pop, rng(seed * 6007 + 5))
   d.dunaries = DERIVED ? genDerivedUnaries(d, rng(seed * 9013 + 7)) : []
   if (DERIVED) genViewMandatory(d, pop, rng(seed * 9029 + 1))
+  d.rviews = DERIVED ? genRootViews(d, pop, rng(seed * 9041 + 3)) : []
   // --save: every generated schema S with its population, as seed<n>.ffbm.
   if (SAVE) fs.writeFileSync(path.join(OUT, `seed${seed}.ffbm`), JSON.stringify(toModel(d, pop), null, 1))
   const t1 = Date.now()
