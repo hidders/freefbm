@@ -116,7 +116,7 @@ C7 & subtype inheriting its identifier & proved \\
 C8 & subtype with an identifier of its own & proved \\
 C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
 C9 & objectified fact type identified through its link fact types & proved \\
-C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & not yet \\
+C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & not yet (Lemma~4 of the plan) \\
 C13 & derived elements & out of scope (not stored) \\
 \bottomrule
@@ -189,6 +189,18 @@ type and $\pop(f)$ as a fact type, so $\lk_f$ is also the leaf key of a fact of
 $f$. This is how \texttt{schemeOf} reads an objectified fact type without an
 identifier of its own, and the \texttt{<f>\_il\_<i>} atoms of the mappings
 are the $f_i$.
+
+\paragraph{Leaf roles.} Each position $j$ of $\lk_T$ is a value of a value
+type $V_{T,j}$, played at the end of the identification path at a \emph{leaf
+role} $\varrho_{T,j}$: for a value type $T$, $V_{T,1} = T$ and there is no
+leaf role; otherwise, for $j$ a position of part $q_i$ with $j'$ its position
+in $\lk_{q_i}$, $V_{T,j} = V_{q_i,j'}$, and $\varrho_{T,j}$ is the role of
+$q_i$ in $r_i$ when $q_i$ is a value type and $\varrho_{q_i,j'}$ otherwise.
+In the leaf key of an objectified fact type $f$, the role of $A_i$ in $f_i$
+stands for role $i$ of $f$ (the link fact type copies role $i$'s facts), so
+its value range is that of role $i$. By the definition of $\lk$, the $j$-th
+leaf of an object $o$ of $T$ plays $\varrho_{T,j}$ in an identifying fact at
+the end of $o$'s identification path.
 
 These are \texttt{keyOf} (the leaves, with their column names) and
 \texttt{identify} (the pattern) in \texttt{rmap.js}. By acyclic
@@ -292,7 +304,7 @@ $S$ is \emph{well-formed for Rmap} when:
     each instance plays some role besides those of its own preferred
     identifier.
   \item \label{wf:lim} \emph{Limits.} No derived elements; every role is
-    played by a type with a leaf key; an objectified fact type is an entity
+    played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types only (no reference mode or
     composite identifier of its own) and is in no subtype link.
 \end{enumerate}
@@ -369,6 +381,28 @@ of them, for each role $i$, all \texttt{NOT NULL}; its primary key is
 the columns of the roles of its first uniqueness constraint (all columns if
 it has none), and each other uniqueness constraint is a \texttt{UNIQUE}
 (C5).
+
+\smallskip\noindent\emph{CHECKs (C10).} Write $R(V)$ and $R(\varrho)$ for the
+value ranges of a value type and of a role (all values when there is none).
+\begin{itemize}
+  \item \emph{Value ranges.} A column holding position $j$ of $\lk_Q$ (among
+    $\Key_E$, $\Sup_E$, $c_f$, $c_{f,i}$, $\Key_f$) has the \texttt{CHECK}s
+    $c \in R(V_{Q,j})$ and, if there is a leaf role, $c \in R(\varrho_{Q,j})$;
+    a column $c_f$ or $c_{f,i}$ holding a value-type player of role $\varrho$
+    directly also $c \in R(\varrho)$.
+  \item \emph{Constraints over one row.} Let $\kappa$ be an inclusive-or,
+    exclusive-or, exclusion, equality or subset constraint (not deontic)
+    whose $m \geq 2$ sequences are single roles $\varrho_1, \ldots,
+    \varrho_m$ (two for a subset), each the role of $E$ in a fact type $g_i \in
+    \Abs(E)$, for one $E$. With $p_i(r)$ ``$c_{g_i}(r)$ is present'' for a
+    binary and ``$c_{g_i}(r) = \true$'' for a unary, $\tbl{e}$ has the
+    \texttt{CHECK} $\kappa^\circ(p_1, \ldots, p_m)$: $\bigvee_i p_i$
+    (inclusive-or), exactly one $p_i$ (exclusive-or), at most one
+    (exclusion), all or none (equality), $p_1 \to p_2$ (subset).
+\end{itemize}
+SQL's \texttt{CHECK} passes when its condition is not false; each $p_i$ is
+written so that it is never \texttt{NULL} (\texttt{c IS NOT NULL}, and for a
+unary \texttt{c IS NOT NULL AND c}), so $\kappa^\circ$ is two-valued.
 
 \smallskip\noindent\emph{Foreign keys.} For columns $c$ holding the leaf
 key of a type $Q$, let
@@ -464,7 +498,10 @@ $\Nat \subseteq \Sigma_S$ consists of
   \item[(N5)] the implicit participation constraints of the entity types
     not in $\Tab$;
   \item[(N6)] the three objectification formulas of each objectified fact
-    type.
+    type;
+  \item[(N7)] the value ranges of value types and of roles played by value
+    types;
+  \item[(N8)] the constraints $\kappa$ written as \texttt{CHECK}s of C10.
 \end{itemize}
 $S^{\mathsf{nat}} = (V_S, \Nat)$, and $M^{\mathsf{nat}}$ is $M$ read
 between $S^{\mathsf{nat}}$ and $T$.
@@ -472,8 +509,8 @@ between $S^{\mathsf{nat}}$ and $T$.
 
 Every other constraint of $S$ (mandatory roles in fact tables or on the far
 side of an absorbed binary, implicit participation of a type with a table,
-exclusion and totality of subtypes, external constraints, frequencies,
-rings, value ranges, \ldots) is what accounting reports lost, and what Keep
+exclusion and totality of subtypes, external constraints other than those of
+(N8), frequencies, rings, \ldots) is what accounting reports lost, and what Keep
 every constraint carries.
 
 \section{The two constructions}
@@ -577,6 +614,66 @@ $\sr(D)$, whose $\rho$ is $\rho_{\kr(B)}(\Key_B(r'))$ by the definition of
 $\rho$.
 \end{proof}
 
+\begin{lemma}[CHECKs are the constraints, row by row]
+\label{lem:check}
+Let $\pop_S$ satisfy $\Nat$ without (N7) and (N8) and $\pop_T = \Fwd(\pop_S)$,
+or let $\pop_T$ satisfy the constraints of $T$ other than the \texttt{CHECK}s
+of C10 and $\pop_S = \Bwd(\pop_T)$. Then $\pop_T$ satisfies the value range
+\texttt{CHECK}s iff $\pop_S$ satisfies (N7), and the \texttt{CHECK}s
+$\kappa^\circ$ iff $\pop_S$ satisfies (N8).
+\end{lemma}
+
+\begin{proof}
+\emph{Value ranges.} In both cases the values in a column holding
+position $j$ of $\lk_Q$ are the $j$-th leaves of objects of $Q$ (by
+Definition~\ref{def:fwd}, and for $\Bwd$ because those objects are
+$\nu_Q$ of the column's values and $\lk_Q \circ \nu_Q$ is the identity,
+Lemma~\ref{lem:ident}). Such a leaf is a value of $V_{Q,j}$ that plays
+$\varrho_{Q,j}$ (Section~\ref{sec:prelim}), and a column holding a
+value-type player of $\varrho$ directly holds the values that play
+$\varrho$ in the facts of its rows. So (N7) gives the \texttt{CHECK}s.
+Conversely, every value of $V$ in $\pop_S$ plays a role (active domain,
+item~\ref{wf:vt}), and every fact with a value $v$ of $V$ at a role
+$\varrho$ that $\pop_S$ has is one whose $v$ is in some column of $\pop_T$
+with the \texttt{CHECK}s of $R(V)$ and $R(\varrho)$: an identifying fact at
+the end of an identification path through the column holding that leaf
+(every object of a type is held by some columns: those of its table, or, for
+a type without a table, those of a fact it plays, Lemma~\ref{lem:fk} and
+(N5)), any other fact through the column holding its value-type player. So
+the \texttt{CHECK}s give (N7).
+
+\emph{Constraints over one row.} The roles $\varrho_i$ are all played by
+$E$, so $\kappa$ is $\forall x{:}E\ \kappa^\circ(\varrho_1(x), \ldots,
+\varrho_m(x))$ with $\varrho_i(x)$ ``$x$ plays $\varrho_i$'' (for subset and
+equality the single-role sequences make the formula of
+\texttt{fbm-logic.tex} this one). The objects of $E$ are the rows of
+$\tbl{e}$ ($o \mapsto r_o$ of Definition~\ref{def:fwd}, and
+Lemma~\ref{lem:fk} for $\Bwd$), and $o$ plays $\varrho_i$ iff $p_i(r_o)$: for a
+binary $g_i$, $c_{g_i}$ is present iff $o$ has a $g_i$ fact (and then all of
+it, by the all-or-none \texttt{CHECK} or \texttt{NOT NULL}); for a unary, $c_{g_i}$
+is $\true$ iff $o \in \pop_S(g_i)$. Both by Definitions~\ref{def:fwd}
+and~\ref{def:bwd}.
+\end{proof}
+
+\begin{remark}
+\label{rem:ranges}
+Writing C10 found four gaps. The value ranges of the roles of an
+objectified fact type were left out of its table (\texttt{keyOf} read the
+range from the link fact type's role, which has none). A leaf role's range was
+written only in the columns of the type's own table, so for a type without a
+table, identified by $(Q, \mathit{code})$ with a range on $\mathit{code}$'s
+role, no column checked it; it is now in every column holding the leaf (as
+$V$'s range already was), which also makes the proof local. And the DDL
+import, reading two range \texttt{CHECK}s of one column, kept only the last
+unless both were lists of values, so the $T$ that Generate tables read back
+from its own DDL was weaker than the DDL; it now intersects them
+(\texttt{intersectRanges}), and keeps a \texttt{CHECK} it cannot intersect as a
+\texttt{CHECK}. Last, \texttt{constraintCheck} wrote an exclusive-or over
+unaries as \texttt{(p IS NOT NULL AND p) OR (q IS NOT NULL AND q) AND \ldots}:
+it took the inclusive part, which begins and ends with a parenthesis, for
+one group, so by SQL's precedence a row playing neither unary passed.
+\end{remark}
+
 \section{The theorem}
 \label{sec:theorem}
 
@@ -636,7 +733,8 @@ type's table, because distinct tuples differ on the roles of each uniqueness
 constraint (N2), and the \texttt{UNIQUE} on its $\Key_f$ because $\lk_f$ is
 injective. It satisfies $\Sigma_T$:
 \texttt{NOT NULL} on $c_f$ by (N3) and on $c_u$ by definition;
-\texttt{UNIQUE} on $c_f$ and on fact tables by (N2); \texttt{UNIQUE} on
+\texttt{UNIQUE} on $c_f$ and on fact tables by (N2); the \texttt{CHECK}s of
+C10 by (N7), (N8) and Lemma~\ref{lem:check}; \texttt{UNIQUE} on
 $\Sup_E$ because $\lk_{\sr(E)}$ is injective on $\pop_S(\sr(E)) \supseteq
 \pop_S(E)$; the all-or-none \texttt{CHECK} since $c_f$ is all of $\lk_F(p)$
 or absent; a foreign key in $\Refs(Q, c)$ because the object held in $c$ is in
@@ -663,7 +761,7 @@ Lemma~\ref{lem:ident}, $\lk_Q(\nu_Q(\bar v)) = \bar v$. (N2): an object of
 $E$ is one row of $\tbl{e}$, which holds at most one $c_f$; two rows with the
 same $c_f$ violate \texttt{UNIQUE}; two tuples of $f \in \FT$ with the same
 values on a uniqueness constraint would be two rows with the same primary
-key, or violate a \texttt{UNIQUE}. (N3): \texttt{NOT NULL}. (N4) and the
+key, or violate a \texttt{UNIQUE}. (N3): \texttt{NOT NULL}. (N7) and (N8): Lemma~\ref{lem:check}. (N4) and the
 rest of $\pop_S(Q) = \{\nu_Q(\Key_Q(r))\}$ for $Q \in \Tab$: Lemma~\ref{lem:fk}.
 (N5): an object of a type without a table enters only by closure, as the
 player of a fact of a mapped fact type or as the part of another object's
@@ -794,7 +892,9 @@ NOT NULL} on $\Key_X$). Hence $\sigma(\pop_T)$ has distinct primary keys,
 and each constraint of $T^s$ is, under $\sigma$, the constraint of $T$ it
 replaces: \texttt{UNIQUE NOT NULL} on $\Key_X$ becomes the primary key of
 $\tbl{x}$, a foreign key from a surrogate column to $s_X$ becomes the foreign
-key of $\Refs$ to $\Key_X$, and the other constraints are about columns
+key of $\Refs$ to $\Key_X$, the value ranges of the leaves a surrogate column
+stands for are the \texttt{CHECK}s of $\Key_X$ (a surrogate column has none,
+and each of its values is a row of $\tbl{x}$), and the other constraints are about columns
 $\sigma$ maps one to one. Conversely, numbering the rows of each $\tbl{x}$
 in an instance of $T$ (innermost first) gives a preimage; any two numberings
 differ by a renaming, and $\sigma$ forgets exactly the numbering. For the
@@ -819,11 +919,6 @@ reduces $M^s$ to $M$ instead.
     the players' columns, and the two identifications meet only through
     the uniqueness constraint), objectified fact types in subtype links, and
     objectified value types.
-  \item \emph{C10, CHECKs.} Value ranges, and inclusive-/exclusive-or,
-    exclusion, equality and subset constraints over roles absorbed into one
-    table, are written as \texttt{CHECK}s. Each needs a small lemma that
-    the \texttt{CHECK}'s formula over one row is, under $\Fwd$ and $\Bwd$,
-    the constraint's formula; they then join $\Nat$.
   \item \emph{C11, carried constraints (Lemma~4 of the plan).} For a
     constraint $\chi \in \Sigma_S \setminus \Nat$, Keep every constraint adds
     $\chi' = \texttt{translateEntry}(\chi)$ to $T$. What is needed is
@@ -843,8 +938,9 @@ reduces $M^s$ to $M$ instead.
     from \texttt{rmap.js}: P6 checks on every generated schema in scope
     that \texttt{planRelational}, the tables read back and
     \texttt{buildRules} give the same tables, keys, \texttt{NOT NULL}s,
-    foreign keys, all-or-none \texttt{CHECK}s and rules (as identification
-    paths), and P7 that the runs are the constructions of
+    foreign keys, \texttt{CHECK}s (value ranges compared as the values they
+    allow, the others by their truth tables over the roles a row plays) and
+    rules (as identification paths), and P7 that the runs are the constructions of
     Section~\ref{sec:constructions}: the run there is $\Fwd$ and the run back is $\Bwd$, on
     the generated population, on its legal mutations and on legal mutations
     of its image, with surrogates read as their natural keys ($\sigma$).

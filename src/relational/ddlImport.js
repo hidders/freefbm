@@ -21,6 +21,8 @@
 // (namespace) when there are several.
 
 import { parseDdl, tokenize, uniqueKey, detectDialect } from './ddlParse.js'
+import { intersectRanges } from '../utils/valueRanges.js'
+import { valueKindOf } from '../utils/datatypeValues.js'
 import { checkToFormula, assertionToFormula, splitCheck } from './checkFormula.js'
 import { relationalModel } from './relationalModel.js'
 import { findRefMode, findCompositePI, identifyingFactIds } from '../utils/refMode.js'
@@ -690,8 +692,7 @@ export function buildRelationalSchema(parsed, { schemaId = null, diagramName = '
       // others become formula constraints, below.
       c.checks.forEach((ch, i) => {
         const r = checkToRange(ch)
-        if (r && r.column === c.name) f.roles[1] = { ...f.roles[1], valueRange: intersectSpecs(f.roles[1].valueRange, r.specs) }
-        else otherChecks.push({ text: ch, name: c.checkNames?.[i] ?? null, where: `${e.name}.${c.name}`, column: c.name })
+        if (!(r && r.column === c.name && addRange(f, r.specs, vt))) otherChecks.push({ text: ch, name: c.checkNames?.[i] ?? null, where: `${e.name}.${c.name}`, column: c.name })
       })
       for (const x of info.extraChecks) otherChecks.push({ text: x.text, name: null, where: `${e.name}.${c.name}`, domain: x.domain, column: c.name })
       facts.push(f)
@@ -701,8 +702,7 @@ export function buildRelationalSchema(parsed, { schemaId = null, diagramName = '
     t.checks.forEach((ch, i) => {
       const r = checkToRange(ch)
       const f = r && factByKey.get(colKey(t, r.column))
-      if (f) f.roles[1] = { ...f.roles[1], valueRange: intersectSpecs(f.roles[1].valueRange, r.specs) }
-      else otherChecks.push({ text: ch, name: t.checkNames?.[i] ?? null, where: e.name })
+      if (!(f && addRange(f, r.specs, vtByKey.get(colKey(t, r.column))))) otherChecks.push({ text: ch, name: t.checkNames?.[i] ?? null, where: e.name })
     })
     // Other CHECKs (checkFormula.js): a conjunct comparing two columns is a
     // value comparison constraint, one on a column's values alone a value
@@ -740,8 +740,7 @@ export function buildRelationalSchema(parsed, { schemaId = null, diagramName = '
         for (const text of sp.rest) {
           const r = checkToRange(text)
           const f = r && factByKey.get(colKey(t, r.column))
-          if (f) {
-            f.roles[1] = { ...f.roles[1], valueRange: intersectSpecs(f.roles[1].valueRange, r.specs) }
+          if (f && addRange(f, r.specs, vtByKey.get(colKey(t, r.column)))) {
             note(`${ch.where}: ${text} is read as a value range of ${r.column}`)
           } else restTexts.push(text)
         }
@@ -920,11 +919,12 @@ function SIMPLE_FAMILY(a) {
 
 // Two CHECKs on one column: keep both ranges only when they are lists
 // (intersection of value lists); otherwise the later one wins.
-function intersectSpecs(prev, next) {
-  if (!prev?.length) return next
-  if (prev.every(s => s.type === 'single') && next.every(s => s.type === 'single')) {
-    const vs = new Set(next.map(s => s.value))
-    return prev.filter(s => vs.has(s.value))
-  }
-  return next
+// Adds a CHECK's range of values to a column's role, intersected with the
+// range it has: false when the intersection is no range (no value is in
+// both, or the values can't be compared), and the CHECK then stays a CHECK.
+function addRange(f, specs, vt) {
+  const r = intersectRanges(f.roles[1].valueRange, specs, valueKindOf(vt?.datatypeAssignment))
+  if (!r) return false
+  f.roles[1] = { ...f.roles[1], valueRange: r }
+  return true
 }

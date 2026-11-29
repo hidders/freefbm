@@ -21,9 +21,13 @@
 // What the spec reads of the ORM2 schema is shared with the app: reference
 // schemes (schemeOf), the identifying fact types (identifyingFactIds),
 // readings of roles, uniqueness and mandatory flags, subtype links.
+// CHECKs (C10): each column's value ranges (ranges: meaning → { vt, lists },
+// compared as the values their intersection allows) and the CHECKs over the
+// roles a row plays (plays: [{ kind, groups }], groups 'a:<f>' or 'u:<f>';
+// the code's are read back from their SQL and compared by truth table).
 // Out of scope (as in the proof): derived elements, objectified fact types
-// with an identifier of their own, in subtype links or as value types, CHECKs
-// other than the all-or-none one, carried constraints. An objectified fact
+// with an identifier of their own, in subtype links or as value types,
+// carried constraints. An objectified fact
 // type identified through its link fact types is an entity type (C9) whose
 // id is the fact type's; its instances are its facts.
 
@@ -32,6 +36,9 @@ import { findRefMode, findCompositePI, identifyingFactIds } from '/src/utils/ref
 import { planRelational } from '/src/relational/rmap.js'
 import { relationalModel } from '/src/relational/relationalModel.js'
 import { tableShape, tableRecords } from '/src/relational/records.js'
+import { checkToRange } from '/src/relational/ddlImport.js'
+import { intersectRanges } from '/src/utils/valueRanges.js'
+import { valueKindOf } from '/src/utils/datatypeValues.js'
 
 // ── The schema as the definitions read it ───────────────────────────────────
 
@@ -196,7 +203,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     if (Sur.has(X)) return X === Q ? ['sur'] : ['k0']
     return N(X).map((_, j) => `k${j}`)
   }
-  const colsOfItems = (prefix, items) => items.map((it, j) => ({ m: `${prefix}${j}`, item: it }))
+  const colsOfItems = (prefix, items, of, role = null) => items.map((it, j) => ({ m: `${prefix}${j}`, item: it, of, role }))
   // Ref(Q, c): foreign keys from columns c (with their items, holding λ_Q).
   const refs = (Q, cols) => {
     if (isValue(Q)) return []
@@ -226,7 +233,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     else if (!supersOf(D).some(o => o !== B && ancestors(o).has(B))) throw new Error(`not well-formed: ${B}'s table holds no key of ${D}`)
   }
   for (const E of Tab) {
-    const t = { id: tid(E), cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [] }
+    const t = { id: tid(E), cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), plays: [] }
     curT = t
     const X = kr(E)
     const add = (cs, nn) => { for (const c of cs) { t.cols.push(c); if (nn) t.notNull.add(c.m) } return cs }
@@ -234,7 +241,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       // A key root (C1, C8): its natural key, or its surrogate and the
       // natural key UNIQUE.
       if (Sur.has(E)) { add([{ m: 'sur', item: { sur: E } }], true); t.pk = ['sur'] }
-      const nat = add(colsOfItems('k', N(E)), true)
+      const nat = add(colsOfItems('k', N(E), E), true)
       if (Sur.has(E)) t.uniques.push(nat.map(c => c.m)); else t.pk = nat.map(c => c.m)
       const nf = nested.get(E)
       if (nf) {
@@ -265,13 +272,13 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       if (ownKey(E)) {
         // Its supertypes' key: NOT NULL, UNIQUE, a foreign key to each supertype.
         const R = sr(E)
-        const sup = add(colsOfItems('s', H(R)), true)
+        const sup = add(colsOfItems('s', H(R), R), true)
         t.uniques.push(sup.map(c => c.m))
         for (const B of supersOf(E)) superFk(E, B, R, sup.map(c => c.m))
       }
     } else {
       // An inheriting subtype (C7): its key root's key.
-      const key = add(colsOfItems('k', H(E)), true)
+      const key = add(colsOfItems('k', H(E), E), true)
       t.pk = key.map(c => c.m)
       for (const B of supersOf(E)) superFk(E, B, X, t.pk)
     }
@@ -279,7 +286,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       const f = a.f
       if (a.other == null) { add([{ m: `u:${f.id}`, item: null }], true); continue }
       const F = f.roles[a.other].objectTypeId
-      const cs = add(colsOfItems(`a:${f.id}:`, H(F)), !!f.roles[a.own].mandatory)
+      const cs = add(colsOfItems(`a:${f.id}:`, H(F), F, `${f.id}:${a.other}`), !!f.roles[a.own].mandatory)
       if (simpleUc(f, a.other)) t.uniques.push(cs.map(c => c.m))
       t.fks.push(...refs(F, cs))
       if (cs.length > 1 && !f.roles[a.own].mandatory) t.allOrNone.push(cs.map(c => c.m))
@@ -287,9 +294,9 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     tables.set(t.id, t)
   }
   for (const f of FT) {
-    const t = { id: `F:${f.id}`, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [] }
+    const t = { id: `F:${f.id}`, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), plays: [] }
     const roleCols = f.roles.map((r, i) => {
-      const cs = colsOfItems(`r${i}:`, H(r.objectTypeId))
+      const cs = colsOfItems(`r${i}:`, H(r.objectTypeId), r.objectTypeId, `${f.id}:${i}`)
       for (const c of cs) { t.cols.push(c); t.notNull.add(c.m) }
       t.fks.push(...refs(r.objectTypeId, cs))
       return cs
@@ -301,6 +308,52 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     }
     if (!t.pk.length) t.pk = t.cols.map(c => c.m)
     tables.set(t.id, t)
+  }
+
+  // ── CHECKs (C10) ──
+  // Value ranges: a column holding a leaf of value type V (not a surrogate)
+  // takes V's range and the range of the role the leaf plays at the end of
+  // its identification path; a column holding the value-type player of a
+  // role directly also that role's. A role of a link fact type of an
+  // objectified fact type f is f's role. Each column's ranges as a list of
+  // range lists (their intersection is what it takes).
+  const roleRange = (rk) => {
+    const [fid, ri] = [rk.slice(0, rk.lastIndexOf(':')), Number(rk.slice(rk.lastIndexOf(':') + 1))]
+    const il = /^(.*)_il_(\d+)$/.exec(fid)
+    const r = il ? (Number(ri) === 1 ? nested.get(il[1])?.roles[Number(il[2])] : null) : fact.get(fid)?.roles[ri]
+    return r?.valueRange?.length ? r.valueRange : null
+  }
+  const rangesOfCol = (c) => {
+    if (!c.item || c.item.sur) return []
+    const path = leaves(c.of)[c.item.from]
+    const seg = path.slice(path.lastIndexOf('/') + 1)
+    const vt = path ? fact.get(seg.slice(0, seg.lastIndexOf('.')))?.roles[Number(seg.slice(seg.lastIndexOf('.') + 1))]?.objectTypeId
+      ?? (() => { const il = /^(.*)_il_(\d+)$/.exec(seg.slice(0, seg.lastIndexOf('.'))); return il && nested.get(il[1])?.roles[Number(il[2])]?.objectTypeId })()
+      : c.of
+    const out = []
+    if (ot.get(vt)?.valueRange?.length) out.push(ot.get(vt).valueRange)
+    if (path) { const rr = roleRange(`${seg.slice(0, seg.lastIndexOf('.'))}:${seg.slice(seg.lastIndexOf('.') + 1)}`); if (rr) out.push(rr) }
+    if (c.role && isValue(c.of)) { const rr = roleRange(c.role); if (rr) out.push(rr) }
+    return out.length ? [{ vt, lists: out }] : []
+  }
+  for (const t of tables.values()) for (const c of t.cols) for (const x of rangesOfCol(c)) t.ranges.set(c.m, x)
+  // Constraints over roles that all are the own roles of fact types absorbed
+  // into one table: a CHECK over whether each row plays them.
+  for (const c of sc.constraints) {
+    const kind = c.constraintType === 'inclusiveOr' && c.exclusive ? 'exclusiveOr' : c.constraintType
+    if (!['inclusiveOr', 'exclusiveOr', 'exclusion', 'equality', 'subset'].includes(kind) || c.deontic || c.frequency || (c.subtypeIds ?? []).length) continue
+    const seqs = c.sequences ?? []
+    if (seqs.length < 2 || seqs.some(q => q.length !== 1 || q[0]?.kind !== 'role') || (kind === 'subset' && seqs.length !== 2)) continue
+    let E = null
+    const groups = []
+    for (const [m] of seqs) {
+      const at = [...absorbed].find(([, list]) => list.some(a => a.f.id === m.factId && a.own === m.roleIndex))
+      if (!at || (E && at[0] !== E)) { E = null; break }
+      E = at[0]
+      const a = at[1].find(x => x.f.id === m.factId)
+      groups.push(a.other == null ? `u:${a.f.id}` : `a:${a.f.id}`)
+    }
+    if (E) tables.get(tid(E)).plays.push({ kind, groups })
   }
 
   // ── The rules of M, as signatures ──
@@ -381,12 +434,16 @@ export function codeRmap(state, S, T, mapping, { surrogates = 'never', overrides
   for (const t of model.tables) {
     const id = tableId.get(t.name)
     if (!id) { problems.push(`table ${t.name} is not in the plan`); continue }
-    const out = { id, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [] }
+    const out = { id, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), playTexts: [] }
     for (const c of t.columns) {
       const m = mOf(t.name, c.name)
       out.cols.push({ m })
       colMeaning.set(c.fact.id, { tid: id, m })
       if (c.notNull) out.notNull.add(m)
+      // Value ranges: the column role's (the import intersects its CHECKs
+      // there) and its value type's.
+      const lists = [c.fact.roles[c.v]?.valueRange, c.vt?.valueRange].filter(x => x?.length)
+      if (lists.length) out.ranges.set(m, { vt: c.vt?.id, lists, kind: valueKindOf(c.vt?.datatypeAssignment) })
     }
     out.pk = (t.pk ?? []).map(c => mOf(t.name, c.name))
     t.uniques.forEach((u, i) => { if (!carried.has(t.uniqueSources[i]?.constraintId)) out.uniques.push(u.map(c => mOf(t.name, c.name))) })
@@ -395,9 +452,22 @@ export function codeRmap(state, S, T, mapping, { surrogates = 'never', overrides
       out.fks.push({ from: fk.from.map(c => mOf(t.name, c.name)), to: tableId.get(fk.toTable.name), toCols: fk.to.map(c => mOf(fk.toTable.name, c.name)) })
     }
     for (const ch of t.checks) {
+      if (carried.has(ch.constraintId)) continue
       const cols = allOrNoneColumns(ch.text)
-      if (cols) out.allOrNone.push(cols.map(c => mOf(t.name, c)))
+      if (cols) { out.allOrNone.push(cols.map(c => mOf(t.name, c))); continue }
+      // A range the import could not intersect with the column's.
+      const r = checkToRange(ch.text)
+      const col = r && t.columns.find(c => c.name === r.column)
+      if (col) {
+        const m = mOf(t.name, col.name)
+        const x = out.ranges.get(m) ?? { vt: col.vt?.id, lists: [], kind: valueKindOf(col.vt?.datatypeAssignment) }
+        x.lists.push(r.specs)
+        out.ranges.set(m, x)
+        continue
+      }
+      out.playTexts.push(ch.text)
     }
+    out.plays = playChecks(out.playTexts, (c) => mOf(t.name, c), problems, t.name)
     tables.set(id, out)
   }
   // Rules → signatures.
@@ -405,6 +475,62 @@ export function codeRmap(state, S, T, mapping, { surrogates = 'never', overrides
   for (const f of state.facts) if (f.schemaId === S && f.objectified && !f._link) f.roles.forEach((_, i) => ident.add(`${f.id}_il_${i}`))
   const rules = (mapping.rules ?? []).map(r => ruleSignature(r, ident, colMeaning, problems))
   return { tables, rules, problems, plan, colMeaning }
+}
+
+// CHECKs over whether a row plays roles (C10): the columns they read, as
+// meanings, and the conditions as functions of column values (SQL's
+// three-valued logic; a row passes unless the condition is false).
+function playChecks(texts, mOf, problems, table) {
+  const out = []
+  for (const text of texts) {
+    const e = parseCond(text)
+    if (!e) { problems.push(`CHECK (${text}) of ${table} is not read`); continue }
+    const cols = new Set()
+    const walk = (x) => { if (x.col) cols.add(x.col); for (const y of x.args ?? []) walk(y) }
+    walk(e)
+    const ms = new Map([...cols].map(c => [c, mOf(c)]))
+    out.push({ text, eval: (val) => evalCond(e, (c) => val(ms.get(c))), cols: [...ms.values()] })
+  }
+  return out
+}
+function parseCond(text) {
+  const toks = (text.match(/"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_]*|\(|\)|\S/g) ?? [])
+  let i = 0
+  const peek = (w) => toks[i]?.toUpperCase() === w
+  const or = () => { let a = and(); while (peek('OR')) { i++; a = { op: 'or', args: [a, and()] } } return a }
+  const and = () => { let a = not(); while (peek('AND')) { i++; a = { op: 'and', args: [a, not()] } } return a }
+  const not = () => { if (peek('NOT')) { i++; return { op: 'not', args: [not()] } } return atom() }
+  const atom = () => {
+    if (toks[i] === '(') { i++; const a = or(); if (toks[i++] !== ')') throw new Error('('); return a }
+    const t = toks[i++]
+    if (!t || !/^("|[A-Za-z_])/.test(t)) throw new Error(`token ${t}`)
+    if (/^(TRUE|FALSE)$/i.test(t)) return { op: 'const', v: /^TRUE$/i.test(t) }
+    const col = t.startsWith('"') ? t.slice(1, -1).replace(/""/g, '"') : t.toLowerCase() === t ? t : t
+    if (peek('IS')) {
+      i++
+      const neg = peek('NOT') ? (i++, true) : false
+      if (!peek('NULL')) throw new Error('IS')
+      i++
+      return { op: neg ? 'notnull' : 'null', col, args: [] }
+    }
+    return { op: 'col', col }
+  }
+  try { const e = or(); return i === toks.length ? e : null } catch { return null }
+}
+// 'T', 'F' or 'U' for the condition, given each column's value (null, true,
+// false or another value).
+function evalCond(e, val) {
+  const and = (a, b) => (a === 'F' || b === 'F' ? 'F' : a === 'U' || b === 'U' ? 'U' : 'T')
+  switch (e.op) {
+    case 'const': return e.v ? 'T' : 'F'
+    case 'null': return val(e.col) == null ? 'T' : 'F'
+    case 'notnull': return val(e.col) == null ? 'F' : 'T'
+    case 'col': { const v = val(e.col); return v == null ? 'U' : v === true ? 'T' : v === false ? 'F' : 'U' }
+    case 'not': { const a = evalCond(e.args[0], val); return a === 'T' ? 'F' : a === 'F' ? 'T' : 'U' }
+    case 'and': return and(evalCond(e.args[0], val), evalCond(e.args[1], val))
+    case 'or': { const a = evalCond(e.args[0], val), b = evalCond(e.args[1], val); return a === 'T' || b === 'T' ? 'T' : a === 'U' || b === 'U' ? 'U' : 'F' }
+  }
+  return 'U'
 }
 
 // The columns of a CHECK (a IS NULL AND b IS NULL) OR (a IS NOT NULL AND b IS NOT NULL).
@@ -531,6 +657,40 @@ export function compareRmap(spec, code) {
     diff(`${id} UNIQUE`, set(s.uniques), set(c.uniques))
     diff(`${id} foreign keys`, new Set(s.fks.map(fk)), new Set(c.fks.map(fk)))
     diff(`${id} all-or-none CHECKs`, set(s.allOrNone), set(c.allOrNone))
+    // Value ranges: the same values allowed (the intersection of each
+    // column's ranges, in its value type's kind).
+    const norm = (r, kind) => {
+      let acc = null, empty = false
+      for (const l of r?.lists ?? []) { acc = acc == null ? l : intersectRanges(acc, l, kind); if (!acc) { empty = true; break } }
+      if (empty) return 'empty'
+      if (!acc) return 'none'
+      return key(acc.map(x => x.type === 'single' ? ['=', String(x.value)] : [x.type, x.type !== 'upper' ? [String(x.lower), !!x.lowerOpen] : null, x.type !== 'lower' ? [String(x.upper), !!x.upperOpen] : null]).map(key).sort())
+    }
+    for (const col of s.cols) {
+      const sr = s.ranges.get(col.m), cr = c.ranges.get(col.m)
+      const kind = valueKindOf(spec.objectTypes.find(o => o.id === sr?.vt)?.datatypeAssignment)
+      const a = norm(sr, kind), b = norm(cr, cr?.kind ?? kind)
+      if (a !== b) out.push(`${id} ${col.m} value range: the spec has ${a}, the code ${b}`)
+    }
+    // CHECKs over played roles: the same rows allowed, over every way the
+    // rows can play the roles the spec's or the code's CHECKs name (a
+    // binary's columns all filled in or none, a unary's true or false).
+    const groupOf = (m) => (m.startsWith('u:') ? m : m.startsWith('a:') ? m.slice(0, m.lastIndexOf(':')) : null)
+    const codeGroups = new Set(c.plays.flatMap(p => p.cols.map(groupOf)))
+    if (codeGroups.has(null)) { out.push(`${id} CHECKs over other columns: ${c.plays.filter(p => p.cols.some(m => !groupOf(m))).map(p => p.text).join('; ')}`); continue }
+    const groups = [...new Set([...s.plays.flatMap(p => p.groups), ...codeGroups])].sort()
+    if (groups.length > 12) { out.push(`${id}: too many roles in CHECKs to compare`); continue }
+    const specOk = (on) => s.plays.every(({ kind, groups: g }) => {
+      const p = g.map(x => on.has(x))
+      const k = p.filter(Boolean).length
+      return kind === 'inclusiveOr' ? k >= 1 : kind === 'exclusiveOr' ? k === 1 : kind === 'exclusion' ? k <= 1
+        : kind === 'equality' ? k === 0 || k === p.length : kind === 'subset' ? !p[0] || p[1] : true
+    })
+    const codeOk = (on) => c.plays.every(p => p.eval((m) => (m.startsWith('u:') ? on.has(m) : on.has(groupOf(m)) ? 'v' : null)) !== 'F')
+    for (let bits = 0; bits < 1 << groups.length; bits++) {
+      const on = new Set(groups.filter((_, i) => bits & (1 << i)))
+      if (specOk(on) !== codeOk(on)) { out.push(`${id} CHECKs over roles played: rows playing {${[...on].join(', ')}} are ${specOk(on) ? 'refused by the code, allowed by the spec' : 'allowed by the code, refused by the spec'}`); break }
+    }
   }
   const count = (xs) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map())
   const sr = count(spec.rules), cr = count(code.rules)

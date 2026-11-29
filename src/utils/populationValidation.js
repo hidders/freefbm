@@ -8,6 +8,7 @@ import { hasGraph, isFormulaQuery, queryRule, queryTyping, outerJoinGroups } fro
 import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
 import { VALUE_KINDS, valueKindOf, valueKindName, parseLiteral } from './datatypeValues.js'
+import { valueInRange } from './valueRanges.js'
 import { isIdentifyingFact, identifyingFactIds, getVtEffectivePopulation, getEntityEffectivePopulation, getEntityIdentifierShape, findRefMode, findCompositePI, findInheritedPI, findRolePlayer, getNestedCellShape, isCompleteValue, UNSET } from './refMode.js'
 
 // Walk `cell` against the nested `shape` (from getNestedCellShape), trimming
@@ -3191,62 +3192,4 @@ export function computeUniquenessProjection(data, constraintId) {
     totalTuples,
     queryUsed: !!query,
   }
-}
-
-// ── Value range comparison helpers ─────────────────────────────────────────
-
-/**
- * Compare two literals as values of the given value kind (see datatypeValues.js),
- * so the order is the order of the values, not of their strings.
- * Returns a negative number if a < b, positive if a > b, 0 if equal, or NaN
- * when comparison is impossible (unparseable, incomparable or unordered values,
- * empty values, etc.). Equality is decided even for unordered kinds.
- */
-function compareValues(a, b, kind) {
-  if (a === '' || b === '' || a == null || b == null) return NaN
-
-  if (kind) {
-    const pa = parseLiteral(a, kind), pb = parseLiteral(b, kind)
-    if (!('value' in pa) || !('value' in pb)) return NaN
-    if (kind.equal(pa.value, pb.value)) return 0
-    return kind.compare(pa.value, pb.value)
-  }
-
-  // No declared type: try numeric first, then lexicographic
-  const na = Number(a); const nb = Number(b)
-  if (Number.isFinite(na) && Number.isFinite(nb)) return na - nb
-  return a.localeCompare(b)
-}
-
-/** True when the spec's constraint is trivially satisfied (bound is empty). */
-function boundOpen(v) { return v === '' || v == null }
-
-/** Check if a single range spec accepts the given value. */
-function specSatisfies(value, spec, kind) {
-  if (!spec) return false
-  if (value === '' || value == null) return false
-
-  if (spec.type === 'single') {
-    const cmp = compareValues(value, spec.value, kind)
-    return Number.isFinite(cmp) && cmp === 0
-  }
-  // An open bound (lowerOpen, upperOpen) excludes the bound itself.
-  const above = () => boundOpen(spec.lower) || (() => {
-    const cmp = compareValues(value, spec.lower, kind)
-    return Number.isFinite(cmp) && (spec.lowerOpen ? cmp > 0 : cmp >= 0)
-  })()
-  const below = () => boundOpen(spec.upper) || (() => {
-    const cmp = compareValues(value, spec.upper, kind)
-    return Number.isFinite(cmp) && (spec.upperOpen ? cmp < 0 : cmp <= 0)
-  })()
-  if (spec.type === 'lower') return above()
-  if (spec.type === 'upper') return below()
-  if (spec.type === 'range') return above() && below()
-  return false
-}
-
-/** True when `value` satisfies at least one spec in the value range (OR semantics). */
-function valueInRange(value, range, kind) {
-  if (!range || range.length === 0) return true
-  return range.some(spec => specSatisfies(value, spec, kind))
 }
