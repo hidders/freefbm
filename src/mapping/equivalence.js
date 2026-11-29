@@ -137,13 +137,17 @@ export function* equivalenceSteps(state, mapping) {
 
   // 1. Information.
   const info = {}
-  const nTotal = 2 * mapping.rules.length + SIDES.reduce((n, X) => n + worlds[X].ctx.objectTypes.filter(o => o.kind === 'entity' && mayStandAlone(worlds[X], o)).length, 0)
+  // A derived element's rule (Rmap's views) carries nothing a run moves:
+  // both sides compute it from what the other rules carry.
+  const infoRules = mapping.rules.filter(r => !r.derived)
+  const nTotal = 2 * infoRules.length + SIDES.reduce((n, X) => n + worlds[X].ctx.objectTypes.filter(o => o.kind === 'entity' && o.derivation !== 'derived' && mayStandAlone(worlds[X], o)).length, 0)
   let done = 0
   for (const X of SIDES) {
     const wX = worlds[X]
     const run = { there: preps[dirFrom(X)], back: preps[dirFrom(other(X))] }
     const rules = []
     for (const [k, r] of mapping.rules.entries()) {
+      if (r.derived) continue
       let res
       try { res = ruleComesBack(wX, r, X, run) } catch (err) { res = { ok: null, reason: `the check failed (${err?.message ?? err})` } }
       rules.push({ id: r.id, name: r.name || `Rule ${k + 1}`, ...res })
@@ -151,7 +155,7 @@ export function* equivalenceSteps(state, mapping) {
     }
     const types = []
     for (const ot of wX.ctx.objectTypes) {
-      if (ot.kind !== 'entity' || !mayStandAlone(wX, ot)) continue
+      if (ot.kind !== 'entity' || ot.derivation === 'derived' || !mayStandAlone(wX, ot)) continue
       let res
       try { res = instanceComesBack(wX, ot.id, run) } catch (err) { res = { ok: null, reason: `the check failed (${err?.message ?? err})` } }
       types.push({ id: ot.id, name: ot.name, ...res })
