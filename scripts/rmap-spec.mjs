@@ -72,17 +72,28 @@ export function outOfScope(state, S) {
   }
   // Fully derived binaries are in scope (as views, step 2 of the plan for
   // derived elements); other derived elements not yet.
-  const view = (f) => f.derivation === 'derived' && f.roles.length === 2 && !f.objectified
-  if (sc.facts.some(f => (f.derivation && f.derivation !== 'none' && !view(f)) || (f.derivationRule && !view(f)))) return 'derived elements other than fully derived binaries and view types'
+  // Semi-derived binaries too (step 4), unless their rule reads themselves.
+  const view = (f) => (f.derivation === 'derived' || (f.derivation === 'semiDerived' && !JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id)))) && f.roles.length === 2 && !f.objectified
+  if (sc.facts.some(f => (f.derivation && f.derivation !== 'none' && !view(f)) || (f.derivationRule && !view(f)))) return 'derived elements other than fully and semi-derived binaries and view types'
   // View types (step 3): fully derived subtypes inheriting their identifier
   // from stored supertypes, with no stored unary and no subtypes.
   for (const o of sc.objectTypes) {
     if (!o.derivation || o.derivation === 'none') continue
     const links = sc.subtypes.filter(l => l.subId === o.id)
-    if (!viewTypeOf(sc, o.id)) return 'derived elements other than fully derived binaries and view types'
+    if (!viewTypeOf(sc, o.id) && !semiTypeOf(sc, o.id)) return 'derived elements other than fully and semi-derived binaries and view types'
     if (sc.subtypes.some(l => l.superId === o.id) || !links.length) return 'derived subtypes with subtypes'
   }
   return null
+}
+
+// A semi-derived subtype (step 4) in scope: one inheriting its identifier
+// from stored supertypes, not independent (its table d_base plus the view d).
+function semiTypeOf(sc, id) {
+  const o = sc.ot.get(id)
+  if (o?.kind !== 'entity' || o.derivation !== 'semiDerived' || !o.derivationRule || o.isIndependent) return false
+  const links = sc.subtypes.filter(l => l.subId === id)
+  if (!links.length || links.some(l => l.inheritsPreferredIdentifier === false || sc.ot.get(l.superId)?.derivation === 'derived')) return false
+  return !(findRefMode(o, sc.facts, sc.objectTypes) || findCompositePI(o, sc.facts, sc.objectTypes, sc.constraints))
 }
 
 // A view type: a fully derived entity subtype whose supertypes are stored
@@ -160,6 +171,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   // as a view: its fact table a view, or its column a derived column.
   const placed = facts.filter(f => !ident.has(f.id) && !f.objectified && !f._link && (f.derivation !== 'derived' || f.roles.length === 2))
   const isView = (f) => f.derivation === 'derived'
+  const isSemi = (f) => f.derivation === 'semiDerived'
   for (const f of placed) {
     const players = f.roles.map(r => r.objectTypeId)
     if (players.some(p => !leaves(p))) throw new Error(`not well-formed: a player of ${f.id} has no leaf key`)
@@ -167,12 +179,12 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     if (f.roles.length === 1) to = { own: 0, other: null }
     else if (f.roles.length === 2) {
       // (A derived fact type is not absorbed into a view type.)
-      const cands = [0, 1].filter(i => simpleUc(f, i) && isEntity(players[i]) && !(isView(f) && viewTypes.has(players[i])))
+      const cands = [0, 1].filter(i => simpleUc(f, i) && isEntity(players[i]) && !((isView(f) || isSemi(f)) && viewTypes.has(players[i])))
       if (cands.length === 2) to = { own: f.roles[1].mandatory && !f.roles[0].mandatory ? 1 : 0 }
       else if (cands.length === 1) to = { own: cands[0] }
       if (to && f.roles.length === 2) to.other = 1 - to.own
     }
-    if (to) { const E = players[to.own]; if (!absorbed.has(E)) absorbed.set(E, []); absorbed.get(E).push({ f, ...to, derived: isView(f) }) }
+    if (to) { const E = players[to.own]; if (!absorbed.has(E)) absorbed.set(E, []); absorbed.get(E).push({ f, ...to, derived: isView(f), semi: isSemi(f) }) }
     else FT.push(f)
   }
 
@@ -271,7 +283,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     else if (!supersOf(D).some(o => o !== B && ancestors(o).has(B))) throw new Error(`not well-formed: ${B}'s table holds no key of ${D}`)
   }
   for (const E of Tab) {
-    const t = { id: tid(E), cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), plays: [], view: false, derivedCols: new Set() }
+    const t = { id: tid(E), cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), plays: [], view: false, semi: semiTypeOf(sc, E), derivedCols: new Set(), semiCols: new Set() }
     curT = t
     const X = kr(E)
     const add = (cs, nn) => { for (const c of cs) { t.cols.push(c); if (nn) t.notNull.add(c.m) } return cs }
@@ -327,7 +339,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     // membership), and a row only for a member that plays one of them.
     let base = null
     if (viewTypes.has(E) && (absorbed.get(E) ?? []).length) {
-      base = { id: `B:${E}`, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), plays: [], view: false, derivedCols: new Set() }
+      base = { id: `B:${E}`, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), plays: [], view: false, semi: false, derivedCols: new Set(), semiCols: new Set() }
       const key = colsOfItems('k', H(E), E)
       for (const c of key) { base.cols.push(c); base.notNull.add(c.m) }
       base.pk = key.map(c => c.m)
@@ -343,6 +355,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       const F = f.roles[a.other].objectTypeId
       const cs = add(colsOfItems(`a:${f.id}:`, H(F), F, `${f.id}:${a.other}`), !!f.roles[a.own].mandatory)
       if (a.derived) for (const c of cs) t.derivedCols.add(c.m)
+      if (a.semi) for (const c of cs) t.semiCols.add(c.m)
       if (simpleUc(f, a.other)) t.uniques.push(cs.map(c => c.m))
       t.fks.push(...refs(F, cs))
       if (cs.length > 1 && !f.roles[a.own].mandatory) t.allOrNone.push(cs.map(c => c.m))
@@ -350,7 +363,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     tables.set(t.id, t)
   }
   for (const f of FT) {
-    const t = { id: `F:${f.id}`, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), plays: [], view: isView(f), derivedCols: new Set() }
+    const t = { id: `F:${f.id}`, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), plays: [], view: isView(f), semi: isSemi(f), derivedCols: new Set(), semiCols: new Set() }
     const roleCols = f.roles.map((r, i) => {
       const cs = colsOfItems(`r${i}:`, H(r.objectTypeId), r.objectTypeId, `${f.id}:${i}`)
       for (const c of cs) { t.cols.push(c); t.notNull.add(c.m) }
@@ -408,7 +421,8 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       E = at[0]
       const a = at[1].find(x => x.f.id === m.factId)
       // (Not over a derived column: a view takes no CHECK.)
-      if (a.derived) { E = null; break }
+      // (Nor over a semi-derived one: its rows are stored or derived.)
+      if (a.derived || a.semi) { E = null; break }
       groups.push(a.other == null ? `u:${a.f.id}` : `a:${a.f.id}`)
     }
     if (E) tables.get(viewTypes.has(E) ? `B:${E}` : tid(E)).plays.push({ kind, groups })
@@ -499,11 +513,12 @@ export function codeRmap(state, S, T, mapping, { surrogates = 'never', overrides
     const id = tableId.get(t.name)
     if (!id) { problems.push(`table ${t.name} is not in the plan`); continue }
     const ent = state.objectTypes.find(o => o.id === t.id)
-    const out = { id, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), playTexts: [], view: ent?.derivation === 'derived' && !id.startsWith('B:'), derivedCols: new Set() }
+    const out = { id, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [], ranges: new Map(), playTexts: [], view: ent?.derivation === 'derived' && !id.startsWith('B:'), semi: ent?.derivation === 'semiDerived', derivedCols: new Set(), semiCols: new Set() }
     for (const c of t.columns) {
       const m = mOf(t.name, c.name)
       out.cols.push({ m })
       if (c.fact.derivation === 'derived' && !out.view) out.derivedCols.add(m)
+      if (c.fact.derivation === 'semiDerived' && !out.semi) out.semiCols.add(m)
       colMeaning.set(c.fact.id, { tid: id, m })
       if (c.notNull) out.notNull.add(m)
       // Value ranges: the column role's (the import intersects its CHECKs
@@ -726,6 +741,8 @@ export function compareRmap(spec, code) {
     // Derived elements: views and derived columns.
     if (!!s.view !== !!c.view) out.push(`${id}: the spec has it ${s.view ? 'a view' : 'stored'}, the code ${c.view ? 'a view' : 'stored'}`)
     diff(`${id} derived columns`, s.derivedCols ?? new Set(), c.derivedCols ?? new Set())
+    if (!!s.semi !== !!c.semi) out.push(`${id}: the spec has it ${s.semi ? 'semi-derived' : 'not semi-derived'}, the code ${c.semi ? 'semi-derived' : 'not'}`)
+    diff(`${id} semi-derived columns`, s.semiCols ?? new Set(), c.semiCols ?? new Set())
     // Value ranges: the same values allowed (the intersection of each
     // column's ranges, in its value type's kind).
     const norm = (r, kind) => {

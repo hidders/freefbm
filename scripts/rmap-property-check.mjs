@@ -39,8 +39,9 @@
 // their own or in subtype links). Fully derived binaries (copies, selections
 // by a constant, joins through an entity type) and fully derived subtypes of
 // stored entity types (view types: the members playing a fact type with a
-// value, with stored attributes and references of their own) are generated
-// unless --no-derived.
+// value, with stored attributes and references of their own) are generated,
+// and some of each made semi-derived, with stored rows of their own besides
+// the rule's, unless --no-derived.
 //
 // Σ is judged by population validation (resultIssues), which
 // scripts/population-coverage-check.mjs checks against the formulas. A failing
@@ -357,7 +358,56 @@ function derivedSubtype(D) {
   const body = { t: 'fact', factId: D.src, args: ['subject', 'v'] }
   const rule = { t: 'exists', v: { id: 'v', typeId: D.other }, body: D.value == null ? body
     : { t: 'and', args: [body, { t: 'vcmp', op: '≈', left: { t: 'var', id: 'v' }, right: { t: 'const', text: String(D.value) } }] } }
-  return { id: D.id, kind: 'entity', name: D.name, x: 0, y: 0, schemaId: S, derivation: 'derived', derivationRule: rule }
+  return { id: D.id, kind: 'entity', name: D.name, x: 0, y: 0, schemaId: S, derivation: D.semi ? 'semiDerived' : 'derived', derivationRule: rule }
+}
+
+// Semi-derived binaries (step 4): some derived binaries are made
+// semi-derived. Their stored population holds every tuple the rule derives
+// (FreeFBM's semi-derivation: the rule's tuples must be stored, else
+// semiDerivedMissing) and a few more of their own: pairs of instances of
+// their players that keep their uniqueness constraints. Done in order, as
+// a later one may read an earlier one.
+function genSemi(d, pop, r) {
+  // Semi-derived subtypes: their stored members are the derived ones and a
+  // few more instances of their supertype.
+  for (const D of d.dsubs ?? []) {
+    if (!r.chance(0.35)) continue
+    D.semi = true
+    const k = (x) => JSON.stringify(x)
+    const ts = pop.factPopulations?.[D.src] ?? []
+    const members = [...new Map(ts.filter(t => D.value == null || k(t[1]) === k(D.value)).map(t => [k(t[0]), t[0]])).values()]
+    for (const c of Object.values(pop.objs?.[D.super] ?? {})) if (!members.some(m => k(m) === k(c)) && r.chance(0.3)) members.push(c)
+    pop.populations[D.id] = members
+  }
+  const semis = (d.derived ?? []).filter(() => r.chance(0.35))
+  if (!semis.length) return
+  for (const g of semis) g.semi = true
+  const k = (x) => JSON.stringify(x)
+  if (!pop.factPopulations) pop.factPopulations = {}
+  for (const g of semis) {
+    pop.factPopulations[g.id] = []
+    store().loadModel(clone(toModel(d, pop)), null)
+    const st = store()
+    const ev = makePopulationEvaluator(st)
+    const got = ev.derivedFact(g.id)
+    if (got.error) continue
+    const all = got.tuples.map(t => [...t])
+    // Instances of each player: its population, and the cells its roles hold.
+    const insts = g.players.map(p => {
+      const cells = [...(st.populations?.[p] ?? [])]
+      for (const f of st.facts) f.roles.forEach((ro, i) => { if (ro.objectTypeId === p) for (const t of st.factPopulations?.[f.id] ?? []) cells.push(t[i]) })
+      return [...new Map(cells.filter(c => c != null).map(c => [k(c), c])).values()]
+    })
+    if (!insts.some(x => !x.length)) {
+      for (let n = r.int(1, 3), added = 0, tries = 0; added < n && tries < 20; tries++) {
+        const t = insts.map(x => r.pick(x))
+        if (all.some(u => k(u) === k(t))) continue
+        if (g.ucs.some(uc => all.some(u => uc.every(i => k(u[i]) === k(t[i]))))) continue
+        all.push(t); added++
+      }
+    }
+    pop.factPopulations[g.id] = all
+  }
 }
 
 // A derived binary as a fact type of the model, its rule over its sources.
@@ -375,7 +425,7 @@ function derivedFactType(d, g, role) {
     const ha = [null, null]; ha[g.j] = 'y'; ha[1 - g.j] = rv(1)
     body = { t: 'and', args: [{ t: 'fact', factId: g.src[0], args: ga }, { t: 'fact', factId: g.src[1], args: ha }] }
   }
-  return { id: g.id, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S, derivation: 'derived', derivationRule: { body, extraVars, terms: {} },
+  return { id: g.id, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S, derivation: g.semi ? 'semiDerived' : 'derived', derivationRule: { body, extraVars, terms: {} },
     roles: players.map((p, k) => role(`${g.id}_r${k}`, p, { roleName: players[0] === players[1] ? `${k ? 'b' : 'a'}${k}` : '' })),
     readingParts: ['', `d${g.id}`, ''], uniqueness: g.ucs.map((u, k) => ({ id: `${g.id}_u${k}`, roles: u })) }
 }
@@ -807,7 +857,7 @@ function check(model, seed, sur) {
     const why = (want('P6') || want('P7')) && spec.outOfScope(st, S)
     if (why) scopeStats.out[why] = (scopeStats.out[why] ?? 0) + 1
     if ((want('P6') || want('P7')) && !why) {
-      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++ } catch (err) {
+      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++ } catch (err) {
         if (!/not well-formed/.test(err.message)) throw err
         // A schema the generator made that is not well-formed (item own of
         // Definition 2): fine when Generate tables warns about it too.
@@ -927,7 +977,7 @@ function evaluable(state, schemaId) {
   return out
 }
 const p8Stats = { pairs: 0, skipped: 0, compared: 0, broken: 0 }
-const scopeStats = { viewTypes: 0, out: {} }
+const scopeStats = { viewTypes: 0, semi: 0, semiTypes: 0, out: {} }
 function carriedTruth(st, S, T, carried) {
   const sEntries = evaluable(st, S), tEntries = evaluable(st, T)
   const keys = new Set(carried.map(c => c.carriedFrom.key))
@@ -1069,6 +1119,7 @@ for (let run = 0; run < RUNS; run++) {
   for (const e of d.entities) if (!e.supers.length && r.chance(0.15)) d.sur.overrides[e.id] = r.chance(0.5)
   d.derived = DERIVED ? genDerived(d, rng(seed * 6007 + 11)) : []
   Object.assign(d, DERIVED ? genDerivedTypes(d, pop, rng(seed * 7001 + 5)) : { dsubs: [], dfacts: [] })
+  if (DERIVED) genSemi(d, pop, rng(seed * 8009 + 3))
   // --save: every generated schema S with its population, as seed<n>.ffbm.
   if (SAVE) fs.writeFileSync(path.join(OUT, `seed${seed}.ffbm`), JSON.stringify(toModel(d, pop), null, 1))
   const t1 = Date.now()
@@ -1082,7 +1133,7 @@ for (let run = 0; run < RUNS; run++) {
   }
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
-if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
+if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types, ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
 if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {

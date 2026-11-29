@@ -118,7 +118,7 @@ C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
 C9 & objectified fact type identified through its link fact types & proved \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
-C13 & derived elements & fact types and subtypes as views: tested (P6, P7) \\
+C13 & derived elements & fully and semi-derived fact types and subtypes as views: tested (P6, P7) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -1050,8 +1050,14 @@ reduces $M^s$ to $M$ instead.
     $d$, like every foreign key to $d$, is the membership assertion
     $\forall \bar k\,(d\_\mathit{base}(\bar k, \dots) \to d(\bar k))$;
     $\Fwd$ and $\Bwd$ split and join $D$'s rows accordingly, and P6 and P7
-    test it. Not yet covered: derived unaries, other derived entity types,
-    mandatory roles of view types, and constraints over views.
+    test it. A semi-derived binary or subtype is stored where it would be,
+    and its table is a view of the stored rows together with its rule's
+    (a column: the stored value, else the rule's). FreeFBM requires the
+    rule's rows to be stored, so $\Fwd$ and $\Bwd$ are those of the stored
+    element and the view adds nothing to $\Fwd(I)$; P6 and P7 test it.
+    Not yet covered: derived unaries, other derived entity types,
+    mandatory roles of view types, self-reading semi-derived rules
+    (recursive views), and constraints over views.
   \item \emph{The code.} The proof is about Definition~\ref{def:rmap}.
     That \texttt{rmap.js} implements it is what
     \texttt{scripts/rmap-property-check.mjs} tests (P1: $\Fwd$ gives an

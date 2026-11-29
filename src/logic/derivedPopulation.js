@@ -91,13 +91,13 @@ export function makePopulationEvaluator(rawData) {
   // types of a view's target, mapping/views.js): a variable of one is bound
   // by ≈ to a value bound already, and not enumerated.
   const { objectTypes = [], facts = [], subtypes = [], constraints = [], populations = {}, factPopulations = {}, nestedEntityMappings = {} } = data
-  // So are the value types of the reference values of a fully derived
-  // entity type (a view's key columns, relational/rmap.js): its rule gives
-  // their values, which need not be stored ones.
+  // So are the value types of the reference values of a fully or
+  // semi-derived entity type (a view's key columns, relational/rmap.js):
+  // its rule gives their values, which need not be stored ones.
   const openTypes = (() => {
     const out = new Set(rawData?.openTypes ?? [])
     for (const ot of objectTypes) {
-      if (ot.derivation !== 'derived' || directSupertypes(ot.id, subtypes).length) continue
+      if (!(ot.derivation === 'derived' || (ot.derivation === 'semiDerived' && ot.derivationRule)) || directSupertypes(ot.id, subtypes).length) continue
       for (const p of referenceParts(ot.id, data) ?? []) {
         const t = objectTypes.find(o => o.id === p.typeId)
         if (t?.kind === 'value') out.add(p.typeId)
