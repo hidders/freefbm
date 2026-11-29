@@ -118,7 +118,7 @@ C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
 C9 & objectified fact type identified through its link fact types & proved \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
-C13 & derived elements & fully and semi-derived fact types and subtypes as views: tested (P6, P7) \\
+C13 & derived elements & fully and semi-derived fact types and subtypes as views, constraints over them: tested (P5--P7) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -1055,9 +1055,19 @@ reduces $M^s$ to $M$ instead.
     (a column: the stored value, else the rule's). FreeFBM requires the
     rule's rows to be stored, so $\Fwd$ and $\Bwd$ are those of the stored
     element and the view adds nothing to $\Fwd(I)$; P6 and P7 test it.
+    Constraints over views are $T$'s constraints like any other, so
+    Theorem~1 covers them as far as P1--P3 test them; what is new is their
+    enforcement in SQL. One that $T$'s other constraints and the views'
+    rules imply is written as a comment only: implication is decided by
+    the chase with the rules as TGDs and every constraint over a derived
+    element left out, so a comment never rests on another comment. The
+    others are assertions whose triggers fire on the stored tables behind
+    the views, and a semi-derived column's stored value must agree with
+    its rule's, since the view shows the stored one: that is its
+    uniqueness constraint read through COALESCE. P5 tests the SQL.
     Not yet covered: derived unaries, other derived entity types,
-    mandatory roles of view types, self-reading semi-derived rules
-    (recursive views), and constraints over views.
+    mandatory roles of view types, and self-reading semi-derived rules
+    (recursive views).
   \item \emph{The code.} The proof is about Definition~\ref{def:rmap}.
     That \texttt{rmap.js} implements it is what
     \texttt{scripts/rmap-property-check.mjs} tests (P1: $\Fwd$ gives an

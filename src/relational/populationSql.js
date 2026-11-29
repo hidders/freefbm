@@ -17,8 +17,11 @@ const NUMERIC = new Set(['integer', 'decimal', 'float'])
 
 // Tables in an order where every table comes after the tables its foreign
 // keys refer to (a cycle is broken where it is met; such scripts need
-// deferred constraints, which the result's notes say).
-export function fkOrder(tables) {
+// deferred constraints, which the result's notes say). With views
+// (tableViews), a foreign key from or to a view or a derived column is left
+// out: it is no SQL foreign key, and the rows it names are not inserted.
+export function fkOrder(tables, views = null) {
+  const stored = (t, cols) => views?.get(t.id)?.kind !== 'view' && cols.every(c => !views?.get(t.id)?.derivedCols?.has(c.fact.id))
   const out = [], state = new Map()
   let cyclic = false
   const visit = (t) => {
@@ -27,7 +30,7 @@ export function fkOrder(tables) {
     state.set(t, 1)
     // (A subset into columns that are no key is an assertion, checked at
     // the end of the transaction, not a foreign key.)
-    for (const fk of t.fks) if (fk.toTable !== t && isKey(fk.toTable, fk.to)) visit(fk.toTable)
+    for (const fk of t.fks) if (fk.toTable !== t && isKey(fk.toTable, fk.to) && stored(t, fk.from) && stored(fk.toTable, fk.to)) visit(fk.toTable)
     state.set(t, 2)
     out.push(t)
   }
@@ -54,7 +57,7 @@ const copyCell = (v, col) => {
 export function populationSql(state, schemaId, { format = 'insert', header = null } = {}) {
   const model = relationalModel(state, schemaId)
   const views = tableViews(state, model, typeSql)
-  const { order, cyclic } = fkOrder(model.tables)
+  const { order, cyclic } = fkOrder(model.tables, views)
   const notes = []
   const lines = []
   if (header) lines.push(...header.split('\n').map(l => `-- ${l}`), '')

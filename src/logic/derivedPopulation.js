@@ -959,7 +959,7 @@ export function derivedFactPopulationIssues(data) {
     for (const t of r.tuples) {
       if (stored.keys.has(JSON.stringify(t.map(ev.keyOf)))) continue
       issues.push({
-        kind: 'semiDerivedMissing', elementId: f.id, factId: f.id,
+        kind: 'semiDerivedMissing', elementId: f.id, factId: f.id, tuple: t,
         message: `${formatCell(t)} is derived by the rule, so it must be in the population`,
       })
     }

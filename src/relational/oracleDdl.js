@@ -20,13 +20,13 @@
 // exportOracleDdl(state, schemaId, { assertions, overrides })
 //   → { sql, warnings, queries, assertions, plan }
 
-import { tableViews, viewOrder } from './viewSql.js'
+import { tableViews, viewOrder, storedTablesOf } from './viewSql.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 import { relationalModel } from './relationalModel.js'
 import { quoteIdent, withDialect, nativeType } from './sqlNames.js'
 import { constraintsAsSql } from './formulaSql.js'
 import { rangeSql } from './ddlExport.js'
-import { planEnforcement, sqlSettings } from './enforcement.js'
+import { planEnforcement, sqlSettings, impliedComment } from './enforcement.js'
 import { relationalView } from './relationalView.js'
 
 const snakeName = (name) => String(name ?? '').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase()
@@ -120,7 +120,7 @@ function write(state, schemaId, plan) {
 
   const planned = plan.items.filter(x => x.kind === 'assertion' && x.entry?.query)
   const queries = planned.map(x => ({ ...x.entry, technique: x.technique, viewsOnly: !!x.viewsOnly }))
-  const badFks = new Set(planned.filter(x => x.rmId.startsWith('fk:')).map(x => x.entry.constraintId))
+  const badFks = new Set([...planned, ...plan.items.filter(x => x.technique === 'implied')].filter(x => x.rmId?.startsWith('fk:')).map(x => x.entry.constraintId))
 
   const lines = ['-- Oracle DDL (23.26.1 or later) written by FreeFBM', '-- Run it in SQL*Plus or SQLcl: PL/SQL blocks end with a line holding /.', '']
   const views = tableViews(state, model, typeOf)
@@ -204,7 +204,7 @@ function write(state, schemaId, plan) {
       `  IF violated > 0 THEN RAISE_APPLICATION_ERROR(-20001, 'assertion ${what} is violated'); END IF;`,
       'END;'].join('\n')
   }
-  const onTables = (x) => [...new Set((x.tables ?? []).map(id => tableById.get(id)).filter(t => t && views.get(t.id)?.kind !== 'view').map(storedName))]
+  const onTables = (x) => [...new Set(storedTablesOf(x.tables, views).map(id => tableById.get(id)).filter(Boolean).map(storedName))]
   const asserted = queries.filter(x => x.technique === 'assertion')
   const triggered = queries.filter(x => x.technique === 'trigger')
   const commented = queries.filter(x => x.technique === 'audit')
@@ -244,6 +244,7 @@ function write(state, schemaId, plan) {
       lines.push('')
     })
   }
+  lines.push(...impliedComment(plan))
   if (commented.length) {
     lines.push('-- Constraints that Oracle does not enforce here (or, marked "if refused",',
       '-- only when it refuses the assertion above), as queries that return the rows',

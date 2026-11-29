@@ -1662,7 +1662,10 @@ export function contractEntry(entry, W, { sourceKeys, targetKeys, viewKeys, sour
       if (!violations(W, ch.pops, match).length) return { killed: ch }
       const bad = sourceIssues(ch.pops)
       if (bad.length) {
-        if (bad.some(i => isKilling(i, W))) return { killed: { ...ch, failed: issueKey(bad.find(i => isKilling(i, W))) } }
+        // A broken formula constraint may be mended by values of its
+        // labelled nulls (as in accountEntry), so it rules nothing out.
+        const kill = bad.find(i => isKilling(i, W) && i.kind !== 'formulaViolated')
+        if (kill) return { killed: { ...ch, failed: issueKey(kill) } }
         return { undecided: 'A constraint of the source that is not checked yet is involved.' }
       }
       return { must: ch }

@@ -410,6 +410,38 @@ function genSemi(d, pop, r) {
   }
 }
 
+// Constraints over derived binaries (step 5) that their rule does not
+// imply: a uniqueness constraint on a role, or a mandatory role of an
+// entity type, added only when the population's derived tuples meet it.
+// Rmap writes them over the views; the export enforces them as assertions.
+function genDerivedConstraints(d, pop, r) {
+  const gs = (d.derived ?? []).filter(() => r.chance(0.4))
+  if (!gs.length) return
+  store().loadModel(clone(toModel(d, pop)), null)
+  const st = store()
+  const ev = makePopulationEvaluator(st)
+  const k = (x) => JSON.stringify(x)
+  for (const g of gs) {
+    const got = ev.derivedFact(g.id)
+    if (got.error) continue
+    const ts = g.semi ? pop.factPopulations?.[g.id] ?? [] : got.tuples
+    const i = r.int(0, 1)
+    if (r.chance(0.5)) {
+      if (g.ucs.some(u => u.length === 1 && u[0] === i)) continue
+      if (new Set(ts.map(t => k(t[i]))).size !== ts.length || !ts.length) continue
+      g.ucs = [...g.ucs.filter(u => u.length === 1), [i]]
+      g.extra = true
+    } else {
+      const p = g.players[i]
+      if (!d.entities.some(e => e.id === p) || objectifiedOf(d, p)) continue
+      const insts = Object.values(pop.objs?.[p] ?? {})
+      if (!insts.length || !insts.every(c => ts.some(t => k(t[i]) === k(c)))) continue
+      g.mandatory = [0, 1].map(j => j === i)
+      g.extra = true
+    }
+  }
+}
+
 // A derived binary as a fact type of the model, its rule over its sources.
 function derivedFactType(d, g, role) {
   const rv = (k) => `role:${g.id}_r${k}`
@@ -426,7 +458,7 @@ function derivedFactType(d, g, role) {
     body = { t: 'and', args: [{ t: 'fact', factId: g.src[0], args: ga }, { t: 'fact', factId: g.src[1], args: ha }] }
   }
   return { id: g.id, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S, derivation: g.semi ? 'semiDerived' : 'derived', derivationRule: { body, extraVars, terms: {} },
-    roles: players.map((p, k) => role(`${g.id}_r${k}`, p, { roleName: players[0] === players[1] ? `${k ? 'b' : 'a'}${k}` : '' })),
+    roles: players.map((p, k) => role(`${g.id}_r${k}`, p, { mandatory: !!g.mandatory?.[k], roleName: players[0] === players[1] ? `${k ? 'b' : 'a'}${k}` : '' })),
     readingParts: ['', `d${g.id}`, ''], uniqueness: g.ucs.map((u, k) => ({ id: `${g.id}_u${k}`, roles: u })) }
 }
 
@@ -857,7 +889,7 @@ function check(model, seed, sur) {
     const why = (want('P6') || want('P7')) && spec.outOfScope(st, S)
     if (why) scopeStats.out[why] = (scopeStats.out[why] ?? 0) + 1
     if ((want('P6') || want('P7')) && !why) {
-      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++ } catch (err) {
+      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++; if (st.facts.some(f => f.schemaId === S && f.derivation && (f.roles.some(ro => ro.mandatory) || (f.uniqueness ?? []).length > 1))) scopeStats.overDerived++ } catch (err) {
         if (!/not well-formed/.test(err.message)) throw err
         // A schema the generator made that is not well-formed (item own of
         // Definition 2): fine when Generate tables warns about it too.
@@ -977,7 +1009,7 @@ function evaluable(state, schemaId) {
   return out
 }
 const p8Stats = { pairs: 0, skipped: 0, compared: 0, broken: 0 }
-const scopeStats = { viewTypes: 0, semi: 0, semiTypes: 0, out: {} }
+const scopeStats = { viewTypes: 0, semi: 0, semiTypes: 0, overDerived: 0, out: {} }
 function carriedTruth(st, S, T, carried) {
   const sEntries = evaluable(st, S), tEntries = evaluable(st, T)
   const keys = new Set(carried.map(c => c.carriedFrom.key))
@@ -1048,7 +1080,16 @@ function pgCheck(st, T, r) {
   for (let k = 0; k < MUTATIONS; k++) {
     const mu = mutate(st, T, r)
     if (!mu) continue
-    const iss = resultIssues(mu.state, T)
+    // A semi-derived view adds its rule's rows itself (base UNION rule, or
+    // COALESCE for a column), so stored rows that lack them are no breach in
+    // SQL, unless a stored value of a functional column contradicts it.
+    const k = (x) => JSON.stringify(x)
+    const contradicts = (i) => {
+      const f = mu.state.facts.find(x => x.id === i.factId)
+      const stored = mu.state.factPopulations?.[i.factId] ?? []
+      return (f?.uniqueness ?? []).some(u => u.roles.length === 1 && stored.some(t => k(t[u.roles[0]]) === k(i.tuple?.[u.roles[0]]) && k(t) !== k(i.tuple)))
+    }
+    const iss = resultIssues(mu.state, T).filter(i => i.kind !== 'semiDerivedMissing' || contradicts(i))
     // A row with two values in one column cannot be written as SQL rows.
     if (!iss.length || iss.some(i => i.kind === 'uniquenessViolation' && i.factId === mu.factId && String(i.roleIndices) === '0')) continue
     const db2 = fresh()
@@ -1120,6 +1161,7 @@ for (let run = 0; run < RUNS; run++) {
   d.derived = DERIVED ? genDerived(d, rng(seed * 6007 + 11)) : []
   Object.assign(d, DERIVED ? genDerivedTypes(d, pop, rng(seed * 7001 + 5)) : { dsubs: [], dfacts: [] })
   if (DERIVED) genSemi(d, pop, rng(seed * 8009 + 3))
+  if (DERIVED) genDerivedConstraints(d, pop, rng(seed * 6007 + 5))
   // --save: every generated schema S with its population, as seed<n>.ffbm.
   if (SAVE) fs.writeFileSync(path.join(OUT, `seed${seed}.ffbm`), JSON.stringify(toModel(d, pop), null, 1))
   const t1 = Date.now()
@@ -1133,7 +1175,7 @@ for (let run = 0; run < RUNS; run++) {
   }
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
-if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types, ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
+if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types, ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
 if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {

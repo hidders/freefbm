@@ -23,13 +23,13 @@
 //   → { sql, warnings, queries, assertions, plan }
 
 import { tableRulesOf, tableRuleAsMapping } from './derivedTables.js'
-import { tableViews, viewOrder } from './viewSql.js'
+import { tableViews, viewOrder, storedTablesOf } from './viewSql.js'
 import { sideContext, sideTokens, tokensText } from '../mapping/mapping.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 import { relationalModel } from './relationalModel.js'
 import { quoteIdent } from './sqlNames.js'
 import { constraintsAsSql } from './formulaSql.js'
-import { planEnforcement, sqlSettings } from './enforcement.js'
+import { planEnforcement, sqlSettings, impliedComment } from './enforcement.js'
 
 export { quoteIdent }
 
@@ -108,7 +108,7 @@ export function exportPostgresDdl(state, schemaId, options = {}) {
   const queries = planned.map(x => ({ ...x.entry, technique: x.technique, viewsOnly: !!x.viewsOnly }))
   // A foreign key to columns that are not a key is refused by SQL: it is an
   // assertion instead (the plan lists it).
-  const badFks = new Set(planned.filter(x => x.rmId.startsWith('fk:')).map(x => x.entry.constraintId))
+  const badFks = new Set([...planned, ...plan.items.filter(x => x.technique === 'implied')].filter(x => x.rmId?.startsWith('fk:')).map(x => x.entry.constraintId))
   for (const f of notColumns) warnings.push(`Fact type ${(f.readingParts ?? []).join(' ').trim() || f.id} is not a column and is not exported`)
   for (const t of tables) for (const col of t.columns)
     if (!col.singleValued) warnings.push(`${t.name}.${col.name} has no uniqueness constraint on the table's role; it is exported as an ordinary column`)
@@ -207,7 +207,7 @@ export function exportPostgresDdl(state, schemaId, options = {}) {
       continue
     }
     // Triggers go on the stored tables the query reads; a view has none.
-    const on = [...new Set((x.tables ?? []).map(id => tableById.get(id)).filter(t => t && views.get(t.id)?.kind !== 'view').map(storedName))]
+    const on = [...new Set(storedTablesOf(x.tables, views).map(id => tableById.get(id)).filter(Boolean).map(storedName))]
     triggers.push({ ...x, on, src: x })
   }
   if (triggers.length) {
@@ -243,6 +243,7 @@ export function exportPostgresDdl(state, schemaId, options = {}) {
       lines.push('')
     })
   }
+  lines.push(...impliedComment(plan))
   if (commented.length) {
     lines.push('-- Constraints that PostgreSQL does not enforce here, as queries that return',
       '-- the rows breaking them (none when the data satisfies them):', '')

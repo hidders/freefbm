@@ -46,7 +46,8 @@ function Dialog({ schemaId }) {
   const items = res.plan?.items ?? []
   const warnings = res.warnings ?? []
   const assertions = items.filter(x => x.kind === 'assertion')
-  const tableForm = items.filter(x => x.kind !== 'assertion' && x.kind !== 'other')
+  const tableForm = items.filter(x => x.kind !== 'assertion' && x.kind !== 'other' && x.kind !== 'implied')
+  const implied = items.filter(x => x.kind === 'implied')
   const rewritten = tableForm.filter(x => x.technique === 'check')
   const native = tableForm.filter(x => x.technique === 'table')
   const notTable = tableForm.filter(x => x.status !== 'enforced')
@@ -79,7 +80,7 @@ function Dialog({ schemaId }) {
             {res.error ? `The export failed: ${res.error}`
               : <>{counts.enforced} of {total} constraints are enforced{counts.partly ? `, ${counts.partly} partly` : ''}:
                 {' '}{native.filter(x => x.status === 'enforced').length} by the tables, {rewritten.length + by('foreignKey')} rewritten as a CHECK or a FOREIGN KEY,
-                {' '}{by('assertion') ? `${by('assertion')} by CREATE ASSERTION, ` : ''}{by('indexedView') ? `${by('indexedView')} by indexed views, ` : ''}{by('trigger')} by triggers. {by('audit')} {by('audit') === 1 ? 'is an audit query' : 'are audit queries'} (run {by('audit') === 1 ? 'it' : 'them'} to find the rows breaking {by('audit') === 1 ? 'it' : 'them'}){counts.not - by('audit') > 0 ? `, ${counts.not - by('audit')} not written` : ''}.</>}
+                {' '}{by('assertion') ? `${by('assertion')} by CREATE ASSERTION, ` : ''}{by('indexedView') ? `${by('indexedView')} by indexed views, ` : ''}{by('trigger')} by triggers{implied.length ? `, ${implied.length} over views implied by the others (a comment)` : ''}. {by('audit')} {by('audit') === 1 ? 'is an audit query' : 'are audit queries'} (run {by('audit') === 1 ? 'it' : 'them'} to find the rows breaking {by('audit') === 1 ? 'it' : 'them'}){counts.not - by('audit') > 0 ? `, ${counts.not - by('audit')} not written` : ''}.</>}
           </div>
         </div>
         {!res.error && (
@@ -136,6 +137,16 @@ function Dialog({ schemaId }) {
                   {a.note && <div style={{ color: 'var(--ink-2)' }}>{a.technique === 'foreignKey' ? `Written as FOREIGN KEY: ${a.note}` : a.note}</div>}
                   {a.entry?.text && <div style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-mono, monospace)', fontSize: 11, wordBreak: 'break-word' }}>{a.entry.text}</div>}
                 </div>
+              ))}
+            </>}
+            {implied.length > 0 && <>
+              <div style={{ fontWeight: 600, color: 'var(--ink-1)', margin: '10px 0 4px' }}>Implied, so not enforced</div>
+              <div style={{ color: 'var(--ink-2)', marginBottom: 6, lineHeight: 1.45 }}>
+                These constraints over views and derived columns follow from the other constraints and the views' rules, so the script lists them as a comment.
+              </div>
+              {implied.map(x => (
+                <div key={x.rmId} data-enforcement={x.rmId} style={{ borderTop: '1px solid var(--border-soft)', padding: '4px 0', color: 'var(--ink-1)' }}>{x.label}
+                  {x.note && <div style={{ color: 'var(--ink-2)' }}>{x.note[0].toUpperCase() + x.note.slice(1)}</div>}</div>
               ))}
             </>}
             {rewritten.length > 0 && <>
