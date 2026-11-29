@@ -46,6 +46,17 @@ export function impliedEntries(state, schemaId, { keys = null } = {}) {
   if (!derived.size) return out
   const entries = entriesOf(state, schemaId)
   const todo = entries.filter(e => !skip(e) && [...namedIds(e.formula)].some(id => derived.has(id)))
+  // A flag column (true where its table rule's query matches, else false)
+  // has one value in every row: its row role's mandatory role and
+  // uniqueness are the rule's own.
+  for (const f of state.facts ?? []) {
+    if (!inSchema(f) || !f.tableRuleId || f.roles.length !== 2) continue
+    const t = (state.objectTypes ?? []).find(o => (o.tableRules ?? []).some(r => r.id === f.tableRuleId))
+    const r = t?.tableRules.find(x => x.id === f.tableRuleId)
+    if (r?.head?.[f.id]?.k !== 'flag') continue
+    const row = f.roles.findIndex(x => x.objectTypeId === t.id)
+    for (const k of [`${f.id}:mand:${row}`, `${f.id}:uc:${row}`]) memo.set(`${schemaId}|${k}`, { status: 'implied', reason: 'Its table rule gives every row one value.', by: [] })
+  }
   const missing = todo.filter(e => !memo.has(`${schemaId}|${e.key}`))
   if (missing.length) {
     // The schema with its derived elements stored and their rules as

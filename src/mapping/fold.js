@@ -215,7 +215,7 @@ class Slots {
 // The derivation rule of a derived element, as { vars: [{ id, typeId }],
 // atoms, roots: [{ id, typeId }] } in the mapping fragment; throws FoldError
 // for anything outside it.
-function fragmentOf(el, kind, ctx) {
+function fragmentOf(el, kind, ctx, forView = false) {
   let rule, roots
   if (kind === 'fact') {
     const parts = factRuleParts(el)
@@ -228,7 +228,8 @@ function fragmentOf(el, kind, ctx) {
     roots = supers.length ? [{ id: SUBJECT, typeId: el.id }]
       : (referenceParts(el.id, { ...elsOf(ctx) }) ?? []).map(p => ({ id: p.id, typeId: p.typeId }))
   }
-  const vars = [], atoms = []
+  let vars = [], atoms = []
+  let inNot = false
   const walk = (n) => {
     switch (n?.t) {
       case 'true': return
@@ -236,6 +237,19 @@ function fragmentOf(el, kind, ctx) {
       case 'exists': vars.push({ id: n.v.id, typeId: n.v.typeId }); walk(n.body); return
       case 'fact': atoms.push(n); return
       case 'type': atoms.push(n); return
+      case 'not':
+        // A view may say NOT EXISTS (one level): the negated part's own
+        // variables and atoms, joined to the rest through its slots.
+        if (forView && !inNot) {
+          const outer = [vars, atoms]
+          vars = []; atoms = []; inNot = true
+          walk(n.arg)
+          const neg = { t: 'not', vars, atoms }
+          ;[vars, atoms] = outer; inNot = false
+          atoms.push(neg)
+          return
+        }
+        throw new FoldError(`its rule uses a negation${forView ? ' inside a negation' : ''}; only ∃, ∧, atoms and x ≈ 'c' can be folded`)
       case 'vcmp':
         if (n.op === '≈' && n.left?.t === 'var' && n.right?.t === 'const') { atoms.push({ t: 'const', v: n.left.id, text: n.right.text }); return }
         if (n.op === '≈' && n.right?.t === 'var' && n.left?.t === 'const') { atoms.push({ t: 'const', v: n.right.id, text: n.left.text }); return }
@@ -284,9 +298,12 @@ const snake = (s) => String(s ?? 'v').replace(/([a-z0-9])([A-Z])/g, '$1_$2').rep
 function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   const ctxX = ctxs[X], ctxY = ctxs[Y]
   const els = elsOf(ctxX)
-  const frag = fragmentOf(el, kind, ctxX)
+  const frag = fragmentOf(el, kind, ctxX, forView)
   const S = new Slots()
-  const varType = new Map([...frag.roots, ...frag.vars].map(v => [v.id, v.typeId]))
+  const negs = frag.atoms.filter(a => a.t === 'not')
+  const innerVars = new Set(negs.flatMap(a => a.vars.map(v => v.id)))
+  const varType = new Map([...frag.roots, ...frag.vars, ...negs.flatMap(a => a.vars)].map(v => [v.id, v.typeId]))
+  const innerSlots = new Set()
   const slotsMemo = new Map()
   const slotsOf = (id) => {
     if (slotsMemo.has(id)) return slotsMemo.get(id)
@@ -294,6 +311,7 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     const leaves = keyLeaves(typeId, ctxX, els)
     if (!leaves) throw new FoldError(`${ctxX.otById.get(typeId)?.name ?? 'a type'} has no reference scheme to join on`)
     const out = leaves.map(vt => S.make(vt))
+    if (innerVars.has(id)) out.forEach(x => innerSlots.add(x))
     slotsMemo.set(id, out)
     return out
   }
@@ -302,19 +320,34 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   const fresh = () => `f${++n}`
   const parts = []   // instantiated other sides
   const asserted = new Set()
+  // Inside a negation (grp), slots of the rest may be joined to its own but
+  // not to each other, and a constant is a condition of the negated part.
+  let grp = null
+  const isInner = (x) => innerSlots.has(x) || innerSlots.has(S.find(x))
+  const join = (a, b) => {
+    if (grp != null && !isInner(a) && !isInner(b) && S.find(a) !== S.find(b)) throw new FoldError('its negation equates values of the rest of the rule')
+    S.union(a, b)
+  }
+  const constant = (slot, text) => {
+    if (grp == null) { S.setConst(slot, text); return }
+    const v = fresh()
+    parts.push({ vars: [{ id: v, typeId: null }], atoms: [{ t: 'bind', v, y: slot }, { t: 'const', v, text }], grp })
+  }
   const use = (entry, leavesFor) => {
     const map = new Map()   // frontier name → slot
     leavesFor.forEach(([leaves, slots]) => leaves.forEach((leaf, i) => {
       if (leaf.y != null) {
-        if (map.has(leaf.y)) S.union(map.get(leaf.y), slots[i]); else map.set(leaf.y, slots[i])
+        if (map.has(leaf.y)) join(map.get(leaf.y), slots[i]); else map.set(leaf.y, slots[i])
         const s = S.find(slots[i])
         if (!S.name.has(s)) S.name.set(s, leaf.y)
-      } else S.setConst(slots[i], leaf.c)
+      } else constant(slots[i], leaf.c)
     }))
-    parts.push(instantiateSide(entry.rule[Y], (y) => {
-      if (!map.has(y)) { const s = S.make(null); map.set(y, s); S.name.set(s, y) }
+    const part = instantiateSide(entry.rule[Y], (y) => {
+      if (!map.has(y)) { const s = S.make(null); map.set(y, s); S.name.set(s, y); if (grp != null) innerSlots.add(s) }
       return map.get(y)
-    }, fresh))
+    }, fresh)
+    if (grp != null) part.grp = grp
+    parts.push(part)
   }
   const ident = (factId, ri) => {
     // Whether role ri of the fact type identifies its player at the other role.
@@ -328,22 +361,22 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     }
     return null
   }
-  for (const a of frag.atoms) {
-    if (a.t === 'const') { slotsOf(a.v).forEach(s => S.setConst(s, String(a.text ?? '').trim().replace(/^'(.*)'$/s, '$1'))); continue }
+  const doAtom = (a) => {
+    if (a.t === 'const') { slotsOf(a.v).forEach(s => constant(s, String(a.text ?? '').trim().replace(/^'(.*)'$/s, '$1'))); return }
     if (a.t === 'veq') {
       const sa = slotsOf(a.a), sb = slotsOf(a.b)
       if (sa.length !== sb.length) throw new FoldError('its rule equates values with different identifiers')
-      sa.forEach((x, i) => S.union(x, sb[i]))
-      continue
+      sa.forEach((x, i) => join(x, sb[i]))
+      return
     }
     if (a.t === 'type') {
       const t = ctxX.otById.get(a.typeId)
-      if (!t || t.kind === 'value') continue
+      if (!t || t.kind === 'value') return
       const e = atomics.types.get(a.typeId)?.[0]
       if (!e) throw new FoldError(`no mapping rule maps ${t.name} on its own`)
       use(e, [[e.atomic.key, slotsOf(a.arg)]])
       asserted.add(a.arg)
-      continue
+      return
     }
     const f = ctxX.factById.get(a.factId)
     if (!f) throw new FoldError('its rule names a fact type that is not in the schema (an implied link?)')
@@ -353,8 +386,8 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     if (f.roles.length === 2 && idParts.length) {
       const { e, p } = idParts[0]
       const es = slotsOf(a.args[e]), vs = slotsOf(a.args[p.roleIndex])
-      vs.forEach((s, i) => S.union(es[p.from + i], s))
-      continue
+      vs.forEach((s, i) => join(es[p.from + i], s))
+      return
     }
     const entry = atomics.facts.get(f.id)?.[0]
     if (!entry) throw new FoldError(`no mapping rule maps ${readingName(f, ctxX)} on its own`)
@@ -367,14 +400,24 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   }
   // Entities the rule only names by their identifier exist through their
   // type's own rule.
-  for (const v of [...frag.roots, ...frag.vars]) {
-    const t = ctxX.otById.get(v.typeId)
-    if (!t || t.kind !== 'entity' || asserted.has(v.id)) continue
-    if (kind === 'type' && v.id === SUBJECT) continue
-    const e = atomics.types.get(v.typeId)?.[0]
-    if (!e) throw new FoldError(`no mapping rule maps ${t.name} on its own`)
-    use(e, [[e.atomic.key, slotsOf(v.id)]])
+  const named = (vs) => {
+    for (const v of vs) {
+      const t = ctxX.otById.get(v.typeId)
+      if (!t || t.kind !== 'entity' || asserted.has(v.id)) continue
+      if (kind === 'type' && v.id === SUBJECT) continue
+      const e = atomics.types.get(v.typeId)?.[0]
+      if (!e) throw new FoldError(`no mapping rule maps ${t.name} on its own`)
+      use(e, [[e.atomic.key, slotsOf(v.id)]])
+    }
   }
+  for (const a of frag.atoms) if (a.t !== 'not') doAtom(a)
+  named([...frag.roots, ...frag.vars])
+  negs.forEach((n, i) => {
+    grp = i
+    n.atoms.forEach(doAtom)
+    named(n.vars)
+    grp = null
+  })
   if (kind === 'type' && frag.roots[0]?.id === SUBJECT && !asserted.has(SUBJECT)) {
     // A subtype's candidates are its supertypes' instances.
     for (const sup of directSupertypes(el.id, ctxX.subtypes)) {
@@ -435,7 +478,8 @@ export function unfoldDerived(state, mapping, el, kind, X = 'source', options = 
 // each bound to one more frontier name ($eq1, …).
 function finishOther(parts, S, frontier, ctx, forView = false) {
   let vars = parts.flatMap(p => p.vars)
-  let atoms = parts.flatMap(p => p.atoms)
+  // Atoms of a negated part keep its number (grp) until they are nested.
+  let atoms = parts.flatMap(p => (p.grp != null ? p.atoms.map(a => ({ ...a, grp: p.grp })) : p.atoms))
   const varType = new Map(vars.map(v => [v.id, v.typeId]))
   // Slot variables: one per internal slot.
   const slotVar = new Map()
@@ -463,7 +507,7 @@ function finishOther(parts, S, frontier, ctx, forView = false) {
     if (a.t === 'bind') {
       const s = S.find(a.y)
       if (fixed(s)) ren.set(a.v, declare(s, varType.get(a.v)).id)
-      else if (frontier.has(s)) out.push({ t: 'bind', v: a.v, y: frontier.get(s) })
+      else if (frontier.has(s)) out.push({ t: 'bind', v: a.v, y: frontier.get(s), ...(a.grp != null ? { grp: a.grp } : {}) })
       else ren.set(a.v, declare(s, varType.get(a.v)).id)
     } else if (a.t === 'rel') {
       const tb = ctx.tableById.get(a.tableId)
@@ -524,7 +568,7 @@ function finishOther(parts, S, frontier, ctx, forView = false) {
       if (a.t !== 'rel') { rows.push(a); continue }
       const tb = ctx.tableById.get(a.tableId)
       const pk = tb?.pk?.map(c => c.fact.id)
-      const same = pk?.length && rows.find(b => b.t === 'rel' && b.tableId === a.tableId
+      const same = pk?.length && rows.find(b => b.t === 'rel' && b.tableId === a.tableId && b.grp === a.grp
         && pk.every(c => a.args[c] && JSON.stringify(a.args[c]) === JSON.stringify(b.args[c]))
         && Object.entries(a.args).every(([c, x]) => !b.args[c] || JSON.stringify(b.args[c]) === JSON.stringify(x)))
       if (same) { Object.assign(same.args, a.args); changed = true } else rows.push({ ...a, args: { ...a.args } })
@@ -538,7 +582,7 @@ function finishOther(parts, S, frontier, ctx, forView = false) {
   // A constant for a column: written in the row.
   for (const c of atoms.filter(a => a.t === 'const')) {
     const refs = atoms.filter(a => a !== c && JSON.stringify(a).includes(JSON.stringify(c.v)))
-    const row = refs.length === 1 && refs[0].t === 'rel' ? refs[0] : null
+    const row = refs.length === 1 && refs[0].t === 'rel' && refs[0].grp === c.grp ? refs[0] : null
     const col = row && Object.keys(row.args).find(k => row.args[k].k === 'var' && row.args[k].v === c.v)
     if (!col) continue
     row.args[col] = { k: 'const', text: c.text }
@@ -554,7 +598,26 @@ function finishOther(parts, S, frontier, ctx, forView = false) {
   }
   const seenVar = new Set()
   vars = vars.map(v => ({ ...v, id: r(v.id) })).filter(v => usedVars.has(v.id) && !seenVar.has(v.id) && seenVar.add(v.id))
-  return { vars, atoms }
+  if (!atoms.some(a => a.grp != null)) return { vars, atoms }
+  // The negated parts: NOT EXISTS of their atoms, with the variables only
+  // they use.
+  const where = new Map()   // variable → the groups (or 'o') using it
+  const note = (v, g) => { if (!where.has(v)) where.set(v, new Set()); where.get(v).add(g) }
+  for (const a of atoms) {
+    const g = a.grp ?? 'o'
+    if (a.t === 'fact') a.args.forEach(x => note(x, g))
+    if (a.t === 'type') note(a.arg, g)
+    if (a.t === 'bind' || a.t === 'const') note(a.v, g)
+    if (a.t === 'vcmp') for (const x of [a.left, a.right]) if (x.t === 'var') note(x.id, g)
+    if (a.t === 'rel') Object.values(a.args).forEach(x => x.k === 'var' && note(x.v, g))
+  }
+  const local = (v, g) => where.get(v.id)?.size === 1 && where.get(v.id).has(g)
+  const groups = [...new Set(atoms.map(a => a.grp).filter(g => g != null))]
+  const strip = ({ grp, ...a }) => a
+  return {
+    vars: vars.filter(v => !groups.some(g => local(v, g))),
+    atoms: [...atoms.filter(a => a.grp == null), ...groups.map(g => ({ t: 'not', vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }))],
+  }
 }
 
 // Rows that another row of the same table already gives: every column the
@@ -575,7 +638,7 @@ function dropRedundantRows(atoms) {
   for (let i = out.length - 1; i >= 0; i--) {
     const a = out[i]
     if (a.t !== 'rel') continue
-    const covered = out.some((b, j) => j !== i && b.t === 'rel' && b.tableId === a.tableId && Object.entries(a.args).every(([c, x]) => {
+    const covered = out.some((b, j) => j !== i && b.t === 'rel' && b.tableId === a.tableId && b.grp === a.grp && Object.entries(a.args).every(([c, x]) => {
       const y = b.args[c]
       if (!y) return false
       if (x.k === 'var' && uses.get(x.v) === 1) return true
@@ -678,6 +741,7 @@ export function sideToTree(side) {
   const node = (a) => {
     if (a.t === 'bind') return { t: 'vcmp', op: '≈', left: { t: 'var', id: a.v }, right: { t: 'fv', y: a.y } }
     if (a.t === 'const') return { t: 'vcmp', op: '≈', left: { t: 'var', id: a.v }, right: { t: 'const', text: a.text } }
+    if (a.t === 'not') return { t: 'not', arg: sideToTree(a) }
     return a
   }
   const body = side.atoms.length === 1 ? node(side.atoms[0]) : { t: 'and', args: side.atoms.map(node) }

@@ -49,7 +49,10 @@ export const tableRulesOf = (ot) => (Array.isArray(ot?.tableRules) ? ot.tableRul
 // The rule as a mapping of the table's schema onto itself (body ⟺ head), so
 // the mapping checks and the mapping rule editor work on it.
 export function tableRuleAsMapping(table, rule) {
-  const mrule = { id: rule.id, name: rule.name ?? '', source: rule.body ?? hole(), target: { t: 'rel', tableId: table.id, args: rule.head ?? {} } }
+  // A flag column (true when the query matches the row, else false) is no
+  // part of the row the query gives.
+  const args = Object.fromEntries(Object.entries(rule.head ?? {}).filter(([, a]) => a?.k !== 'flag'))
+  const mrule = { id: rule.id, name: rule.name ?? '', source: rule.body ?? hole(), target: { t: 'rel', tableId: table.id, args } }
   const mapping = { id: `table:${table.id}`, name: table.name, sourceSchemaId: table.schemaId, targetSchemaId: table.schemaId, rules: [mrule], tableRule: true }
   return { mapping, rule: mrule }
 }
@@ -93,6 +96,12 @@ export function checkTableRule(state, table, rule, ctx = sideContext(state, tabl
   for (const [fid, arg] of Object.entries(head)) {
     const col = tb.columns.find(c => c.fact.id === fid)
     if (!col) continue
+    if (arg?.k === 'flag') {
+      if (rule.kind !== 'columns') err(`${col.name}: only a rule for columns can make a column true where its query matches`)
+      else if (pk.includes(col)) err(`${col.name} is a key column, so it can't be true or false by the query`)
+      else if (col.vt.datatypeAssignment?.datatypeId !== 'boolean') err(`${col.name} is not boolean, so it can't be true where the query matches`)
+      continue
+    }
     if (arg?.k !== 'fv' && arg?.k !== 'opt') { err(`${col.name}: a column of the row takes $y or $y?`); continue }
     const u = use.get(arg.y)
     if (pk.includes(col) && arg.k === 'opt') err(`${col.name} is a key column, so it can't be NULL ($${arg.y}?)`)
@@ -243,9 +252,39 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
   for (const fid of derivedColumnIds(rule, tb)) {
     const col = tb.columns.find(c => c.fact.id === fid)
     const arg = head[fid]
-    if (!col || !arg?.y) continue
+    if (!col) continue
     const f = col.fact
     const rowVar = roleVarId(f.roles[col.t]), valVar = roleVarId(f.roles[col.v])
+    if (arg?.k === 'flag') {
+      // Every row has the column: true when the query matches its key, else
+      // false (a derived unary of the row's instance).
+      const u = unify(new Map())
+      const alias = ex.vars.find(v => v.typeId === table.id && keyArgs.every(k => ex.atoms.some(a =>
+        a.t === 'fact' && a.factId === k.col.fact.id && a.args[k.col.t] === v.id && topBinds.get(k.y).includes(a.args[k.col.v]))))
+      if (alias) u.subst.set(alias.id, rowVar)
+      const ident = alias ? [] : keyArgs.map(k => {
+        const kv = u.s(u.rep.get(k.y).id)
+        const args = [null, null]; args[k.col.t] = rowVar; args[k.col.v] = kv
+        return { t: 'fact', factId: k.col.fact.id, args }
+      })
+      const inner = tree(ex.vars, ex.atoms, u, { quantify: false })
+      // Key values of another type than the key column's are equated by value.
+      for (const k of alias ? [] : keyArgs) {
+        const kv = u.s(u.rep.get(k.y).id)
+        if (varType.get(kv) !== k.col.vt.id) {
+          const kc = `key:${k.col.fact.id}`
+          const i = ident.findIndex(a => a.factId === k.col.fact.id)
+          ident[i] = { ...ident[i], args: ident[i].args.map(x => (x === kv ? kc : x)) }
+          ident.push(valueEq(kc, kv))
+          inner.vars.push({ id: kc, typeId: k.col.vt.id })
+        }
+      }
+      const cond = [...inner.vars].reverse().reduce((b, v) => ({ t: 'exists', v: { id: v.id, typeId: v.typeId }, body: b }), conj([...ident, inner.body]))
+      columns.push({ factId: fid, rule: { body: { t: 'type', typeId: table.id, arg: rowVar }, extraVars: [],
+        terms: { [f.roles[col.v].id]: { t: 'if', cond, then: { t: 'const', text: 'true' }, else: { t: 'const', text: 'false' } } } } })
+      continue
+    }
+    if (!arg?.y) continue
     const opt = guards.get(arg.y) ?? null
     const vs = opt ? opt.atoms.filter(a => a.t === 'bind' && a.y === arg.y && a.v).map(a => a.v) : topBinds.get(arg.y) ?? []
     if (!vs.length) return { error: `${col.name} is not given by the query` }

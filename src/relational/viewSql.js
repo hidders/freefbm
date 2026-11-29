@@ -109,6 +109,9 @@ function selectText(select, c, distinct = false) {
   return `SELECT ${distinct ? 'DISTINCT ' : ''}${select}${from}${lat}${where}`
 }
 
+// A boolean value in a select list (SQL Server has no TRUE: a BIT).
+const boolLiteral = (b) => (sqlDialect() === 'sqlserver' ? `CAST(${b ? 1 : 0} AS BIT)` : b ? 'TRUE' : 'FALSE')
+
 // One rule's query: the head's columns (key first) from its body.
 function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = null, bases = null) {
   const side = expandSide(treeToSide(rule.body).side, ctx)
@@ -132,6 +135,7 @@ function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = 
   const sel = cols.map(col => {
     const h = rule.head?.[col.fact.id]
     if (!h) return `${nullOf(col)} AS ${q(col.name)}`
+    if (h.k === 'flag') return `${boolLiteral(true)} AS ${q(col.name)}`
     if (!c.ys.has(h.y)) no(`$${h.y} is not given by the query`)
     return `${c.ys.get(h.y)} AS ${q(col.name)}`
   })
@@ -260,7 +264,8 @@ function viewsWith(state, model, typeSql, bases) {
           }
           for (const id of own) {
             const name = q(model.columnByFact.get(id).name)
-            sel.set(id, r.mode === 'derived' ? `${a}.${name}` : `COALESCE(b.${name}, ${a}.${name})`)
+            sel.set(id, r.head[id]?.k === 'flag' ? `COALESCE(${a}.${name}, ${boolLiteral(false)})`
+              : r.mode === 'derived' ? `${a}.${name}` : `COALESCE(b.${name}, ${a}.${name})`)
           }
         })
         const list = t.columns.map(c => `${sel.get(c.fact.id) ?? typed(c)} AS ${q(c.name)}`)

@@ -118,7 +118,7 @@ C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
 C9 & objectified fact type identified through its link fact types & proved \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
-C13 & derived elements as views, constraints over them & proved for fully derived fact types, view types and semi-derived elements (Section~\ref{sec:derived}) \\
+C13 & derived elements as views, constraints over them & proved for fully derived fact types and unaries, view types (root ones too) and semi-derived elements (Section~\ref{sec:derived}) \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -305,10 +305,12 @@ $S$ is \emph{well-formed for Rmap} when:
     identifier.
   \item \label{wf:lim} \emph{Limits.} Derived elements only of the kinds
     of Section~\ref{sec:derived}: fully derived fact types of two or more
-    roles, view types and semi-derived binaries, fact types and subtypes,
-    whose rules are stratified, read no element they derive, are in the
-    fragment that $\tau$ writes (Definition~\ref{def:tau}: no aggregates),
-    and give no mandatory role to a view type; every role is
+    roles, derived unaries of stored entity types, view types and
+    semi-derived binaries, fact types and subtypes, whose rules are
+    stratified, read no element they derive, and are in the fragment that
+    $\tau$ writes and a view's query can hold (Definition~\ref{def:tau}:
+    $\exists$, $\wedge$, atoms, $x \approx c$ and negations of those, no
+    negation inside a negation, no aggregates); every role is
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types only (no reference mode or
     composite identifier of its own) and is in no subtype link.
@@ -985,9 +987,16 @@ may hold more (FreeFBM's reading, the \texttt{semiDerivedMissing} problem).
 In scope (item~\ref{wf:lim} below) are:
 \begin{itemize}
   \item fully derived fact types of two or more roles;
+  \item \emph{derived unaries}: fully derived unaries $u$ whose player $E$
+    is a stored entity type;
   \item \emph{view types}: fully derived subtypes $D$ that inherit their
     identifier through a subtype link to a stored supertype, have only
-    stored supertypes, and play no stored unary;
+    stored supertypes, and play no stored unary; and \emph{root view
+    types}: fully derived entity types $D$ without supertypes or subtypes,
+    identified by a reference mode $r_D$ to a value type $V$, playing no
+    stored unary, whose rule $\varphi_D(v)$ has the reference value $v$ of
+    $V$ as its free variable (FreeFBM's derivation through the reference
+    scheme: $\pop(D) = \{ o \mid \pop, r_D(o) \models \varphi_D \}$);
   \item semi-derived binaries, fact types with a table of their own and
     subtypes, whose rule does not read the element itself.
 \end{itemize}
@@ -1034,17 +1043,33 @@ $S^-$ unchanged.
     $c_{d,1}, \ldots, c_{d,n}$ (or $\Key_E, c_d$). The stored columns of a
     table with derived columns are its part $\tbl{e}\_\mathit{base}$. Its
     rule $\mathrm{R}_d$ in $M$ is that of a stored element, marked derived.
+  \item A derived unary $u$ of $E$ is the boolean column $c_u$ of
+    $\tbl{e}$ that it would be if it were stored, a \emph{flag column}:
+    its value in the row with key $\bar k$ is \texttt{true} when
+    $\tau(\varphi_u)$ holds with $\bar y_x = \bar k$ and \texttt{false}
+    otherwise (a table rule with the head $c_u \mapsto \mathsf{flag}$,
+    written \texttt{COALESCE(}$\ldots$\texttt{, FALSE)} over the rule's rows).
+    Its rules $\mathrm{R}_u^+$ and $\mathrm{R}_u^-$ are marked derived.
   \item A view type $D$ gets the view $\tbl{d}$ with the columns $\Key_D$
     only, by the table rule with body $\tau(\varphi_D)$ and $\Key_D$ as
-    head. Its absorbed stored fact types (none of them derived) go to
+    head (for a root view type, $\Key_D$ is the one column of its
+    reference value, the frontier of $\tau(\varphi_D(v))$, and $D$ has no
+    surrogate). Its absorbed stored fact types (none of them derived) go to
     $\tbl{d}\_\mathit{base}$, keyed by $\Key_D$, with a \texttt{CHECK} that
     one of their columns is present, the foreign keys of the subtype links
     of $D$ (to its stored supertypes), and the \emph{membership} foreign key
     $\Key_D \to \tbl{d}$. A foreign key of $\Refs$ into $\tbl{d}$ (a role
     played by $D$) is the membership foreign key of its columns, together
     with the foreign key to $\tbl{b}$ for the supertype $B$ that $D$'s key
-    root has a table for. The rules are $\mathrm{R}_D$, marked derived, and
-    the rules of $D$'s absorbed fact types over $\tbl{d}\_\mathit{base}$.
+    root has a table for (none for a root view type). When $D$ has a
+    mandatory role in one of them, the foreign key $\tbl{d}(\Key_D) \to
+    \tbl{d}\_\mathit{base}(\Key_D)$ says that every member has a row
+    there (whose column for that role is \texttt{NOT NULL}); a mandatory
+    role of $D$ elsewhere (the far role of a fact type absorbed into another
+    table, a role of a fact table) gives the foreign key from $\tbl{d}(\Key_D)$
+    to the columns holding that role, which are no key (an assertion). The rules are
+    $\mathrm{R}_D$, marked derived, and the rules of $D$'s absorbed fact
+    types over $\tbl{d}\_\mathit{base}$.
   \item A semi-derived element is stored as Definition~\ref{def:rmap}
     places it, with rule $\mathrm{R}_d$ unmarked, and its table or columns
     get a semi-derived table rule with body $\tau(\varphi_d)$: $T$ holds
@@ -1068,7 +1093,9 @@ $\pop^- = \pop|_{S^-} \in \Inst(S^-)$. Every view of $\Fwd(\pop)$ holds what
 $\Fwd^-$ would give its element if it were stored: the rows of $\tbl{t}_d$
 are $\{ (\lk(o_1), \ldots, \lk(o_n)) \mid \bar o \in \pop(d) \}$, the value
 of $c_d$ in the row of $o$ is $\lk(p)$ for $(o, p) \in \pop(d)$, and the
-rows of a view type's $\tbl{d}$ are $\{ \lk_D(o) \mid o \in \pop(D) \}$.
+rows of a view type's $\tbl{d}$ are $\{ \lk_D(o) \mid o \in \pop(D) \}$, and
+the flag column $c_u$ of a derived unary is \texttt{true} in the row of
+$o$ iff $o \in \pop(u)$.
 \end{lemma}
 
 \begin{proof}
@@ -1088,6 +1115,14 @@ rows of $\tau(\varphi_d)$ hold $\lk$ of facts of $d$, which has a simple
 uniqueness constraint on $E$'s role in scope (it is absorbed); when that
 constraint is not implied by the rule it is a constraint of $S$ over $d$,
 and $\Fwd$ is defined on its instances only (Theorem~\ref{thm:derived}).
+A flag column has one value in every row of $\tbl{e}$ by its rule, and it
+is \texttt{true} iff some row of $\tau(\varphi_u)$ has the key $\lk(o)$,
+iff $\pop, o \models \varphi_u$ by Lemma~\ref{lem:unfold}, iff $o \in
+\pop(u)$. A root view type's rule has the value variable $v$ free, which
+$\tau$ keeps; its rows are the $v$ with $\pop, v \models \varphi_D$, which
+are $r_D$ of $D$'s instances, and $\lk_D(o) = r_D(o)$. A negation in
+$\varphi_d$ is $\neg\tau$ of its body (\texttt{NOT EXISTS} in the view),
+which the connective case of Lemma~\ref{lem:unfold} covers.
 \end{proof}
 
 \begin{theorem}[Derived elements]
@@ -1096,7 +1131,8 @@ Let $S$ be well-formed with the derived elements in scope, $(T, M) =
 \mathrm{Rmap}(S)$ without surrogates, and populations canonical. Let
 $S^{\mathsf{nat}}$ hold the derivation rules, the $\varrho_d$ and $\Nat$ of
 $S^-$, together with the constraints of (N2) and (N3) over derived fact
-types placed as absorbed binaries or fact tables. Then $\Fwd$ and $\Bwd$ are
+types placed as absorbed binaries or fact tables, and the mandatory roles of
+view types in the fact types of their stored part. Then $\Fwd$ and $\Bwd$ are
 inverse bijections between $\Inst(S^{\mathsf{nat}})$ and $\Inst(T)$, and
 $\sem{M^{\mathsf{nat}}}$ is the graph of $\Fwd$. For every closed $\chi$ over
 $S$, $\pop \models \chi$ iff $\Fwd(\pop) \models \tau(\chi)$, where $\tau$
@@ -1121,7 +1157,15 @@ Lemma~\ref{lem:views}; in Part~\ref{main:bwd} a value in the column is a row
 of $\tbl{d}$, hence $\lk_D$ of a member of $D$ in $\Bwd(\pop_T)$ by the same
 lemma read backwards (the foreign key to $\tbl{b}$ makes it an object of
 $B$, as in Lemma~\ref{lem:fk}). The subtype link $D \sqsubseteq B$ needs no
-foreign key: $\tau(\varphi_D)$ selects keys of $\tbl{b}$'s rows.
+foreign key: $\tau(\varphi_D)$ selects keys of $\tbl{b}$'s rows. A
+mandatory role of $D$ in its stored part holds in $\pop$ iff every member has
+a row in $\tbl{d}\_\mathit{base}$ with that role's columns present, iff
+the foreign key $\tbl{d} \to \tbl{d}\_\mathit{base}$ and the columns'
+\texttt{NOT NULL} hold in $\Fwd(\pop)$ (by Lemma~\ref{lem:views} for
+$\tbl{d}$); one elsewhere iff every member's $\lk_D$ is in the columns
+holding the role, which is the foreign key from $\tbl{d}$ to them. A flag column is never \texttt{NULL}, so the \texttt{NOT NULL}
+and the one value per row that it shares with a stored unary's column hold by
+its rule.
 
 \emph{Views and rules.} By Lemma~\ref{lem:views} each view of $\Fwd(\pop)$
 is what $\Fwd^-$ would give its element as a stored one, so
@@ -1286,10 +1330,10 @@ reduces $M^s$ to $M$ instead.
     the players' columns, and the two identifications meet only through
     the uniqueness constraint), objectified fact types in subtype links, and
     objectified value types.
-  \item \emph{C13, the rest.} Derived unaries and other derived entity types
-    (Rmap leaves them stored or out), mandatory roles of view types (a
-    member need not have a row in $\tbl{d}\_\mathit{base}$), rules with
-    aggregates, and self-reading semi-derived rules (recursive views, a
+  \item \emph{C13, the rest.} Derived entity types with a composite
+    identifier or with subtypes, derived unaries of derived types, rules
+    with aggregates or with a negation inside a negation (Rmap leaves them
+    stored or out), and self-reading semi-derived rules (recursive views, a
     least fixpoint on both sides). The proof of Section~\ref{sec:derived}
     is about the logic of $T$; that a DBMS evaluates the views as their table
     rules say is what P5 tests for PostgreSQL.
