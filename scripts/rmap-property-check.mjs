@@ -600,7 +600,26 @@ function mutate(st, schemaId, r, only = null) {
     desc = `added ${key(t)} to ${f.id}`; tuples.push(t)
   }
   const populations = newValue ? { ...st.populations, [newValue.vtId]: [...(st.populations[newValue.vtId] ?? []), newValue.v] } : st.populations
-  return { state: withoutUnusedValues({ ...st, populations, factPopulations: { ...st.factPopulations, [f.id]: tuples } }, schemaId), desc, factId: f.id }
+  const factPopulations = cascadeState(st, schemaId, { ...st.factPopulations, [f.id]: tuples })
+  return { state: withoutUnusedValues({ ...st, populations, factPopulations }, schemaId), desc, factId: f.id }
+}
+
+// cascadeNested on a state: a removed or changed tuple of an objectified fact
+// type takes the tuples about its instance with it, as removing an instance
+// does (a tuple about an instance that is not there is not a population).
+function cascadeState(st, schemaId, facts) {
+  const fs = st.facts.filter(g => g.schemaId === schemaId)
+  const obj = new Set(fs.filter(g => g.objectified).map(g => g.id))
+  for (let changed = true; changed;) {
+    changed = false
+    for (const g of fs) {
+      const before = (facts[g.id] ?? []).length
+      if (!before || !g.roles.some(ro => obj.has(ro.objectTypeId))) continue
+      facts[g.id] = facts[g.id].filter(t => t.every((c, i) => !obj.has(g.roles[i].objectTypeId) || (facts[g.roles[i].objectTypeId] ?? []).some(x => key(x) === key(c))))
+      if (facts[g.id].length !== before) changed = true
+    }
+  }
+  return facts
 }
 
 // The state with each value type of a schema holding only the values that a
