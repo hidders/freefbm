@@ -216,12 +216,15 @@ class Slots {
 // atoms, roots: [{ id, typeId }] } in the mapping fragment; throws FoldError
 // for anything outside it.
 function fragmentOf(el, kind, ctx, forView = false) {
-  let rule, roots
+  let rule, roots, terms = []
   if (kind === 'fact') {
     const parts = factRuleParts(el)
-    if (parts.computed.length) throw new FoldError('its rule computes values (terms), which a mapping rule can\'t give')
+    if (parts.computed.length && !forView) throw new FoldError('its rule computes values (terms), which a mapping rule can\'t give')
     rule = parts.body
     roots = [...parts.selected, ...parts.extra].map(r => ({ id: r.id, typeId: r.typeIds[0] }))
+    // A view computes a role's value by its term (aggregates over parts of
+    // their own, as for a negation).
+    terms = parts.computed.map(r => ({ id: r.id, typeId: r.typeIds[0], term: el.derivationRule?.terms?.[r.roleId] }))
   } else {
     rule = upgradeRule(el.derivationRule)
     const supers = directSupertypes(el.id, ctx.subtypes)
@@ -265,7 +268,28 @@ function fragmentOf(el, kind, ctx, forView = false) {
     }
   }
   walk(rule)
-  return { vars, atoms, roots }
+  // The aggregates of the terms: each its variables, condition and term.
+  const aggs = []
+  const walkTerm = (t, inAgg = false) => {
+    switch (t?.t) {
+      case 'var': case 'const': return
+      case 'op': (t.args ?? []).forEach(a => walkTerm(a, inAgg)); return
+      case 'agg': {
+        if (inAgg) throw new FoldError('its rule has an aggregate inside an aggregate')
+        const outer = [vars, atoms]
+        vars = []; atoms = []; inNot = true
+        walk(t.cond)
+        aggs.push({ node: t, own: (t.vars ?? []).map(v => ({ id: v.id, typeId: v.typeId })), vars: [...(t.vars ?? []).map(v => ({ id: v.id, typeId: v.typeId })), ...vars], atoms })
+        ;[vars, atoms] = outer; inNot = false
+        if (t.term) walkTerm(t.term, true)
+        return
+      }
+      case 'hole': case undefined: throw new FoldError('its rule is not complete')
+      default: throw new FoldError(`its rule computes a value with ${t.t === 'if' ? 'a conditional term' : t.t}, which a view can't give yet`)
+    }
+  }
+  for (const x of terms) walkTerm(x.term)
+  return { vars, atoms, roots, terms, aggs }
 }
 
 // The other side of an atomic rule, renamed for one use: its frontier
@@ -301,8 +325,9 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   const frag = fragmentOf(el, kind, ctxX, forView)
   const S = new Slots()
   const negs = frag.atoms.filter(a => a.t === 'not')
-  const innerVars = new Set(negs.flatMap(a => a.vars.map(v => v.id)))
-  const varType = new Map([...frag.roots, ...frag.vars, ...negs.flatMap(a => a.vars)].map(v => [v.id, v.typeId]))
+  const aggs = frag.aggs ?? []
+  const innerVars = new Set([...negs, ...aggs].flatMap(a => a.vars.map(v => v.id)))
+  const varType = new Map([...frag.roots, ...(frag.terms ?? []), ...frag.vars, ...negs.flatMap(a => a.vars), ...aggs.flatMap(a => a.vars)].map(v => [v.id, v.typeId]))
   const innerSlots = new Set()
   const slotsMemo = new Map()
   const slotsOf = (id) => {
@@ -418,6 +443,12 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     named(n.vars)
     grp = null
   })
+  aggs.forEach((g, i) => {
+    grp = `a${i}`
+    g.atoms.forEach(doAtom)
+    named(g.vars)
+    grp = null
+  })
   if (kind === 'type' && frag.roots[0]?.id === SUBJECT && !asserted.has(SUBJECT)) {
     // A subtype's candidates are its supertypes' instances.
     for (const sup of directSupertypes(el.id, ctxX.subtypes)) {
@@ -433,25 +464,60 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     : frag.roots.map(r => slotsOf(r.id))
   const frontier = new Map()   // slot root → name
   const taken = new Set()
-  for (const s of rootSlots.flat().map(x => S.find(x))) {
-    if (frontier.has(s)) continue
+  const addFrontier = (s) => {
+    if (frontier.has(s)) return
     let base = S.name.get(s) ?? snake(ctxX.otById.get(S.type.get(s))?.name)
     let name = base
     for (let i = 2; taken.has(name); i++) name = `${base}_${i}`
     taken.add(name)
     frontier.set(s, name)
   }
+  for (const s of rootSlots.flat().map(x => S.find(x))) addFrontier(s)
+  // The values a computed role's term reads, and the variables of its
+  // aggregates (what each counts), are named too: in an aggregate's part
+  // they are its own.
+  const valueSlot = (id) => {
+    const ss = slotsOf(id)
+    if (ss.length !== 1) throw new FoldError('its term reads an object with a composite identifier as a value')
+    return S.find(ss[0])
+  }
+  const termVars = (t, out = []) => {
+    if (t?.t === 'var') out.push(t.id)
+    else if (t?.t === 'op') (t.args ?? []).forEach(a => termVars(a, out))
+    else if (t?.t === 'agg') { if (t.term) termVars(t.term, out) }
+    return out
+  }
+  for (const x of frag.terms ?? []) termVars(x.term).forEach(id => addFrontier(valueSlot(id)))
+  for (const g of aggs) for (const v of g.own) slotsOf(v.id).forEach(s => addFrontier(S.find(s)))
   if (!forView) for (const s of frontier.keys()) if (S.const.has(s)) throw new FoldError('its own values are fixed by a constant')
 
   // The other side: joined through the slots.
   const ySide = finishOther(parts, S, frontier, ctxY, forView)
+  // The computed roles' terms over the frontier names, each aggregate with
+  // its part: { t: 'agg', fn, distinct, keys: [name], body, term }.
+  const nameOf = (id) => frontier.get(valueSlot(id))
+  const mapTerm = (t) => {
+    switch (t.t) {
+      case 'var': return { t: 'var', y: nameOf(t.id) }
+      case 'const': return { t: 'const', text: t.text }
+      case 'op': return { t: 'op', op: t.op, args: (t.args ?? []).map(mapTerm) }
+      case 'agg': {
+        const i = aggs.findIndex(g => g.node === t)
+        const part = ySide.aggs?.[`a${i}`] ?? { vars: [], atoms: [] }
+        const keys = aggs[i].own.flatMap(v => slotsOf(v.id).map(s => frontier.get(S.find(s))))
+        return { t: 'agg', fn: t.fn, distinct: !!t.distinct, keys, body: sideToTree(part), term: t.term ? mapTerm(t.term) : null }
+      }
+      default: throw new FoldError('its term can\'t be written over the tables')
+    }
+  }
+  const terms = Object.fromEntries((frag.terms ?? []).map(x => [frontier.get(valueSlot(x.id)), mapTerm(x.term)]))
   // The derived element's side: its pattern over the frontier.
   const xSide = ownPattern(el, kind, ctxX, els, rootSlots.map(ss => ss.map(s => frontier.get(S.find(s)))))
   const rule = { id: uid(), name: kind === 'fact' ? readingName(el, ctxX) : el.name, [X]: sideToTree(xSide), [Y]: sideToTree(ySide) }
   // The frontier names of the element's own variables, per role (a fact
   // type) or reference part (a type), one per leaf of its key.
   const rootNames = rootSlots.map(ss => ss.map(s => frontier.get(S.find(s))))
-  return { rule, rootNames }
+  return { rule, rootNames, ...(Object.keys(terms).length ? { terms } : {}) }
 }
 
 // A derived element's rule unfolded through the mapping's atomic rules of
@@ -612,11 +678,15 @@ function finishOther(parts, S, frontier, ctx, forView = false) {
     if (a.t === 'rel') Object.values(a.args).forEach(x => x.k === 'var' && note(x.v, g))
   }
   const local = (v, g) => where.get(v.id)?.size === 1 && where.get(v.id).has(g)
-  const groups = [...new Set(atoms.map(a => a.grp).filter(g => g != null))]
+  const all = [...new Set(atoms.map(a => a.grp).filter(g => g != null))]
+  const groups = all.filter(g => typeof g === 'number')
+  // An aggregate's part (group a<i>) is not in the pattern: its term reads it.
+  const aggGroups = all.filter(g => typeof g === 'string')
   const strip = ({ grp, ...a }) => a
   return {
-    vars: vars.filter(v => !groups.some(g => local(v, g))),
+    vars: vars.filter(v => !all.some(g => local(v, g))),
     atoms: [...atoms.filter(a => a.grp == null), ...groups.map(g => ({ t: 'not', vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }))],
+    ...(aggGroups.length ? { aggs: Object.fromEntries(aggGroups.map(g => [g, { vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }])) } : {}),
   }
 }
 

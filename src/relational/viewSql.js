@@ -28,7 +28,8 @@
 //   A semi-derived column is stored without NOT NULL: the view gives its
 //   value when the stored one is missing.
 
-import { tableRulesOf } from './derivedTables.js'
+import { tableRulesOf, termParts } from './derivedTables.js'
+import { opSql } from './formulaSql.js'
 import { treeToSide, expandSide, sideContext } from '../mapping/mapping.js'
 import { quoteIdent as q, sqlDialect, tsqlBooleans } from './sqlNames.js'
 
@@ -75,7 +76,7 @@ function compile(side, model, outer, counter) {
       where.push(`${vals.get(a.v)} = ${literal(a.text)}`)
     } else if (a.t === 'bind') {
       if (!vals.has(a.v)) no(`$${a.y} for a value no column gives`)
-      if (ys.has(a.y)) where.push(`${vals.get(a.v)} = ${ys.get(a.y)}`)
+      if (ys.has(a.y)) { if (vals.get(a.v) !== ys.get(a.y)) where.push(`${vals.get(a.v)} = ${ys.get(a.y)}`) }
       else { ys.set(a.y, vals.get(a.v)); newYs.push(a.y) }
     }
   }
@@ -99,7 +100,36 @@ function compile(side, model, outer, counter) {
       where.push(inner.from.length || inner.laterals.length ? `NOT EXISTS (${selectText('1', inner)})` : `NOT (${inner.where.join(' AND ') || 'TRUE'})`)
     } else if (!['fact', 'const', 'bind', 'type'].includes(a.t)) no(`${a.t} in a pattern`)
   }
-  return { from, where, laterals, ys, newYs }
+  return { from, where, laterals, ys, newYs, rows, vals }
+}
+
+// A computed column's term in the scope of its query (c, from compile): a
+// value the query gives, a constant, an operator, or an aggregate over the
+// distinct bindings of what it counts in its part, a subquery that reads the
+// query's values where its part names them:
+//   (SELECT FN(z.v) FROM (SELECT DISTINCT keys…, t AS v FROM … WHERE …) z)
+// Count and Sum of nothing are 0 (COALESCE), the others NULL (no value).
+function termSql(t, c, model, ctx, counter) {
+  switch (t?.t) {
+    case 'var': return c.ys.get(t.y) ?? no(`$${t.y} is not given by the query`)
+    case 'const': return literal(t.text)
+    case 'op': return opSql(t.op, (t.args ?? []).map(a => termSql(a, c, model, ctx, counter)))
+    case 'agg': {
+      const side = expandSide(treeToSide(t.body).side, ctx)
+      // (Only the query's $y reach in: the part's rows and variables are its own.)
+      const inner = compile(side, model, { ys: c.ys }, counter)
+      const keys = (t.keys ?? []).map((y, i) => `${inner.ys.get(y) ?? no(`$${y} is not given by the aggregate's part`)} AS k${i + 1}`)
+      const value = t.term ? [`${termSql(t.term, inner, model, ctx, counter)} AS v`] : []
+      const z = `z${++counter.n}`
+      const d = t.distinct ? 'DISTINCT ' : ''
+      // (SQL Server's AVG of integers is an integer.)
+      const v = t.fn === 'avg' && sqlDialect() === 'sqlserver' ? `1.0 * ${z}.v` : `${z}.v`
+      const fn = t.fn === 'count' ? 'COUNT(*)' : t.fn === 'sum' ? `COALESCE(SUM(${d}${v}), 0)`
+        : ['avg', 'min', 'max'].includes(t.fn) ? `${t.fn.toUpperCase()}(${d}${v})` : no(`the aggregate ${t.fn}`)
+      return `(SELECT ${fn} FROM (${selectText([...keys, ...value].join(', ') || '1 AS one', inner, true)}) ${z})`
+    }
+    default: return no('a term a view can\'t compute')
+  }
 }
 
 function selectText(select, c, distinct = false) {
@@ -119,6 +149,9 @@ function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = 
   const read = new Set()
   const walkF = (atoms) => { for (const a of atoms ?? []) { if (a.t === 'fact') read.add(a.factId); if (a.atoms) walkF(a.atoms) } }
   walkF(side.atoms)
+  // (and its computed columns' aggregates)
+  const parts = Object.values(rule.head ?? {}).filter(h => h?.k === 'term').flatMap(h => termParts(h.term, ctx))
+  for (const p of parts) walkF(p.atoms)
   // The table's own rows: its stored part (a view can't read itself).
   // Another table whose rows are all stored and of which the query reads
   // only stored columns is read from its stored part too, so views of two
@@ -131,11 +164,13 @@ function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = 
     if (b && ![...b.derived].some(id => read.has(id))) { baseUses.add(t.id); return b.name }
     return t.name
   }
-  const c = compile(side, model, null, { n: 0, nameOf })
+  const counter = { n: 0, nameOf }
+  const c = compile(side, model, null, counter)
   const sel = cols.map(col => {
     const h = rule.head?.[col.fact.id]
     if (!h) return `${nullOf(col)} AS ${q(col.name)}`
     if (h.k === 'flag') return `${boolLiteral(true)} AS ${q(col.name)}`
+    if (h.k === 'term') return `${termSql(h.term, c, model, ctx, counter)} AS ${q(col.name)}`
     if (!c.ys.has(h.y)) no(`$${h.y} is not given by the query`)
     return `${c.ys.get(h.y)} AS ${q(col.name)}`
   })
@@ -143,6 +178,10 @@ function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = 
   for (const v of side.vars ?? []) if (model.tables.some(t => t.id === v.typeId)) uses.add(v.typeId)
   const walk = (atoms) => { for (const a of atoms ?? []) { if (a.vars) for (const v of a.vars) if (model.tables.some(t => t.id === v.typeId)) uses.add(v.typeId); if (a.atoms) walk(a.atoms) } }
   walk(side.atoms)
+  for (const p of parts) {
+    for (const v of p.vars ?? []) if (model.tables.some(t => t.id === v.typeId)) uses.add(v.typeId)
+    walk(p.atoms)
+  }
   for (const id of baseUses) uses.delete(id)
   return { text: selectText(sel.join(', '), c, true), uses, baseUses }
 }

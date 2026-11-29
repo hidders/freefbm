@@ -198,6 +198,27 @@ const merged = (g) => {
   return { ...g, vars, body }
 }
 
+// A data operator applied to SQL values, in the current dialect.
+export function opSql(op, args) {
+  if (sqlDialect() === 'sqlserver') { const x = tsqlTerm(op, args); if (x) return x }
+  if (INFIX[op]) return args.map(paren).join(` ${INFIX[op]} `)
+  if (op === 'neg') return `-${paren(args[0])}`
+  if (sqlDialect() === 'oracle') {
+    if (op === 'toText') return `TO_CHAR(${args[0]})`
+    if (CASTS[op]) return ORACLE_CASTS[op] ? `CAST(${args[0]} AS ${ORACLE_CASTS[op]})` : no(`the cast ${op} in Oracle`)
+    if (op === 'dayOfWeek') return `(TRUNC(${args[0]}) - TRUNC(${args[0]}, 'IW') + 1)`
+    if (op === 'idiv') return `TRUNC(${args[0]} / ${args[1]})`
+    if (op === 'makeDate') return no('makeDate in Oracle')
+    if (EXTRACT[op]) return `EXTRACT(${EXTRACT[op]} FROM ${args[0]})`
+    if (FUNC[op]) return `${ORACLE_FUNC[op] ?? FUNC[op]}(${args.join(', ')})`
+  }
+  if (op === 'toText') return `CAST(${args[0]} AS text)`
+  if (CASTS[op]) return `CAST(${args[0]} AS ${CASTS[op]})`
+  if (EXTRACT[op]) return `EXTRACT(${EXTRACT[op]} FROM ${args[0]})`
+  if (FUNC[op]) return `${FUNC[op]}(${args.join(', ')})`
+  return no(`the data operator ${op}`)
+}
+
 export function formulaToSql(formula, model, names = () => null, { qualify = null } = {}) {
   const q = quoteIdent
   // The tables a query reads (its constraint triggers fire on them).
@@ -233,26 +254,7 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
     if (t && !t.t) return valueOf(env, t)
     switch (t?.t) {
       case 'const': return text ? quoted(t.text) : literal(t.text)
-      case 'fn': {
-        const args = t.args.map(a => term(a, env))
-        if (sqlDialect() === 'sqlserver') { const x = tsqlTerm(t.op, args); if (x) return x }
-        if (INFIX[t.op]) return args.map(paren).join(` ${INFIX[t.op]} `)
-        if (t.op === 'neg') return `-${paren(args[0])}`
-        if (sqlDialect() === 'oracle') {
-          if (t.op === 'toText') return `TO_CHAR(${args[0]})`
-          if (CASTS[t.op]) return ORACLE_CASTS[t.op] ? `CAST(${args[0]} AS ${ORACLE_CASTS[t.op]})` : no(`the cast ${t.op} in Oracle`)
-          if (t.op === 'dayOfWeek') return `(TRUNC(${args[0]}) - TRUNC(${args[0]}, 'IW') + 1)`
-          if (t.op === 'idiv') return `TRUNC(${args[0]} / ${args[1]})`
-          if (t.op === 'makeDate') return no('makeDate in Oracle')
-          if (EXTRACT[t.op]) return `EXTRACT(${EXTRACT[t.op]} FROM ${args[0]})`
-          if (FUNC[t.op]) return `${ORACLE_FUNC[t.op] ?? FUNC[t.op]}(${args.join(', ')})`
-        }
-        if (t.op === 'toText') return `CAST(${args[0]} AS text)`
-        if (CASTS[t.op]) return `CAST(${args[0]} AS ${CASTS[t.op]})`
-        if (EXTRACT[t.op]) return `EXTRACT(${EXTRACT[t.op]} FROM ${args[0]})`
-        if (FUNC[t.op]) return `${FUNC[t.op]}(${args.join(', ')})`
-        return no(`the data operator ${t.op}`)
-      }
+      case 'fn': return opSql(t.op, t.args.map(a => term(a, env)))
       case 'ite': return `CASE WHEN ${cond(t.cond, env)} THEN ${term(t.then, env)} ELSE ${term(t.else, env)} END`
       case 'agg': {
         const b = bind(t.vars, conjuncts(t.cond), env, false)

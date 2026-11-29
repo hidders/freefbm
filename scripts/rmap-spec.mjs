@@ -376,7 +376,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       if (a.semi) for (const c of cs) t.semiCols.add(c.m)
       if (simpleUc(f, a.other)) t.uniques.push(cs.map(c => c.m))
       t.fks.push(...refs(F, cs))
-      if (cs.length > 1 && !f.roles[a.own].mandatory) t.allOrNone.push(cs.map(c => c.m))
+      if (cs.length > 1 && !f.roles[a.own].mandatory && !a.derived) t.allOrNone.push(cs.map(c => c.m))
     }
     tables.set(t.id, t)
   }
