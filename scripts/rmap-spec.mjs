@@ -1,0 +1,746 @@
+// The specification of Generate tables (Rmap) as code: Definition 3 of
+// docs/logic/rmap-correctness.tex, written from the definition and not from
+// src/relational/rmap.js, together with a reader that puts what rmap.js
+// generated into the same abstract form, and the constructions F (S → T) and
+// G (T → S) of Section 5. scripts/rmap-property-check.mjs compares them (P6:
+// the tables, columns, constraints and rules; P7: F and G against the runs).
+//
+// The abstract form names no SQL. A table is the type or fact type it is for
+// ('E:<typeId>' or 'F:<factId>'), and a column is what it holds:
+//   k<j>          item j of the table's key (its key root's natural key, or
+//                 for an inheriting subtype of a key root with a surrogate,
+//                 k0 holds that surrogate)
+//   sur           the surrogate of a key root that has one
+//   s<j>          item j of a subtype's supertypes' key (an own identifier)
+//   a:<f>:<j>     item j of the far player's key of a binary f absorbed here
+//   u:<f>         the boolean column of a unary f absorbed here
+//   r<i>:<j>      item j of the key of the player of role i of a fact table
+// An item is a leaf of the leaf key, or a surrogate standing for the leaves
+// of a part whose key root has one (heldOf in rmap.js, H in Section 7).
+//
+// What the spec reads of the ORM2 schema is shared with the app: reference
+// schemes (schemeOf), the identifying fact types (identifyingFactIds),
+// readings of roles, uniqueness and mandatory flags, subtype links.
+// Out of scope (as in the proof): objectified fact types, derived elements,
+// CHECKs other than the all-or-none one, carried constraints.
+
+import { schemeOf } from '/src/mapping/runMapping.js'
+import { findRefMode, findCompositePI, identifyingFactIds } from '/src/utils/refMode.js'
+import { planRelational } from '/src/relational/rmap.js'
+import { relationalModel } from '/src/relational/relationalModel.js'
+import { tableShape, tableRecords } from '/src/relational/records.js'
+
+// ── The schema as the definitions read it ───────────────────────────────────
+
+function schemaOf(state, S) {
+  const objectTypes = state.objectTypes.filter(o => o.schemaId === S)
+  const facts = state.facts.filter(f => f.schemaId === S && !f._implicit)
+  const subtypes = state.subtypes.filter(s => s.schemaId === S || (objectTypes.some(o => o.id === s.subId)))
+  const constraints = state.constraints.filter(c => c.schemaId === S)
+  const els = { objectTypes, facts, subtypes, constraints }
+  const ot = new Map(objectTypes.map(o => [o.id, o]))
+  const fact = new Map(facts.map(f => [f.id, f]))
+  const ident = identifyingFactIds(facts, objectTypes, constraints).entity
+  return { S, els, ot, fact, ident, objectTypes, facts, subtypes, constraints }
+}
+
+// Why the spec does not apply to a schema (null when it does).
+export function outOfScope(state, S) {
+  const sc = schemaOf(state, S)
+  if (sc.facts.some(f => f.objectified)) return 'objectified fact types'
+  if (sc.facts.some(f => f.derivation === 'derived' || f.derivationRule) || sc.objectTypes.some(o => o.derivation)) return 'derived elements'
+  return null
+}
+
+// ── Definition 3 ────────────────────────────────────────────────────────────
+
+export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}) {
+  const sc = schemaOf(state, S)
+  const { ot, fact, ident, facts, subtypes } = sc
+  const isValue = (id) => ot.get(id)?.kind === 'value'
+  const isEntity = (id) => ot.get(id)?.kind === 'entity'
+  const supersOf = (id) => subtypes.filter(s => s.subId === id).map(s => s.superId)
+  const subsOf = (id) => subtypes.filter(s => s.superId === id).map(s => s.subId)
+
+  // Key roots: a type with an identifier of its own is its own key root; a
+  // subtype that inherits takes the key root of the link it inherits through.
+  const hasOwn = (id) => !!(findRefMode(ot.get(id), sc.facts, sc.objectTypes) || findCompositePI(ot.get(id), sc.facts, sc.objectTypes, sc.constraints))
+  const krMemo = new Map()
+  const kr = (id) => {
+    if (isValue(id)) return id
+    if (krMemo.has(id)) return krMemo.get(id)
+    krMemo.set(id, null)
+    let r = hasOwn(id) ? id : null
+    if (!r) {
+      const link = subtypes.find(s => s.subId === id && s.inheritsPreferredIdentifier !== false && isEntity(s.superId))
+      r = link ? kr(link.superId) : null
+    }
+    krMemo.set(id, r)
+    return r
+  }
+  // The parts of a key root's own identifier: [{ factId, entityRi, ri, player }].
+  const partsOf = (X) => {
+    const sch = schemeOf(X, sc.els)
+    if (sch?.kind === 'refMode') return [{ factId: sch.rm.factId, entityRi: 1 - sch.rm.vtRoleIndex, ri: sch.rm.vtRoleIndex, player: sch.rm.vtId }]
+    if (sch?.kind === 'composite') return sch.parts.map(p => ({ factId: p.factId, entityRi: p.entityRoleIndex, ri: p.roleIndex, player: fact.get(p.factId)?.roles[p.roleIndex]?.objectTypeId }))
+    return null
+  }
+  // Leaf keys: the identification paths of the leaves (Definition 1).
+  const leafMemo = new Map()
+  const leaves = (T) => {
+    if (leafMemo.has(T)) return leafMemo.get(T)
+    let out
+    if (isValue(T)) out = ['']
+    else {
+      const X = kr(T), ps = X && partsOf(X)
+      out = ps ? ps.flatMap(p => leaves(p.player).map(l => `/${p.factId}.${p.ri}${l}`)) : null
+    }
+    leafMemo.set(T, out)
+    return out
+  }
+  const n = (T) => leaves(T)?.length ?? 0
+
+  // ── Absorption (C2–C4) ──
+  const simpleUc = (f, i) => (f.uniqueness ?? []).some(u => (u.roles ?? []).length === 1 && u.roles[0] === i)
+    || (f.preferredUniqueness ?? []).some(u => u.length === 1 && u[0] === i)
+  const absorbed = new Map()   // E → [{ f, own, other }]
+  const FT = []
+  const stored = facts.filter(f => !ident.has(f.id) && !f.objectified && f.derivation !== 'derived')
+  for (const f of stored) {
+    const players = f.roles.map(r => r.objectTypeId)
+    if (players.some(p => !leaves(p))) throw new Error(`not well-formed: a player of ${f.id} has no leaf key`)
+    let to = null
+    if (f.roles.length === 1) to = { own: 0, other: null }
+    else if (f.roles.length === 2) {
+      const cands = [0, 1].filter(i => simpleUc(f, i) && isEntity(players[i]))
+      if (cands.length === 2) to = { own: f.roles[1].mandatory && !f.roles[0].mandatory ? 1 : 0 }
+      else if (cands.length === 1) to = { own: cands[0] }
+      if (to && f.roles.length === 2) to.other = 1 - to.own
+    }
+    if (to) { const E = players[to.own]; if (!absorbed.has(E)) absorbed.set(E, []); absorbed.get(E).push({ f, ...to }) }
+    else FT.push(f)
+  }
+
+  // ── Tables (C1, C6, C7) ──
+  const playsIn = new Set()
+  for (const f of FT) for (const r of f.roles) playsIn.add(r.objectTypeId)
+  for (const list of absorbed.values()) for (const a of list) for (const r of a.f.roles) playsIn.add(r.objectTypeId)
+  for (const o of sc.objectTypes) if (o.kind === 'entity' && kr(o.id) === o.id) for (const p of partsOf(o.id) ?? []) playsIn.add(p.player)
+  const Tab = new Set()
+  for (const o of sc.objectTypes) {
+    if (o.kind !== 'entity' || !leaves(o.id)) continue
+    if (absorbed.has(o.id) || o.isIndependent || supersOf(o.id).length || subsOf(o.id).length || !playsIn.has(o.id)) Tab.add(o.id)
+  }
+  for (let changed = true; changed;) {
+    changed = false
+    for (const id of [...Tab]) for (const s of supersOf(id)) if (!Tab.has(s)) { Tab.add(s); changed = true }
+  }
+
+  // ── Surrogates (C12) and held keys ──
+  const Sur = new Set()
+  for (const X of Tab) if (kr(X) === X) {
+    const want = overrides[X] ?? (surrogates === 'always' || (surrogates === 'composite' && n(X) > 1))
+    if (want) Sur.add(X)
+  }
+  // N(X): the items of a key root's own key; H(Q): the items holding Q's key.
+  const N = (X) => {
+    if (isValue(X)) return [{ from: 0, to: 1, sur: null }]
+    const out = []
+    let from = 0
+    for (const p of partsOf(X)) {
+      const k = n(p.player)
+      for (const it of H(p.player)) out.push({ from: from + it.from, to: from + it.to, sur: it.sur })
+      from += k
+    }
+    return out
+  }
+  const H = (Q) => {
+    if (isValue(Q)) return [{ from: 0, to: 1, sur: null }]
+    const X = kr(Q)
+    return Sur.has(X) ? [{ from: 0, to: n(Q), sur: X }] : N(X)
+  }
+  // sr(D): the key root all direct supertypes' tables hold, most specific first.
+  const holds = (B) => (ownKey(B) ? [kr(B), sr(B)] : [kr(B)])
+  const ownKey = (D) => supersOf(D).length > 0 && kr(D) === D
+  const srMemo = new Map()
+  function sr(D) {
+    if (srMemo.has(D)) return srMemo.get(D)
+    srMemo.set(D, null)
+    const lists = supersOf(D).filter(s => Tab.has(s)).map(holds)
+    const r = lists.length ? lists[0].find(k => lists.every(l => l.includes(k))) ?? null : null
+    if (!r) throw new Error(`not well-formed: the supertypes of ${D} hold no common key`)
+    srMemo.set(D, r)
+    return r
+  }
+
+  // ── The tables of T ──
+  const tables = new Map()
+  const tid = (Q) => `E:${Q}`
+  // The primary key columns of Q's table, which a reference to Q points at.
+  const pkOf = (Q) => {
+    const X = kr(Q)
+    if (Sur.has(X)) return X === Q ? ['sur'] : ['k0']
+    return N(X).map((_, j) => `k${j}`)
+  }
+  const colsOfItems = (prefix, items) => items.map((it, j) => ({ m: `${prefix}${j}`, item: it }))
+  // Ref(Q, c): foreign keys from columns c (with their items, holding λ_Q).
+  const refs = (Q, cols) => {
+    if (isValue(Q)) return []
+    if (Tab.has(Q)) return [{ from: cols.map(c => c.m), to: tid(Q), toCols: pkOf(Q) }]
+    const out = []
+    let from = 0
+    const its = cols.map(c => c.item)
+    for (const p of partsOf(kr(Q))) {
+      const k = n(p.player)
+      const sub = cols.filter((c, i) => its[i].from >= from && its[i].from < from + k)
+        .map(c => ({ ...c, item: { ...c.item, from: c.item.from - from, to: c.item.to - from } }))
+      out.push(...refs(p.player, sub))
+      from += k
+    }
+    return out
+  }
+  // The foreign key of a subtype link D ⊑ B, from D's columns holding key
+  // root R to the columns of B's table holding R. A link B's table holds no
+  // such columns for is one the other links imply (B is a supertype of
+  // another direct supertype of D) and gets none.
+  const ancestors = (id, out = new Set()) => { for (const s of supersOf(id)) if (!out.has(s)) { out.add(s); ancestors(s, out) } return out }
+  let curT = null
+  const superFk = (D, B, R, from) => {
+    if (!Tab.has(B)) return
+    if (R === kr(B)) curT.fks.push({ from, to: tid(B), toCols: pkOf(B) })
+    else if (ownKey(B) && sr(B) === R) curT.fks.push({ from, to: tid(B), toCols: H(R).map((_, j) => `s${j}`) })
+    else if (!supersOf(D).some(o => o !== B && ancestors(o).has(B))) throw new Error(`not well-formed: ${B}'s table holds no key of ${D}`)
+  }
+  for (const E of Tab) {
+    const t = { id: tid(E), cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [] }
+    curT = t
+    const X = kr(E)
+    const add = (cs, nn) => { for (const c of cs) { t.cols.push(c); if (nn) t.notNull.add(c.m) } return cs }
+    if (X === E) {
+      // A key root (C1, C8): its natural key, or its surrogate and the
+      // natural key UNIQUE.
+      if (Sur.has(E)) { add([{ m: 'sur', item: { sur: E } }], true); t.pk = ['sur'] }
+      const nat = add(colsOfItems('k', N(E)), true)
+      if (Sur.has(E)) t.uniques.push(nat.map(c => c.m)); else t.pk = nat.map(c => c.m)
+      // Part foreign keys.
+      let from = 0
+      for (const p of partsOf(E)) {
+        const k = n(p.player)
+        const sub = nat.filter(c => c.item.from >= from && c.item.from < from + k).map(c => ({ ...c, item: { ...c.item, from: c.item.from - from, to: c.item.to - from } }))
+        t.fks.push(...refs(p.player, sub))
+        from += k
+      }
+      if (ownKey(E)) {
+        // Its supertypes' key: NOT NULL, UNIQUE, a foreign key to each supertype.
+        const R = sr(E)
+        const sup = add(colsOfItems('s', H(R)), true)
+        t.uniques.push(sup.map(c => c.m))
+        for (const B of supersOf(E)) superFk(E, B, R, sup.map(c => c.m))
+      }
+    } else {
+      // An inheriting subtype (C7): its key root's key.
+      const key = add(colsOfItems('k', H(E)), true)
+      t.pk = key.map(c => c.m)
+      for (const B of supersOf(E)) superFk(E, B, X, t.pk)
+    }
+    for (const a of absorbed.get(E) ?? []) {
+      const f = a.f
+      if (a.other == null) { add([{ m: `u:${f.id}`, item: null }], true); continue }
+      const F = f.roles[a.other].objectTypeId
+      const cs = add(colsOfItems(`a:${f.id}:`, H(F)), !!f.roles[a.own].mandatory)
+      if (simpleUc(f, a.other)) t.uniques.push(cs.map(c => c.m))
+      t.fks.push(...refs(F, cs))
+      if (cs.length > 1 && !f.roles[a.own].mandatory) t.allOrNone.push(cs.map(c => c.m))
+    }
+    tables.set(t.id, t)
+  }
+  for (const f of FT) {
+    const t = { id: `F:${f.id}`, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [] }
+    const roleCols = f.roles.map((r, i) => {
+      const cs = colsOfItems(`r${i}:`, H(r.objectTypeId))
+      for (const c of cs) { t.cols.push(c); t.notNull.add(c.m) }
+      t.fks.push(...refs(r.objectTypeId, cs))
+      return cs
+    })
+    const ucs = [...(f.preferredUniqueness ?? []), ...(f.uniqueness ?? []).map(u => u.roles ?? [])].filter(u => u.length)
+    for (const u of ucs) {
+      const k = [...new Set(u)].flatMap(i => roleCols[i].map(c => c.m))
+      if (!t.pk.length) t.pk = k; else t.uniques.push(k)
+    }
+    if (!t.pk.length) t.pk = t.cols.map(c => c.m)
+    tables.set(t.id, t)
+  }
+
+  // ── The rules of M, as signatures ──
+  // A rule's signature: its main atom, and its row atom with each column's
+  // argument written as the identification path of the frontier value it
+  // holds (anchor, then the identifying fact types and roles walked), a
+  // constant, or a join through the row of a key root with a surrogate.
+  // An item's argument: the frontier value at its leaf's path, or a join
+  // through the row of the key root with the surrogate (one path per leaf).
+  const itemArg = (it, paths) => (it.sur ? join(it.sur, paths.slice(it.from, it.to)) : `fv:${paths[it.from]}`)
+  const join = (X, paths) => `J(${tid(X)}|sur)[${N(X).map((it, j) => `k${j}=${itemArg(it, paths)}`).sort().join(',')}]`
+  const pathsOf = (Q, anchor) => leaves(Q).map(l => anchor + l)
+  // The arguments of the columns holding λ_Q of the object at anchor.
+  const argsFor = (prefix, Q, anchor) => H(Q).map((it, j) => [`${prefix}${j}`, itemArg(it, pathsOf(Q, anchor))])
+  const row = (table, args) => `${table}[${args.map(([m, a]) => `${m}=${a}`).sort().join(',')}]`
+  const keyArgs = (E, anchor) => (kr(E) === E ? N(E).map((it, j) => [`k${j}`, itemArg(it, pathsOf(E, anchor))]) : argsFor('k', E, anchor))
+  const rules = []
+  for (const E of Tab) {
+    const main = subsOf(E).length || supersOf(E).length ? (supersOf(E).length ? `type:${E}` : 'none') : 'none'
+    const args = keyArgs(E, 'x')
+    if (ownKey(E)) {
+      // The supertypes' key of x: its leaves through R's identifier.
+      args.push(...argsFor('s', sr(E), 'x'))
+    }
+    rules.push(`${main} ⟺ ${row(tid(E), args)}`)
+    for (const a of absorbed.get(E) ?? []) {
+      const f = a.f
+      if (a.other == null) {
+        rules.push(`fact:${f.id} ⟺ ${row(tid(E), [...keyArgs(E, 'r0'), [`u:${f.id}`, 'c:true']])}`)
+        rules.push(`not:${f.id} ⟺ ${row(tid(E), [...keyArgs(E, 'x'), [`u:${f.id}`, 'c:false']])}`)
+        continue
+      }
+      const F = f.roles[a.other].objectTypeId
+      rules.push(`fact:${f.id} ⟺ ${row(tid(E), [...keyArgs(E, `r${a.own}`), ...argsFor(`a:${f.id}:`, F, `r${a.other}`)])}`)
+    }
+  }
+  for (const f of FT) rules.push(`fact:${f.id} ⟺ ${row(`F:${f.id}`, f.roles.flatMap((r, i) => argsFor(`r${i}:`, r.objectTypeId, `r${i}`)))}`)
+
+  return { S, tables, rules, Tab, Sur, kr, ancestors, supersOf, sr: (D) => (ownKey(D) ? sr(D) : null), leaves, N, H, absorbed, FT, partsOf, ownKey, subtypes, isValue, isEntity, objectTypes: sc.objectTypes, stored }
+}
+
+// ── What rmap.js generated, in the same form ────────────────────────────────
+
+export function codeRmap(state, S, T, mapping, { surrogates = 'never', overrides = {} } = {}) {
+  const plan = planRelational(state, S, { surrogates, overrides })
+  // Column names of the plan → meanings.
+  const meaning = new Map()   // `${table}\u0000${col}` → { tid, m }
+  const tableId = new Map()   // table name → tid
+  for (const t of plan.tables) {
+    const id = t.kind === 'fact' ? `F:${t.factId}` : `E:${t.typeId}`
+    tableId.set(t.name, id)
+    const put = (c, m) => meaning.set(`${t.name}\u0000${c.name}`, { tid: id, m })
+    if (t.kind === 'fact') { t.roleCols.forEach((cs, i) => cs.forEach((c, j) => put(c, `r${i}:${j}`))); continue }
+    const e = plan.entities.get(t.typeId)
+    if (e.keyRoot === e.typeId && e.surrogate) put({ name: e.surrogate.name }, 'sur')
+    ;(e.naturalCols ?? []).forEach((c, j) => put(c, `k${j}`))
+    ;(e.keyCols ?? []).forEach((c, j) => put(c, `k${j}`))
+    ;(e.superCols ?? []).forEach((c, j) => put(c, `s${j}`))
+    for (const p of t.parts) p.cols.forEach((c, j) => put(c, p.other == null ? `u:${p.fact.id}` : `a:${p.fact.id}:${j}`))
+  }
+  const model = relationalModel(state, T)
+  const carried = new Set(state.constraints.filter(c => c.schemaId === T && c.carriedFrom).map(c => c.id))
+  const problems = []
+  const mOf = (table, col) => {
+    const x = meaning.get(`${table}\u0000${col}`)
+    if (!x) problems.push(`column ${table}.${col} has no meaning in the plan`)
+    return x?.m ?? `?${col}`
+  }
+  const tables = new Map()
+  const colMeaning = new Map()   // column fact id → { tid, m }
+  for (const t of model.tables) {
+    const id = tableId.get(t.name)
+    if (!id) { problems.push(`table ${t.name} is not in the plan`); continue }
+    const out = { id, cols: [], pk: [], uniques: [], notNull: new Set(), fks: [], allOrNone: [] }
+    for (const c of t.columns) {
+      const m = mOf(t.name, c.name)
+      out.cols.push({ m })
+      colMeaning.set(c.fact.id, { tid: id, m })
+      if (c.notNull) out.notNull.add(m)
+    }
+    out.pk = (t.pk ?? []).map(c => mOf(t.name, c.name))
+    t.uniques.forEach((u, i) => { if (!carried.has(t.uniqueSources[i]?.constraintId)) out.uniques.push(u.map(c => mOf(t.name, c.name))) })
+    for (const fk of t.fks) {
+      if (carried.has(fk.constraintId)) continue
+      out.fks.push({ from: fk.from.map(c => mOf(t.name, c.name)), to: tableId.get(fk.toTable.name), toCols: fk.to.map(c => mOf(fk.toTable.name, c.name)) })
+    }
+    for (const ch of t.checks) {
+      const cols = allOrNoneColumns(ch.text)
+      if (cols) out.allOrNone.push(cols.map(c => mOf(t.name, c)))
+    }
+    tables.set(id, out)
+  }
+  // Rules → signatures.
+  const ident = new Set([...identifyingFactIds(state.facts.filter(f => f.schemaId === S), state.objectTypes.filter(o => o.schemaId === S), state.constraints.filter(c => c.schemaId === S)).entity])
+  const rules = (mapping.rules ?? []).map(r => ruleSignature(r, ident, colMeaning, problems))
+  return { tables, rules, problems, plan, colMeaning }
+}
+
+// The columns of a CHECK (a IS NULL AND b IS NULL) OR (a IS NOT NULL AND b IS NOT NULL).
+function allOrNoneColumns(text) {
+  const unq = (s) => s.trim().replace(/^"(.*)"$/, '$1')
+  const m = /^\s*\(?\s*\((.*)\)\s+OR\s+\((.*)\)\s*\)?\s*$/i.exec(text ?? '')
+  if (!m) return null
+  const side = (s, not) => s.split(/\s+AND\s+/i).map(p => { const x = new RegExp(`^(.*)\\s+IS\\s+${not ? 'NOT\\s+' : ''}NULL$`, 'i').exec(p.trim()); return x ? unq(x[1]) : null })
+  const a = side(m[1], false), b = side(m[2], true)
+  if (a.some(x => !x) || b.some(x => !x) || a.length !== b.length || a.some((x, i) => x !== b[i])) return null
+  return a
+}
+
+// The signature of a code rule (see specRmap's rules).
+function ruleSignature(rule, ident, colMeaning, problems) {
+  const flat = (n, out = []) => {
+    if (!n) return out
+    if (n.t === 'exists') return flat(n.body, out)
+    if (n.t === 'and') { n.args.forEach(a => flat(a, out)); return out }
+    out.push(n)
+    return out
+  }
+  const src = flat(rule.source), tgt = flat(rule.target)
+  // ORM2 side: the main atom and the anchors.
+  const anchors = new Map()   // var → anchor path
+  let main = 'none'
+  const mains = src.filter(a => (a.t === 'fact' && !ident.has(a.factId)) || a.t === 'type' || a.t === 'not')
+  if (mains.length > 1) problems.push(`rule ${rule.name}: more than one main atom`)
+  const m0 = mains[0]
+  if (m0?.t === 'fact') { main = `fact:${m0.factId}`; m0.args.forEach((v, i) => { if (v) anchors.set(v, `r${i}`) }) }
+  else if (m0?.t === 'type') { main = `type:${m0.typeId}`; anchors.set(m0.arg, 'x') }
+  else if (m0?.t === 'not') { main = `not:${m0.arg.factId}`; anchors.set(m0.arg.args[0], 'x') }
+  const idAtoms = src.filter(a => a.t === 'fact' && ident.has(a.factId))
+  if (!anchors.size) {
+    // The row's variable: the one no identifying atom reaches.
+    const reached = new Set()
+    for (const a of idAtoms) {
+      const vs = a.args.map((v, i) => [v, i]).filter(([v]) => v)
+      // The part side is the later-created one (identify makes it), which
+      // is the one that is not the first variable; find the root below.
+      for (const [v] of vs.slice(1)) reached.add(v)
+    }
+    const vars = new Set(idAtoms.flatMap(a => a.args.filter(Boolean)))
+    for (const a of src) if (a.t === 'vcmp' && a.left?.t === 'var') vars.add(a.left.id)
+    const roots = [...vars].filter(v => !idAtoms.some(a => a.args.filter(Boolean).length === 2 && a.args.some(x => x === v) && isPart(a, v)))
+    if (roots.length !== 1) problems.push(`rule ${rule.name}: ${roots.length} root variables`)
+    if (roots[0]) anchors.set(roots[0], 'x')
+  }
+  // Walk identifying atoms from the anchors.
+  function isPart(a, v) {
+    // In an identifying atom made by identify(), the entity's variable was
+    // made before the part's (ids r1, r2, … in order of creation).
+    const vs = a.args.filter(Boolean)
+    const num = (x) => Number(String(x).replace(/\D/g, ''))
+    return vs.length === 2 && v === (num(vs[0]) > num(vs[1]) ? vs[0] : vs[1])
+  }
+  const path = new Map(anchors)
+  for (let changed = true; changed;) {
+    changed = false
+    for (const a of idAtoms) {
+      const pos = a.args.map((v, i) => [v, i]).filter(([v]) => v)
+      if (pos.length !== 2) continue
+      for (const [v] of pos) {
+        if (!path.has(v)) continue
+        const other = pos.find(([w]) => w !== v)
+        if (!other || path.has(other[0]) || !isPart(a, other[0])) continue
+        path.set(other[0], `${path.get(v)}/${a.factId}.${other[1]}`)
+        changed = true
+      }
+    }
+  }
+  const fvPath = new Map()
+  for (const a of src) if (a.t === 'vcmp' && a.op === '≈' && a.left?.t === 'var' && a.right?.t === 'fv') {
+    const p = path.get(a.left.id)
+    if (p == null) problems.push(`rule ${rule.name}: $${a.right.y} is not reached from the row`)
+    fvPath.set(a.right.y, p ?? '?')
+  }
+  // Relational side.
+  const rels = tgt.filter(a => a.t === 'rel')
+  const mOf = (fid) => colMeaning.get(fid) ?? { tid: '?', m: `?${fid}` }
+  const holder = (v, not) => rels.find(r => r !== not && Object.entries(r.args).some(([fid, x]) => x.k === 'var' && x.v === v && mOf(fid).m === 'sur'))
+  const render = (r, without) => {
+    const items = Object.entries(r.args).filter(([fid]) => fid !== without).map(([fid, x]) => {
+      const m = mOf(fid).m
+      let a
+      if (x.k === 'fv') a = `fv:${fvPath.get(x.y) ?? `?${x.y}`}`
+      else if (x.k === 'const') a = `c:${x.text}`
+      else if (x.k === 'var') {
+        const h = holder(x.v, r)
+        if (!h) a = `?var`
+        else {
+          const surFid = Object.entries(h.args).find(([, y]) => y.k === 'var' && y.v === x.v)[0]
+          a = `J(${mOf(surFid).tid}|sur)[${render(h, surFid).inner}]`
+        }
+      } else a = `?${x.k}`
+      return `${m}=${a}`
+    }).sort()
+    const tidOf = mOf(Object.keys(r.args)[0]).tid
+    return { tid: tidOf, inner: items.join(',') }
+  }
+  const mainRel = rels.find(r => !Object.entries(r.args).some(([fid, x]) => x.k === 'var' && mOf(fid).m === 'sur'))
+  if (!mainRel) { problems.push(`rule ${rule.name}: no row atom`); return `${main} ⟺ ?` }
+  const rr = render(mainRel)
+  return `${main} ⟺ ${rr.tid}[${rr.inner}]`
+}
+
+// ── Comparing ───────────────────────────────────────────────────────────────
+
+export function compareRmap(spec, code) {
+  const out = [...code.problems]
+  const fk = (f) => `${f.from.map((c, i) => `${c}→${f.toCols[i]}`).sort().join(',')} → ${f.to}`
+  const set = (xs) => new Set(xs.map(x => [...x].sort().join(',')))
+  const diff = (what, a, b) => {
+    for (const x of a) if (!b.has(x)) out.push(`${what}: the spec has ${x}, the code not`)
+    for (const x of b) if (!a.has(x)) out.push(`${what}: the code has ${x}, the spec not`)
+  }
+  diff('tables', new Set(spec.tables.keys()), new Set(code.tables.keys()))
+  for (const [id, s] of spec.tables) {
+    const c = code.tables.get(id)
+    if (!c) continue
+    diff(`${id} columns`, new Set(s.cols.map(x => x.m)), new Set(c.cols.map(x => x.m)))
+    diff(`${id} primary key`, new Set([[...s.pk].sort().join(',')]), new Set([[...c.pk].sort().join(',')]))
+    diff(`${id} NOT NULL`, s.notNull, c.notNull)
+    diff(`${id} UNIQUE`, set(s.uniques), set(c.uniques))
+    diff(`${id} foreign keys`, new Set(s.fks.map(fk)), new Set(c.fks.map(fk)))
+    diff(`${id} all-or-none CHECKs`, set(s.allOrNone), set(c.allOrNone))
+  }
+  const count = (xs) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map())
+  const sr = count(spec.rules), cr = count(code.rules)
+  for (const [x, k] of sr) if ((cr.get(x) ?? 0) !== k) out.push(`rule: the spec has ${k}× ${x}, the code ${cr.get(x) ?? 0}×`)
+  for (const [x, k] of cr) if (!sr.has(x)) out.push(`rule: the code has ${k}× ${x}, the spec not`)
+  return out
+}
+
+// ── F and G (Section 5), on canonical populations ───────────────────────────
+//
+// A canonical population names no cells: an object is the list of its leaf
+// values (λ), as strings. A row of T is { meaning: value } with each column's
+// value the leaves its item stands for (a surrogate replaced by the natural
+// key of its row, σ), a unary's column 'true' or 'false', NULL null. S is
+// the set of 'E:<type>:λ', 'f:<fact>:[λ…]' and, for subtype links that do
+// not inherit, 'l:<link>:[λ sub, λ super]' (value types are left out: runs
+// add the reference values they build, which the spec does not ask for).
+
+const key = (x) => JSON.stringify(x)
+const sortedRow = (r) => key(Object.keys(r).sort().map(k => [k, r[k]]))
+
+// λ of the instance with cell `cell` of type Q.
+function leafValsOf(sp, Q, cell) {
+  if (sp.isValue(Q)) return [String(cell)]
+  const ps = sp.partsOf(sp.kr(Q))
+  if (!ps) return null
+  if (ps.length === 1 && !Array.isArray(cell)) return leafValsOf(sp, ps[0].player, cell)
+  return ps.flatMap((p, j) => leafValsOf(sp, p.player, Array.isArray(cell) ? cell[j] : undefined) ?? [])
+}
+
+// The cell of the same object as an instance of supertype B (through the
+// link's subtypeMappings when it does not inherit).
+function superCell(state, link, cell) {
+  if (link.inheritsPreferredIdentifier !== false) return cell
+  const i = (state.populations?.[link.subId] ?? []).findIndex(c => key(c) === key(cell))
+  const row = state.subtypeMappings?.[link.id]?.[i]
+  if (!Array.isArray(row)) return undefined
+  return row.length === 1 ? row[0] : row
+}
+// λ of the object (an instance of D with cell `cell`) as an instance of key root R.
+function leavesAs(sp, state, D, cell, R, depth = 0) {
+  if (sp.kr(D) === R) return leafValsOf(sp, D, cell)
+  if (depth > 8) return null
+  for (const l of sp.subtypes.filter(s => s.subId === D)) {
+    const c = superCell(state, l, cell)
+    if (c === undefined) continue
+    const v = leavesAs(sp, state, l.superId, c, R, depth + 1)
+    if (v) return v
+  }
+  return null
+}
+
+// F(I): the rows of T, per table, from the population of S in `state`.
+export function F(sp, state) {
+  const out = new Map()
+  const pops = state.populations ?? {}, fpops = state.factPopulations ?? {}
+  const slice = (vals, it) => vals.slice(it.from, it.to)
+  const put = (tid, row) => { if (!out.has(tid)) out.set(tid, new Set()); out.get(tid).add(sortedRow(row)) }
+  for (const E of sp.Tab) {
+    const X = sp.kr(E)
+    for (const cell of pops[E] ?? []) {
+      const lam = leafValsOf(sp, E, cell)
+      const row = {}
+      if (X === E) {
+        if (sp.Sur.has(E)) row.sur = lam
+        sp.N(E).forEach((it, j) => { row[`k${j}`] = slice(lam, it) })
+        if (sp.ownKey(E)) {
+          const R = sp.sr(E), lr = leavesAs(sp, state, E, cell, R)
+          sp.H(R).forEach((it, j) => { row[`s${j}`] = lr ? slice(lr, it) : '?' })
+        }
+      } else sp.H(E).forEach((it, j) => { row[`k${j}`] = slice(lam, it) })
+      for (const a of sp.absorbed.get(E) ?? []) {
+        const f = a.f
+        const t = (fpops[f.id] ?? []).find(tu => key(tu[a.own]) === key(cell))
+        if (a.other == null) { row[`u:${f.id}`] = String(!!t); continue }
+        const Fp = f.roles[a.other].objectTypeId
+        const lf = t ? leafValsOf(sp, Fp, t[a.other]) : null
+        sp.H(Fp).forEach((it, j) => { row[`a:${f.id}:${j}`] = lf ? slice(lf, it) : null })
+      }
+      put(`E:${E}`, row)
+    }
+  }
+  for (const f of sp.FT) for (const t of fpops[f.id] ?? []) {
+    const row = {}
+    f.roles.forEach((r, i) => { const l = leafValsOf(sp, r.objectTypeId, t[i]); sp.H(r.objectTypeId).forEach((it, j) => { row[`r${i}:${j}`] = slice(l, it) }) })
+    put(`F:${f.id}`, row)
+  }
+  return out
+}
+
+// The rows of T in `state`, in the same form (σ applied to surrogates).
+export function image(sp, code, state, T) {
+  const raw = new Map()   // tid → [{ m: value }]
+  const model = relationalModel(state, T)
+  for (const t of model.tables) {
+    const shape = tableShape(state, T, t.id)
+    const recs = tableRecords(state, shape)
+    const rows = recs.map(r => {
+      const row = {}
+      for (const [fid, v] of Object.entries(r.values)) {
+        const cm = code.colMeaning.get(fid)
+        if (cm) { row[cm.m] = v; row.__tid = cm.tid }
+      }
+      return row
+    }).filter(r => r.__tid)
+    if (rows.length) raw.set(rows[0].__tid, rows)
+  }
+  // σ_X: surrogate value → leaves of X's row with it.
+  const sigma = new Map()
+  const sigmaOf = (X, v, depth = 0) => {
+    if (!sigma.has(X)) {
+      const m = new Map()
+      sigma.set(X, m)
+      for (const row of raw.get(`E:${X}`) ?? []) m.set(String(row.sur), row)
+    }
+    const row = sigma.get(X).get(String(v))
+    if (!row || depth > 8) return [`?${v}`]
+    return sp.N(X).flatMap((it, j) => canon(it, row[`k${j}`], depth + 1))
+  }
+  const canon = (it, v, depth = 0) => {
+    if (v == null) return null
+    if (!it) return String(v)
+    if (it.sur) return sigmaOf(it.sur, v, depth)
+    return [String(v)]
+  }
+  const out = new Map()
+  for (const [tid, rows] of raw) {
+    const items = new Map((sp.tables.get(tid)?.cols ?? []).map(c => [c.m, c.item]))
+    out.set(tid, new Set(rows.map(r => {
+      const row = {}
+      for (const [m, v] of Object.entries(r)) {
+        if (m === '__tid') continue
+        if (m.startsWith('u:')) { row[m] = String(v === true || v === 'true'); continue }
+        row[m] = canon(m === 'sur' ? { sur: tid.slice(2) } : items.get(m), v)
+      }
+      return sortedRow(row)
+    })))
+  }
+  return out
+}
+
+// The population of S in `state`, canonical.
+export function canonS(sp, state) {
+  const out = new Set()
+  const pops = state.populations ?? {}, fpops = state.factPopulations ?? {}
+  for (const o of sp.objectTypes) if (o.kind === 'entity')
+    for (const c of pops[o.id] ?? []) out.add(`E:${o.id}:${key(leafValsOf(sp, o.id, c))}`)
+  for (const f of sp.stored) for (const t of fpops[f.id] ?? [])
+    out.add(`f:${f.id}:${key(f.roles.map((r, i) => leafValsOf(sp, r.objectTypeId, t[i])))}`)
+  for (const l of sp.subtypes) if (l.inheritsPreferredIdentifier === false)
+    (pops[l.subId] ?? []).forEach((c, i) => {
+      const sc = superCell(state, l, c)
+      if (sc !== undefined) out.add(`l:${l.id}:${key([leafValsOf(sp, l.subId, c), leafValsOf(sp, l.superId, sc)])}`)
+    })
+  return out
+}
+
+// G(J): the population of S, canonical, from rows of T (image's form).
+export function G(sp, rows) {
+  const out = new Set()
+  const parse = (r) => Object.fromEntries(JSON.parse(r))
+  const tab = (tid) => [...(rows.get(tid) ?? [])].map(parse)
+  const cat = (row, prefix, items) => items.flatMap((_, j) => row[`${prefix}${j}`] ?? [])
+  // An object of type Q with leaves lam, and the objects of its parts.
+  const object = (Q, lam) => {
+    if (sp.isValue(Q) || !lam) return
+    out.add(`E:${Q}:${key(lam)}`)
+    let from = 0
+    for (const p of sp.partsOf(sp.kr(Q)) ?? []) { const k = sp.leaves(p.player).length; object(p.player, lam.slice(from, from + k)); from += k }
+  }
+  // The leaves, as an instance of B, of the Q whose leaves for key root R
+  // are lam (B is Q or one of its supertypes): up the subtype links, through
+  // the row of an own-key subtype to its supertypes' key.
+  const rowBy = (Q, prefix, items, lam) => tab(`E:${Q}`).find(r => key(cat(r, prefix, items)) === key(lam))
+  const holdsR = (Q, R) => sp.kr(Q) === R || (sp.ownKey(Q) && sp.sr(Q) === R)
+  const as = (Q, R, lam, B, depth = 0) => {
+    if (!lam || depth > 8) return null
+    if (Q === B) {
+      if (sp.kr(Q) === R) return lam
+      const row = sp.ownKey(Q) && sp.sr(Q) === R ? rowBy(Q, 's', sp.H(R), lam) : null
+      return row ? cat(row, 'k', sp.N(Q)) : null
+    }
+    for (const Q2 of sp.supersOf(Q)) {
+      if (Q2 !== B && !sp.ancestors(Q2).has(B)) continue
+      let R2 = R, lam2 = lam
+      if (!holdsR(Q2, R)) {
+        if (!(sp.ownKey(Q) && R === Q)) continue
+        const row = rowBy(Q, 'k', sp.N(Q), lam)
+        if (!row) continue
+        R2 = sp.sr(Q); lam2 = cat(row, 's', sp.H(R2))
+      }
+      const v = as(Q2, R2, lam2, B, depth + 1)
+      if (v) return v
+    }
+    return null
+  }
+  for (const E of sp.Tab) {
+    const own = sp.ownKey(E), X = sp.kr(E)
+    for (const row of tab(`E:${E}`)) {
+      const lam = cat(row, 'k', X === E ? sp.N(E) : sp.H(E))
+      object(E, lam)
+      for (const l of sp.subtypes.filter(s => s.subId === E && s.inheritsPreferredIdentifier === false)) {
+        const b = as(E, X, lam, l.superId)
+        if (b) out.add(`l:${l.id}:${key([lam, b])}`)
+      }
+      for (const a of sp.absorbed.get(E) ?? []) {
+        const f = a.f
+        if (a.other == null) { if (row[`u:${f.id}`] === 'true') out.add(`f:${f.id}:${key([lam])}`); continue }
+        const Fp = f.roles[a.other].objectTypeId
+        if (row[`a:${f.id}:0`] == null) continue
+        const lf = cat(row, `a:${f.id}:`, sp.H(Fp))
+        object(Fp, lf)
+        const tu = []; tu[a.own] = lam; tu[a.other] = lf
+        out.add(`f:${f.id}:${key(tu)}`)
+      }
+    }
+  }
+  for (const f of sp.FT) for (const row of tab(`F:${f.id}`)) {
+    const tu = f.roles.map((r, i) => cat(row, `r${i}:`, sp.H(r.objectTypeId)))
+    f.roles.forEach((r, i) => object(r.objectTypeId, tu[i]))
+    out.add(`f:${f.id}:${key(tu)}`)
+  }
+  // Instances of supertypes (inheriting links: the same leaves).
+  for (let changed = true; changed;) {
+    changed = false
+    for (const x of [...out]) {
+      if (!x.startsWith('E:')) continue
+      const i = x.indexOf(':', 2), E = x.slice(2, i), lam = x.slice(i + 1)
+      for (const l of sp.subtypes.filter(s => s.subId === E && s.inheritsPreferredIdentifier !== false)) {
+        const y = `E:${l.superId}:${lam}`
+        if (!out.has(y)) { out.add(y); changed = true }
+      }
+    }
+  }
+  for (const x of [...out]) if (x.startsWith('l:')) {
+    const i = x.indexOf(':', 2), l = sp.subtypes.find(s => s.id === x.slice(2, i)), [, b] = JSON.parse(x.slice(i + 1))
+    out.add(`E:${l.superId}:${key(b)}`)
+  }
+  return out
+}
+
+// The differences of two sets (of rows or canonical facts), at most k.
+export function setDiff(what, a, b, k = 4) {
+  const out = []
+  for (const x of a) if (!b.has(x) && out.length < k) out.push(`${what}: only the spec has ${x}`)
+  for (const x of b) if (!a.has(x) && out.length < 2 * k) out.push(`${what}: only the code has ${x}`)
+  return out
+}
+export function rowsDiff(a, b, k = 4) {
+  const out = []
+  for (const tid of new Set([...a.keys(), ...b.keys()])) out.push(...setDiff(tid, a.get(tid) ?? new Set(), b.get(tid) ?? new Set(), k))
+  return out
+}
