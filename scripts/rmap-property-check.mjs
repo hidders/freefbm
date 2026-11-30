@@ -1441,16 +1441,11 @@ function withoutUnusedValues(st, schemaId) {
 // The failures of one model: [{ prop, text }].
 function check(model, seed, sur) {
   const out = []
-  // (Constraint accounting does not read an objectified fact type that is a
-  // subtype yet, so the constraints Keep every constraint carries are not
-  // checked for such schemas: Pb, Pd, P4 and P8.)
-  let noCarry = false
-  const want = (p) => (!ONLY || ONLY.includes(p)) && !(noCarry && ['Pb', 'Pd', 'P4', 'P8'].includes(p))
+  const want = (p) => !ONLY || ONLY.includes(p)
   let prep
   try { prep = prepare(model, sur) } catch (err) { return [{ prop: 'crash', text: `Generate tables failed: ${err.stack?.split('\n').slice(0, 3).join(' | ')}` }] }
   if (prep.illegal) return [{ prop: 'gen', text: `generated population of S is not legal: ${brief(prep.illegal)}` }]
   const { st, m, T } = prep
-  noCarry = st.subtypes.some(l => st.facts.some(f => f.id === l.subId && f.objectified))
   const fail = (prop, text) => out.push({ prop, text })
   try {
     // P6: the tables, constraints and rules are the spec's (Definition 3);
@@ -1489,7 +1484,7 @@ function check(model, seed, sur) {
       p8Stats.uncarried += u.length
       if (VERBOSE) for (const x of u) console.log(`seed ${seed}: not carried: ${x.text}: ${x.reason}`)
     }
-    const p8 = carried.length > 0 && !noCarry
+    const p8 = carried.length > 0
     const truthOf = p8 && carriedTruth(st, S, T, carried)
     const checkCarried = (sState, tState, what) => {
       const a = truthOf(sState, tState)

@@ -1004,9 +1004,20 @@ supertype objects as instances, in \texttt{nestedEntityMappings}), and a run
 puts each object together with the fact it nests from the link atoms its
 rules build (\texttt{executeRun}; a rule that names the object only by that
 fact finds it by the fact, as a stand-in, \texttt{altKeysOf}). Constraint
-accounting does not read such an $f$ yet (it takes an objectified object to
-be its fact), so the constraints that Keep every constraint carries are not
-established for these schemas (Section~\ref{sec:rest}).
+accounting takes an object of an objectified fact type to be its fact (or a
+value of an identifier of its own beside it), so it reads a schema with such
+an $f$ through an equivalent one in which the link is explicit: $f \sqsubseteq
+B$ becomes a binary fact type $f \mathbin{\mathsf{is}} B$ with $f$'s role
+mandatory and both roles unique, $f$ is no subtype, its objects are its facts,
+and each atom of the rules and of the schema's formulas that uses an object
+$v$ of $f$ at a role of $B$ (or of a supertype of $B$) reads $\exists w\,(v
+\mathbin{\mathsf{is}} B\ w \wedge \ldots w \ldots)$
+(\texttt{withExplicitSupertypes}). The two schemas have the same populations
+up to that renaming, and the new fact type's constraints are only the
+link's, so accounting leaves them out. The carried constraints (C11) of such
+schemas are then those of Section~\ref{sec:carried}: the translation $\tau$
+reads the row of $f$'s table, whose columns holding $B$'s key name the
+supertype's identifier, as $f$'s own (an alternative key, as for C8).
 
 \section{Carried constraints}
 \label{sec:carried}
@@ -1698,9 +1709,7 @@ reduces $M^s$ to $M$ instead.
 
 \begin{itemize}
   \item \emph{C9, the rest.} Subtypes of an objectified fact type with an
-    identifier of its own or that is a subtype, objectified value types, and
-    the carried constraints (C11) of a schema with an objectified fact type
-    that is a subtype, which constraint accounting does not read yet.
+    identifier of its own or that is a subtype, and objectified value types.
   \item \emph{C13, the rest.} Derived entity types with a supertype that is not stored or a view
     type, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a

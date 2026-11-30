@@ -138,11 +138,11 @@ function atomicOf(side, ctx, els) {
     return out
   }
   for (const v of ex.vars) keyOfVar(v.id)
-  // A subtype with an identifier of its own may also name its supertypes'
-  // identifiers (an Rmap row of its table keeps them): those atoms are about
+  // A subtype with an identifier of its own (an objectified fact type too)
+  // may also name its supertypes' identifiers (an Rmap row of its table keeps them): those atoms are about
   // the entity's identity too, not content.
   for (const v of ex.vars) {
-    if (ctx.otById.get(v.typeId)?.kind !== 'entity' || !memo.get(v.id)) continue
+    if ((ctx.otById.get(v.typeId)?.kind !== 'entity' && !ctx.factById.get(v.typeId)?.objectified) || !memo.get(v.id)) continue
     for (const sup of supertypesOf(v.typeId, els)) {
       const parts = schemeParts(sup, ctx, els) ?? []
       const found = parts.map(p => facts.find(x => x.factId === p.factId && x.args[p.entityRoleIndex] === v.id && x.args[p.roleIndex] && keyOfVar(x.args[p.roleIndex])))
@@ -166,7 +166,7 @@ function atomicOf(side, ctx, els) {
     if (x && links.every(l => l.args[0] === x)) {
       content = content.filter(a => !links.includes(a))
       const key = memo.get(x)
-      if (key && !(schemeParts(f0.factId, ctx, els) ?? []).every(p => p.factId.startsWith(`${f0.factId}_il_`))) nest = { kind: 'entity', typeId: f0.factId, key }
+      if (key && !(schemeParts(f0.factId, ctx, els) ?? []).every(p => p.factId.startsWith(`${f0.factId}_il_`))) nest = { kind: 'entity', typeId: f0.factId, key, ...(alts.has(x) ? { alt: alts.get(x) } : {}) }
     }
   }
   if (content.length === 1 && !types.length) {

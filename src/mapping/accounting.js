@@ -54,6 +54,7 @@ import { plainParts } from '../verbalisation/hyphenBinding.js'
 import { isIndependentType, identifiedRoles } from '../utils/independence.js'
 import { withImplicitRules } from './sameModel.js'
 import { withInheritedIdentifiers } from './inheritedIdentifiers.js'
+import { withExplicitSupertypes, isExplicitSupertypeKey } from './objectifiedSubtypes.js'
 import { finiteCases } from './fold.js'
 
 const isFresh = (v) => typeof v === 'string' && v.startsWith('⊥')
@@ -1622,6 +1623,8 @@ export function accountMapping(state, mapping, options) {
 // result, so that the Mappings tab can show progress and stay responsive.
 export function* accountingSteps(state, mapping, { onlyKeys = null } = {}) {
   mapping = withImplicitRules(state, mapping)
+  const X0 = withExplicitSupertypes(state, mapping)
+  if (X0) ({ state, mapping } = X0)
   state = withInheritedIdentifiers(state, [mapping.sourceSchemaId, mapping.targetSchemaId])?.state ?? state
   const t0 = Date.now()
   const worlds = { source: worldOf(state, mapping.sourceSchemaId), target: worldOf(state, mapping.targetSchemaId) }
@@ -1634,7 +1637,7 @@ export function* accountingSteps(state, mapping, { onlyKeys = null } = {}) {
   const fresh = (typeId) => { const v = `⊥${++n}`; if (typeId) fresh.types.set(v, typeId); return v }
   fresh.types = new Map()
   const allEntries = { source: entriesOf(state, mapping.sourceSchemaId), target: entriesOf(state, mapping.targetSchemaId) }
-  const todo = Object.fromEntries(SIDES.map(side => [side, allEntries[side].filter(e => !skipEntry(e) && (!onlyKeys || onlyKeys.has(e.key)))]))
+  const todo = Object.fromEntries(SIDES.map(side => [side, allEntries[side].filter(e => !skipEntry(e) && !isExplicitSupertypeKey(e.key) && (!onlyKeys || onlyKeys.has(e.key)))]))
   const total = todo.source.length + todo.target.length
   let done = 0
   const sides = {}
