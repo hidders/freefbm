@@ -336,7 +336,9 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
           const slots = g.vars.map(bind)
           // No guard where the formula itself says x is an E: x plays a role
           // of E (or of a subtype of E) in a fact atom of the antecedent.
-          const known = conjuncts(g.t === 'forall' ? (g.body.t === 'implies' ? g.body.left : null) : g.body)
+          // (Through quantifiers of the same kind nested in it: ∀x ∀y (F(x, y) → ψ).)
+          const inner = (n) => (n?.t === g.t ? inner(n.body) : n)
+          const known = conjuncts(g.t === 'forall' ? (inner(g.body)?.t === 'implies' ? inner(g.body).left : null) : inner(g.body))
           const guards = g.vars.map((x, i) => (playsIn(known, x) ? null : entityGuard(x.typeId, slots[i], x))).filter(Boolean)
           const body = tr(g.body)
           const vars = declared(slots.flat())
