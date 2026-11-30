@@ -152,13 +152,28 @@ function atomicOf(side, ctx, els) {
       alts.get(v.id).push({ typeId: sup, key: found.flatMap((a, i) => keyOfVar(a.args[parts[i].roleIndex])) })
     }
   }
-  const content = facts.filter(a => !used.has(a))
+  let content = facts.filter(a => !used.has(a))
   const types = ex.atoms.filter(a => a.t === 'type' && vars.get(a.arg)?.typeId !== a.typeId)
+  // An objectified fact type with an identifier of its own (an Rmap row of
+  // its table): its fact, the link facts joining its object x to the
+  // players, and x's identifier. It maps the fact type, and the objectified
+  // type too.
+  let nest = null
+  {
+    const f0 = content.find(a => ctx.factById.get(a.factId)?.objectified && !ctx.factById.get(a.factId)?._link)
+    const links = f0 && f0.args.map((y, i) => content.find(a => a.factId === `${f0.factId}_il_${i}` && a.args[1] === y))
+    const x = links?.every(Boolean) && links[0].args[0]
+    if (x && links.every(l => l.args[0] === x)) {
+      content = content.filter(a => !links.includes(a))
+      const key = memo.get(x)
+      if (key && !(schemeParts(f0.factId, ctx, els) ?? []).every(p => p.factId.startsWith(`${f0.factId}_il_`))) nest = { kind: 'entity', typeId: f0.factId, key }
+    }
+  }
   if (content.length === 1 && !types.length) {
     const a = content[0]
     const roles = a.args.map(id => (id ? keyOfVar(id) : null))
     if (roles.some(r => !r)) return null
-    return { kind: 'fact', factId: a.factId, roles }
+    return { kind: 'fact', factId: a.factId, roles, ...(nest ? { also: nest } : {}) }
   }
   if (!content.length && types.length <= 1) {
     // One entity (or table row) and its identifier.
@@ -187,6 +202,7 @@ export function atomicRules(mapping, side, ctx, els) {
     const id = a.kind === 'fact' ? a.factId : a.typeId
     if (!m.has(id)) m.set(id, [])
     m.get(id).push({ rule, atomic: a })
+    if (a.also) { if (!types.has(a.also.typeId)) types.set(a.also.typeId, []); types.get(a.also.typeId).push({ rule, atomic: a.also }) }
   }
   return { facts, types }
 }

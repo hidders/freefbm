@@ -115,7 +115,7 @@ C6 & entity type without a table & proved \\
 C7 & subtype inheriting its identifier & proved \\
 C8 & subtype with an identifier of its own & proved \\
 C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
-C9 & objectified fact type identified through its link fact types & proved \\
+C9 & objectified fact type, identified through its link fact types or by an identifier of its own & proved (the latter in Section~\ref{sec:ownobj}) \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
 C13 & derived elements as views, constraints over them & proved for fully derived fact types and unaries, view types (root ones too), semi-derived elements and recursive views (Section~\ref{sec:derived}) \\
@@ -323,8 +323,9 @@ $S$ is \emph{well-formed for Rmap} when:
     the rule, in a negation or in an aggregate's part; names bound twice
     are renamed apart); every role is
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
-    type identified through its link fact types only (no reference mode or
-    composite identifier of its own) and is in no subtype link.
+    type identified through its link fact types or by a reference mode or
+    composite identifier of its own (Section~\ref{sec:ownobj}; until then,
+    only the former), and is in no subtype link.
 \end{enumerate}
 \end{definition}
 
@@ -860,6 +861,108 @@ each step needs: the recursive $\Refs$ (Remark~\ref{rem:partfk}), the
 all-or-none \texttt{CHECK} on composite references, and the \texttt{NOT NULL}
 boolean column for unaries.
 \end{remark}
+
+
+\subsection{Objectified fact types with an identifier of their own}
+\label{sec:ownobj}
+
+Let $f$ be an objectified fact type with roles played by $A_1, \ldots,
+A_n$ whose preferred identifier is a reference mode or a composite
+identifier $\IdSchemes(f) = (r_1, \ldots, r_k)$ of its own, so $\kr(f) = f$
+and $\lk_f$ is read through the $r_j$, not through the link fact types. The
+three objectification formulas (N6) still make each link fact type $f_i(f,
+A_i)$ mandatory and functional for $f$, and an object $o \in \pop(f)$ still
+nests exactly one fact $(a_1, \ldots, a_n)$, with $(o, a_i) \in \pop(f_i)$.
+Before this section \texttt{rmap.js} gave $f$ a table holding only
+$\lk_f$ and the fact types absorbed into it: the facts of $f$ were in no
+column and no rule named them, so $\Fwd$ was not injective (two populations
+whose identifier values nest different facts had the same image).
+
+\begin{definition}[Rmap for $f$]
+\label{def:ownobj}
+$f \in \Tab$, and its table $\tbl{f}$ has
+\begin{itemize}
+  \item key columns $\Key_f$ holding $\lk_f$, the primary key (C1), with the
+    part foreign keys of its identifier;
+  \item for each role $i$, columns $c_{f,i}$, $\nk_{A_i}$ of them, holding
+    $\lk_{A_i}$ of the $i$-th player of the fact $o$ nests: \texttt{NOT NULL},
+    with the foreign keys $\Refs(A_i, c_{f,i})$ and the value range
+    \texttt{CHECK}s of a column holding a value-type player of role $i$
+    (C10);
+  \item for each uniqueness constraint of $f$ over roles $U$ (over all roles
+    when $f$ has none), \texttt{UNIQUE} over $\bigcup_{i \in U} c_{f,i}$;
+  \item the columns of the fact types absorbed into $f$, as for any entity
+    type.
+\end{itemize}
+Each $A_i$ plays a role outside identifiers (it is held by $c_{f,i}$, as by
+a fact table's columns). In place of $\mathrm{R}_f^\circ$, $M$ has
+$$(\mathrm{R}_f^\bullet)\quad \exists x\,\exists \bar x\,\big(\iota_f(x,
+  \bar{\fv{y}}) \wedge f(x_1, \ldots, x_n) \wedge \textstyle\bigwedge_i
+  \big(f_i(x, x_i) \wedge \iota_{A_i}(x_i, \bar{\fv{z}}_i)\big)\big)
+  \corr f(\Key{:}\,\bar{\fv{y}},\ c_{f,1}{:}\,\bar{\fv{z}}_1, \ldots,
+  c_{f,n}{:}\,\bar{\fv{z}}_n).$$
+$\Fwd$ fills the row $r_o$ of an object $o$ with $c_{f,i} = \lk_{A_i}(a_i)$ for
+the fact $(a_1, \ldots, a_n)$ that $o$ nests; $\Bwd$ adds, for each row $r$
+of $\tbl{f}$, the fact $(\nu_{A_1}(c_{f,1}(r)), \ldots)$ to $\pop(f)$ with
+$\nu_f(\Key_f(r))$ as its nesting object.
+\end{definition}
+
+These are \texttt{e.roleCols} in \texttt{planRelational} (\texttt{ownIdOf}), and
+in \texttt{buildRules} the link atoms with the players' $\iota$, which
+\texttt{typeAtom} turns into the fact atom as for an objectified fact type
+without an identifier of its own.
+
+\begin{theorem}
+\label{thm:ownobj}
+Theorem~\ref{thm:main} holds for well-formed $S$ whose objectified fact
+types may have identifiers of their own, with (N2) including the uniqueness
+constraints of those fact types.
+\end{theorem}
+
+\begin{proof}
+Let $S^\flat$ be $S$ with each such $f$ replaced by an entity type $E_f$
+with the same identifier, objects and absorbed fact types, the fact type
+$f$ itself left out, and binaries $f_i(E_f, A_i)$, each with a simple
+uniqueness constraint and a mandatory role on $E_f$'s side, together with,
+for each uniqueness constraint $U$ of $f$ (all roles when there is none), an
+external uniqueness constraint $\kappa_U$ saying that no two objects of $E_f$
+have the same $f_i$ values for all $i \in U$. The map $\phi$ that keeps
+every object and fact, drops the facts of $f$ and keeps their link facts as
+facts of the $f_i$ is a bijection from $\Inst(S^{\mathsf{nat}})$ to the
+instances of $S^{\flat,\mathsf{nat}}$ that satisfy the $\kappa_U$: by (N6) the
+link facts of $o$ are one per role and form the fact $o$ nests, so the facts
+of $f$ are recovered from them, and a uniqueness constraint of $f$ over $U$
+holds iff $\kappa_U$ does, since each fact has one nesting object (the third
+objectification formula; for $U$ all roles, $\kappa_U$ is that formula
+itself). Conversely the $f_i$ facts of an object of $E_f$, one per role by
+the mandatory and simple uniqueness constraints, give the fact it nests.
+
+$\mathrm{Rmap}(S^\flat)$ absorbs each $f_i$ into $E_f$ (C2): columns $c_{f_i}$,
+\texttt{NOT NULL} since $E_f$'s role is mandatory, with $\Refs(A_i, c_{f_i})$,
+and the range \texttt{CHECK}s of role $i$ (C10; the role of $A_i$ in $f_i$
+stands for role $i$ of $f$). These are the columns $c_{f,i}$ of
+Definition~\ref{def:ownobj}. Its rules $\mathrm{R}_{E_f}$ and
+$\mathrm{R}_{f_i}$ name the same row by $\Key_f$, and since every
+$c_{f_i}$ is \texttt{NOT NULL} and every $f_i$ mandatory and functional,
+they hold of a pair of populations iff their merge $\mathrm{R}_f^\bullet$
+does (the atom $f(x_1, \ldots, x_n)$ in it is implied by the link atoms and
+(N6), and kept as \texttt{buildRules} writes it). So Theorem~\ref{thm:main}
+for $S^\flat$ gives the bijection between $\Inst(S^{\flat,\mathsf{nat}})$
+and $\Inst(T^\flat)$, where $T^\flat$ is $T$ without the \texttt{UNIQUE}s
+over the $c_{f,i}$. It remains that these \texttt{UNIQUE}s are exactly the
+$\kappa_U$: the rows of $\tbl{f}$ are the objects of $E_f$ ($o \mapsto r_o$,
+and Lemma~\ref{lem:fk}), and $c_{f,i}(r_o) = \lk_{A_i}(a_i)$ with $\lk_{A_i}$
+injective (Lemma~\ref{lem:ident}), so two rows agree on
+$\bigcup_{i \in U} c_{f,i}$ iff their objects have the same $f_i$ values for
+$i \in U$; the columns are \texttt{NOT NULL}, so SQL's \texttt{UNIQUE} is this
+condition. Composing with $\phi$ gives the theorem for $S$.
+\end{proof}
+
+The runs read $f$ the same way: \texttt{withInheritedIdentifiers} gives
+mappings a copy of $S$ in which $f$ is identified through its link fact
+types, as in Section~\ref{sec:prelim}, and its own identifier is an
+ordinary key (mandatory, unique both ways), and it turns a run's result
+back into $f$'s own cells (\texttt{nestedEntityMappings}, beside its facts).
 
 \section{Carried constraints}
 \label{sec:carried}
@@ -1550,10 +1653,7 @@ reduces $M^s$ to $M$ instead.
 \label{sec:rest}
 
 \begin{itemize}
-  \item \emph{C9, the rest.} Objectified fact types with a reference mode or
-    composite identifier of their own (Rmap then still keys the table by
-    the players' columns, and the two identifications meet only through
-    the uniqueness constraint), objectified fact types in subtype links, and
+  \item \emph{C9, the rest.} Objectified fact types in subtype links, and
     objectified value types.
   \item \emph{C13, the rest.} Derived entity types with a supertype that is not stored or a view
     type, derived unaries of derived types, rules

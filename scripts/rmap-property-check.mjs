@@ -172,7 +172,10 @@ function genSchema(r) {
     if (!(f.kind === 'rel' || f.kind === 'ternary') || !r.chance(0.35)) continue
     f.objectified = true
     f.independent = r.chance(0.4)
-    if (r.chance(0.3)) f.identifier = [...f.ucs].sort((a, b) => a.length - b.length)[0]
+    // Some with an identifier of their own (a reference mode): its
+    // instances are its values, nestedEntityMappings says which fact each is.
+    if (r.chance(0.3)) f.ownRef = vt(`O${f.id}Nr`, TEXT)
+    else if (r.chance(0.3)) f.identifier = [...f.ucs].sort((a, b) => a.length - b.length)[0]
     const n = r.int(1, 2)
     for (let j = 0; j < n; j++) {
       const g = { id: `${f.id}n${j}`, kind: r.pick(['attr', 'rel']) }
@@ -908,6 +911,9 @@ function toModel(d, pop) {
       readingParts: words, uniqueness: f.ucs.map((u, k) => ({ id: `${f.id}_u${k}`, roles: u })),
       ...(f.objectified ? { objectified: true, objectifiedKind: 'entity', objectifiedName: `O${f.id}`, isIndependent: !!f.independent, objectifiedIdentifier: f.identifier ?? null } : {}) })
   }
+  for (const f of d.facts) if (f.objectified && f.ownRef) factTypes.push({ id: `${f.id}_ref`, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S,
+    roles: [role(`${f.id}_ref_r0`, f.id, { mandatory: true }), role(`${f.id}_ref_r1`, f.ownRef)], readingParts: ['', 'has', ''],
+    uniqueness: [{ id: `${f.id}_ref_u0`, roles: [0] }, { id: `${f.id}_ref_u1`, roles: [1] }], preferredUniqueness: [[1]] })
   for (const g of d.derived ?? []) factTypes.push(derivedFactType(d, g, role))
   for (const g of d.daggs ?? []) {
     objectTypes.push({ id: g.players[1], kind: 'value', name: `AG${g.id.slice(2)}`, x: 0, y: 0, schemaId: S, datatypeAssignment: g.fn === 'avg' ? { profileId: 'abstract', datatypeId: 'decimal', params: {} } : INT })
@@ -930,8 +936,34 @@ function toModel(d, pop) {
     version: 3,
     schema: { schemas: [{ id: S, name: 'S', profile: 'orm2' }], objectTypes, factTypes, subtypes, externalConstraints },
     diagrams: [{ id: 'd1', name: 'S', schemaId: S, occurrences: [] }], activeDiagramId: 'd1',
-    ...(pop?.objs ? materialise(d, pop) : { populations: pop?.populations ?? {}, factPopulations: pop?.factPopulations ?? {} }),
+    ...withOwnNested(d, pop?.objs ? materialise(d, pop) : { populations: pop?.populations ?? {}, factPopulations: pop?.factPopulations ?? {} }),
   }
+}
+
+// The generator's cells of an objectified fact type are its tuples; one with
+// an identifier of its own holds values of it instead: one per fact, beside
+// it in nestedEntityMappings, and in the tuples of the roles it plays.
+function withOwnNested(d, out) {
+  const owns = d.facts.filter(f => f.objectified && f.ownRef)
+  if (!owns.length) return out
+  const populations = { ...out.populations }, factPopulations = { ...out.factPopulations }, nestedEntityMappings = {}
+  const valOf = new Map()   // fact id → Map(key of tuple → own value)
+  for (const f of owns) {
+    const m = new Map()
+    const vals = (factPopulations[f.id] ?? []).map((t, i) => { const v = `o${f.id}k${i + 1}`; m.set(key(t), v); return v })
+    valOf.set(f.id, m)
+    nestedEntityMappings[f.id] = vals
+    populations[f.ownRef] = [...vals]
+  }
+  // (Players that are themselves such types: the tuples' cells first.)
+  const conv = (p, c) => (valOf.has(p) ? valOf.get(p).get(key(c)) : c)
+  for (const [fid, ts] of Object.entries(factPopulations)) {
+    const players = playersOf(d, fid)
+    if (!players?.some(p => valOf.has(p))) continue
+    factPopulations[fid] = ts.map(t => t.map((c, i) => conv(players[i], c))).filter(t => t.every(c => c !== undefined))
+  }
+  for (const f of owns) factPopulations[`${f.id}_ref`] = nestedEntityMappings[f.id].map(v => [v, v])
+  return { ...out, populations, factPopulations, nestedEntityMappings }
 }
 
 // Derived elements written without a view (the Inspector's choice): now and
@@ -1205,7 +1237,11 @@ function mutate(st, schemaId, r, only = null) {
   const op = tuples.length ? r.pick(['remove', 'change', 'add', 'fresh']) : 'add'
   let desc
   let newValue = null
-  if (op === 'remove') { const k = r.int(0, tuples.length - 1); desc = `removed ${key(tuples[k])} from ${f.id}`; tuples.splice(k, 1) }
+  // An objectified fact type with an identifier of its own: its values stay
+  // beside its tuples (a removed fact takes its value, an added one a new one).
+  const ownNested = f.objectified && st.facts.some(h => h.schemaId === schemaId && (h.preferredUniqueness ?? []).length && h.roles.length === 2 && h.roles[0].objectTypeId === f.id)
+  let nem = ownNested ? [...(st.nestedEntityMappings?.[f.id] ?? [])] : null
+  if (op === 'remove') { const k = r.int(0, tuples.length - 1); desc = `removed ${key(tuples[k])} from ${f.id}`; tuples.splice(k, 1); nem?.splice(k, 1) }
   else if (op === 'change') {
     const k = r.int(0, tuples.length - 1), i = r.int(0, f.roles.length - 1)
     const c = cands(i).filter(x => key(x) !== key(tuples[k][i]))
@@ -1231,24 +1267,36 @@ function mutate(st, schemaId, r, only = null) {
     const t = f.roles.map((_, i) => { const c = cands(i); return c.length ? r.pick(c) : null })
     if (t.some(x => x == null) || tuples.some(x => key(x) === key(t))) return null
     desc = `added ${key(t)} to ${f.id}`; tuples.push(t)
+    if (nem) { let v = `o${f.id}m`; for (let i = 2; nem.includes(v); i++) v = `o${f.id}m${i}`; nem.push(v) }
   }
-  const populations = newValue ? { ...st.populations, [newValue.vtId]: [...(st.populations[newValue.vtId] ?? []), newValue.v] } : st.populations
-  const factPopulations = cascadeState(st, schemaId, { ...st.factPopulations, [f.id]: tuples })
-  return { state: withoutUnusedValues({ ...st, populations, factPopulations }, schemaId), desc, factId: f.id }
+  let populations = newValue ? { ...st.populations, [newValue.vtId]: [...(st.populations[newValue.vtId] ?? []), newValue.v] } : st.populations
+  const nestedEntityMappings = { ...(st.nestedEntityMappings ?? {}), ...(nem ? { [f.id]: nem } : {}) }
+  const factPopulations = cascadeState(st, schemaId, { ...st.factPopulations, [f.id]: tuples }, nestedEntityMappings)
+  // (The values of an objectified fact type's identifier: those it still has.)
+  for (const g of st.facts) if (g.schemaId === schemaId && g.objectified && nestedEntityMappings[g.id]) {
+    const ref = st.facts.find(h => h.schemaId === schemaId && (h.preferredUniqueness ?? []).length && h.roles.length === 2 && h.roles[0].objectTypeId === g.id)
+    if (ref) { factPopulations[ref.id] = nestedEntityMappings[g.id].map(v => [v, v]); populations = { ...populations, [ref.roles[1].objectTypeId]: [...new Set([...(populations[ref.roles[1].objectTypeId] ?? []), ...nestedEntityMappings[g.id]])] } }
+  }
+  return { state: withoutUnusedValues({ ...st, populations, factPopulations, nestedEntityMappings }, schemaId), desc, factId: f.id }
 }
 
 // cascadeNested on a state: a removed or changed tuple of an objectified fact
 // type takes the tuples about its instance with it, as removing an instance
 // does (a tuple about an instance that is not there is not a population).
-function cascadeState(st, schemaId, facts) {
+function cascadeState(st, schemaId, facts, nem = null) {
   const fs = st.facts.filter(g => g.schemaId === schemaId)
   const obj = new Set(fs.filter(g => g.objectified).map(g => g.id))
+  // (With an identifier of its own, an instance's cell is its value, beside
+  // its tuple in nem, which is kept aligned.)
+  const cellsOf = (o) => nem?.[o] ?? facts[o] ?? []
   for (let changed = true; changed;) {
     changed = false
     for (const g of fs) {
       const before = (facts[g.id] ?? []).length
       if (!before || !g.roles.some(ro => obj.has(ro.objectTypeId))) continue
-      facts[g.id] = facts[g.id].filter(t => t.every((c, i) => !obj.has(g.roles[i].objectTypeId) || (facts[g.roles[i].objectTypeId] ?? []).some(x => key(x) === key(c))))
+      const keep = facts[g.id].map(t => t.every((c, i) => !obj.has(g.roles[i].objectTypeId) || cellsOf(g.roles[i].objectTypeId).some(x => key(x) === key(c))))
+      facts[g.id] = facts[g.id].filter((_, i) => keep[i])
+      if (nem?.[g.id]) nem[g.id] = nem[g.id].filter((_, i) => keep[i])
       if (facts[g.id].length !== before) changed = true
     }
   }
@@ -1267,7 +1315,8 @@ function withoutUnusedValues(st, schemaId) {
     const idRole = f.roles.findIndex((_, i) => ident.has(`${f.id}:${i}`))
     if (idRole >= 0) {
       // An identifying fact: its values are the identified instances' cells.
-      f.roles.forEach((r, i) => { if (i !== idRole) for (const c of st.populations[f.roles[idRole].objectTypeId] ?? []) use(r.objectTypeId, c) })
+      const ip = f.roles[idRole].objectTypeId
+      f.roles.forEach((r, i) => { if (i !== idRole) for (const c of st.populations[ip] ?? st.nestedEntityMappings?.[ip] ?? []) use(r.objectTypeId, c) })
       continue
     }
     for (const t of st.factPopulations[f.id] ?? []) f.roles.forEach((r, i) => use(r.objectTypeId, t[i]))
@@ -1295,7 +1344,7 @@ function check(model, seed, sur) {
     const why = (want('P6') || want('P7')) && spec.outOfScope(st, S)
     if (why) scopeStats.out[why] = (scopeStats.out[why] ?? 0) + 1
     if ((want('P6') || want('P7')) && !why) {
-      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (st.subtypes.some(l => l.schemaId === S && sp.viewTypes.has(l.subId) && sp.viewTypes.has(l.superId))) scopeStats.viewSubs = (scopeStats.viewSubs ?? 0) + 1; if (st.subtypes.some(l => l.schemaId === S && sp.viewTypes.has(l.superId) && !sp.viewTypes.has(l.subId))) scopeStats.storedSubs = (scopeStats.storedSubs ?? 0) + 1; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++; if (st.facts.some(f => f.schemaId === S && f.derivation && (f.roles.some(ro => ro.mandatory) || (f.uniqueness ?? []).length > 1))) scopeStats.overDerived++; if (st.facts.some(f => f.schemaId === S && f.derivation === 'semiDerived' && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id)))) { scopeStats.recs++; if (st.objectTypes.some(o => o.schemaId === T && (o.tableRules ?? []).some(tr => tr.mode === 'semiDerived' && JSON.stringify(tr.body).includes(JSON.stringify(o.id))))) scopeStats.recViews++ } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"tc"'))) { scopeStats.tcs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"t":"tc"'))) scopeStats.tcViews++; if (st.facts.some(f => f.schemaId === S && negInStep(f.derivationRule))) { scopeStats.tcNegs = (scopeStats.tcNegs ?? 0) + 1; if (st.objectTypes.some(o => o.schemaId === T && negInStep(o.tableRules))) scopeStats.tcNegViews = (scopeStats.tcNegViews ?? 0) + 1 } } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"agg"'))) { scopeStats.aggs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"k":"term"'))) scopeStats.aggViews++ } } catch (err) {
+      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (st.subtypes.some(l => l.schemaId === S && sp.viewTypes.has(l.subId) && sp.viewTypes.has(l.superId))) scopeStats.viewSubs = (scopeStats.viewSubs ?? 0) + 1; if (st.subtypes.some(l => l.schemaId === S && sp.viewTypes.has(l.superId) && !sp.viewTypes.has(l.subId))) scopeStats.storedSubs = (scopeStats.storedSubs ?? 0) + 1; if (sp.ownNested.size) scopeStats.ownNested = (scopeStats.ownNested ?? 0) + 1; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++; if (st.facts.some(f => f.schemaId === S && f.derivation && (f.roles.some(ro => ro.mandatory) || (f.uniqueness ?? []).length > 1))) scopeStats.overDerived++; if (st.facts.some(f => f.schemaId === S && f.derivation === 'semiDerived' && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id)))) { scopeStats.recs++; if (st.objectTypes.some(o => o.schemaId === T && (o.tableRules ?? []).some(tr => tr.mode === 'semiDerived' && JSON.stringify(tr.body).includes(JSON.stringify(o.id))))) scopeStats.recViews++ } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"tc"'))) { scopeStats.tcs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"t":"tc"'))) scopeStats.tcViews++; if (st.facts.some(f => f.schemaId === S && negInStep(f.derivationRule))) { scopeStats.tcNegs = (scopeStats.tcNegs ?? 0) + 1; if (st.objectTypes.some(o => o.schemaId === T && negInStep(o.tableRules))) scopeStats.tcNegViews = (scopeStats.tcNegViews ?? 0) + 1 } } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"agg"'))) { scopeStats.aggs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"k":"term"'))) scopeStats.aggViews++ } } catch (err) {
         if (!/not well-formed/.test(err.message)) throw err
         // A schema the generator made that is not well-formed (item own of
         // Definition 2): fine when Generate tables warns about it too.
@@ -1652,7 +1701,7 @@ for (let run = 0; run < RUNS; run++) {
   }
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
-if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types (${scopeStats.viewSubs ?? 0} with view types of view types, ${scopeStats.storedSubs ?? 0} with stored subtypes of view types), ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type, ${scopeStats.aggs} with aggregates (${scopeStats.aggViews} as computed columns), ${scopeStats.tcs} with closures (${scopeStats.tcViews} as recursive views; ${scopeStats.tcNegs ?? 0} with a negation in a step, ${scopeStats.tcNegViews ?? 0} as views), ${scopeStats.recs} with self-reading semi-derived rules (${scopeStats.recViews} as recursive views); out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
+if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types (${scopeStats.viewSubs ?? 0} with view types of view types, ${scopeStats.storedSubs ?? 0} with stored subtypes of view types), ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type, ${scopeStats.aggs} with aggregates (${scopeStats.aggViews} as computed columns), ${scopeStats.tcs} with closures (${scopeStats.tcViews} as recursive views; ${scopeStats.tcNegs ?? 0} with a negation in a step, ${scopeStats.tcNegViews ?? 0} as views), ${scopeStats.recs} with self-reading semi-derived rules (${scopeStats.recViews} as recursive views), ${scopeStats.ownNested ?? 0} with objectified fact types with an identifier of their own; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
 if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S${p8Stats.noViews ? `; ${p8Stats.noViews} schemas with derived elements without a view: ${p8Stats.unfolded} constraints carried unfolded, ${p8Stats.uncarried} not` : ''}`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {
