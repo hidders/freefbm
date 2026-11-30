@@ -84,6 +84,16 @@ export function withInheritedIdentifiers(state, schemaIds) {
     const owner = rootOwner(withOwner[0].owner)
     own.set(id, { parts: partsOf(sch.rm, sch.cp), scheme: sch, edges: withOwner.filter(x => rootOwner(x.owner) === owner).map(x => x.e), owner })
   }
+  // Objectified fact types with an identifier of their own: their cells are
+  // its values (nestedEntityMappings, row by row beside the fact type's
+  // tuples), and in the copy their tuples, as for one without (identified
+  // through its link fact types); the own identifier an ordinary key.
+  for (const f of facts) {
+    if (!f.objectified || f.objectifiedKind === 'value' || otById.has(f.id) || !inScope.has(f.schemaId)) continue
+    const rm = findRefMode(f, facts, objectTypes)
+    const cp = rm ? null : findCompositePI(f, facts, objectTypes, constraints)
+    if (rm || cp) own.set(f.id, { parts: partsOf(rm, cp), scheme: { rm, cp }, edges: [], owner: null, nested: f })
+  }
   if (!own.size) return null
 
   // The own subtype whose cells a type holds (itself, or one it inherits
@@ -149,6 +159,17 @@ export function withInheritedIdentifiers(state, schemaIds) {
       const m = new Map()
       toCanon.set(h, m)
       const o = own.get(h)
+      if (o.nested) {
+        // Row i's own cell is the fact type's tuple i, its parts converted.
+        const tuples = state.factPopulations?.[h] ?? []
+        ;(state.nestedEntityMappings?.[h] ?? []).forEach((c, i) => {
+          const t = tuples[i]
+          if (!Array.isArray(t)) return
+          const parts = o.nested.roles.map((r, j) => convert(r.objectTypeId, t[j]))
+          if (parts.every(x => x !== undefined && projCellKey(x) !== null)) m.set(keyOf(c), parts)
+        })
+        return m.get(keyOf(cell))
+      }
       const sup = o.edges[0]
       ;(state.populations?.[h] ?? []).forEach((c, i) => {
         const s = supCell(sup, i)
@@ -211,7 +232,7 @@ export function withInheritedIdentifiers(state, schemaIds) {
   for (const [id, o] of own) {
     const byFact = new Map()
     for (const [k, p] of o.parts.entries()) { if (!byFact.has(p.factId)) byFact.set(p.factId, []); byFact.get(p.factId).push({ ...p, k }) }
-    for (const c of state.populations?.[id] ?? []) {
+    for (const c of (o.nested ? state.nestedEntityMappings?.[id] : state.populations?.[id]) ?? []) {
       const canon = canonOf(id, c)
       if (canon === undefined) continue
       const partCells = o.parts.length === 1 ? [c] : (Array.isArray(c) ? c : [])
@@ -236,7 +257,8 @@ export function withInheritedIdentifiers(state, schemaIds) {
     subtypeMappings[id] = h ? rows.filter((_, i) => canonOf(h, state.populations?.[h]?.[i]) !== undefined) : rows
   }
 
-  const newState = { ...state, facts: newFacts, subtypes: newSubtypes, constraints: newConstraints, populations, factPopulations, subtypeMappings }
+  const nestedEntityMappings = Object.fromEntries(Object.entries(state.nestedEntityMappings ?? {}).filter(([id]) => !own.has(id)))
+  const newState = { ...state, facts: newFacts, subtypes: newSubtypes, constraints: newConstraints, populations, factPopulations, subtypeMappings, nestedEntityMappings }
 
   // ── Back ──
   // pops: { populations, factPopulations } of the copy, for the elements of
@@ -283,10 +305,11 @@ export function withInheritedIdentifiers(state, schemaIds) {
       return players.reduce((acc, p, i) => acc.flatMap(a => backOf(p, cell[i]).map(x => [...a, x])), [[]])
     }
     const identifying = new Set([...own.values()].flatMap(o => o.parts.map(p => p.factId)))
-    const populations = {}, factPopulations = {}, subtypeMappings = {}
+    const populations = {}, factPopulations = {}, subtypeMappings = {}, nestedEntityMappings = {}
     let dropped = 0
     const canonsOf = new Map()   // type → the copy's cell of each of its cells
     for (const [id, cells] of Object.entries(P)) {
+      if (own.get(id)?.nested) continue
       if (!changes(id)) { populations[id] = cells; canonsOf.set(id, cells); continue }
       const out = [], canons = []
       for (const c of cells) {
@@ -321,11 +344,25 @@ export function withInheritedIdentifiers(state, schemaIds) {
       // Tuples of an own identifier follow from the cells again.
       if (identifying.has(id)) continue
       const f = factById.get(id)
+      // An objectified fact type with an identifier of its own: a tuple per
+      // own cell of its instance, beside it in nestedEntityMappings.
+      if (own.get(id)?.nested) {
+        const ts = [], cs = []
+        for (const t of tuples) {
+          const owns = ownsOf(id, t)
+          if (!owns.length) { dropped++; continue }
+          const parts = t.reduce((acc, c, i) => acc.flatMap(a => backOf(f.roles[i].objectTypeId, c).map(x => [...a, x])), [[]])
+          for (const c of owns) for (const p of parts) { ts.push(p); cs.push(c) }
+        }
+        factPopulations[id] = ts
+        nestedEntityMappings[id] = cs
+        continue
+      }
       const hs = f?.roles.map(r => changes(r.objectTypeId)) ?? []
       if (!hs.some(Boolean)) { factPopulations[id] = tuples; continue }
       factPopulations[id] = tuples.flatMap(t => t.reduce((acc, c, i) => acc.flatMap(a => (hs[i] ? backOf(f.roles[i].objectTypeId, c) : [c]).map(x => [...a, x])), [[]]))
     }
-    return { populations, factPopulations, subtypeMappings, dropped }
+    return { populations, factPopulations, subtypeMappings, nestedEntityMappings, dropped }
   }
 
   return { state: newState, back, own }

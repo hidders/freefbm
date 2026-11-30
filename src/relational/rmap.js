@@ -120,6 +120,12 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // Objectified fact types (without an identifier of their own) are entity
   // types here, identified by their role players; their table is their facts'.
   const nestedOf = (id) => (ctx.factById.get(id)?.objectified && !ctx.factById.get(id)._link ? ctx.factById.get(id) : null)
+  // One with an identifier of its own (a reference mode or a composite
+  // identifier over fact types of its own), not through its link fact types.
+  const ownIdOf = (f) => {
+    const sch = schemeOf(f.id, els)
+    return !!sch && !(sch.kind === 'composite' && sch.parts.every(p => p.factId.startsWith(`${f.id}_il_`)))
+  }
   const isEntity = (id) => ctx.otById.get(id)?.kind === 'entity' || !!nestedOf(id)
   const supersOf = (id) => ctx.subtypes.filter(s => s.subId === id).map(s => s.superId)
   const subsOf = (id) => ctx.subtypes.filter(s => s.superId === id).map(s => s.subId)
@@ -440,7 +446,33 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       if (e.surrogate) t.uniques.push(nat.map(c => c.name)); else t.pk = nat.map(c => c.name)
       // An objectified fact type: keyed by its uniqueness constraint.
       const nf = nestedOf(e.typeId)
-      if (nf) {
+      if (nf && ownIdOf(nf)) {
+        // With an identifier of its own: keyed by that identifier, as any
+        // entity type; its roles are columns of their own (NOT NULL: each
+        // instance is a fact), each referring to its player's table, and
+        // its uniqueness constraints UNIQUE over them (Halpin's Rmap).
+        e.roleCols = nf.roles.map((r) => {
+          const player = r.objectTypeId
+          const isValue = ctx.otById.get(player)?.kind === 'value'
+          const words = snake(r.roleName)
+          const cols = refCols(player).map(c => addCol({
+            ...c,
+            name: isValue ? (words || c.name) : (words ? `${words}_${c.name}` : c.name),
+            notNull: true,
+            ranges: [...(c.ranges ?? []), ...(isValue && r.valueRange?.length ? [r.valueRange] : [])],
+          }))
+          if (entities.has(player)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: player })
+          else if (!isValue) partFks(t, player, cols)
+          return cols
+        })
+        const ucs = [...(nf.preferredUniqueness ?? []), ...(nf.uniqueness ?? []).map(u => u.roles ?? [])].filter(u => u.length)
+        const have = (cols) => [t.pk, ...t.uniques].some(k => k && k.length === cols.length && k.every(c => cols.includes(c)))
+        for (const u of ucs.length ? ucs : [nf.roles.map((_, i) => i)]) {
+          const cols = [...u].sort((a, b) => a - b).flatMap(i => e.roleCols[i].map(c => c.name))
+          if (!have(cols)) t.uniques.push(cols)
+        }
+        if (!ucs.length) warn(`${typeName(nf.id)} has no uniqueness constraint; its roles' columns together are UNIQUE`)
+      } else if (nf) {
         const ranges = []
         let from = 0
         for (const r of nf.roles) { const n = keyOf(r.objectTypeId).length; ranges.push(colRange(heldOf(e.typeId), [from, from + n])); from += n }
@@ -864,6 +896,18 @@ function buildRules(plan, rel) {
         const ys = refNames(sup, e.superCols).map(n => (k.names.includes(n) ? `super_${n}` : n))
         identify(osc, plan, x, sup, ys)
         Object.assign(k.args, refArgs(rsc, plan, rel, sup, e.superCols.map(c => ({ table: t.name, name: c.name })), ys))
+      }
+      // One with an identifier of its own: its roles' columns name its
+      // players through its link fact types.
+      if (e.roleCols) {
+        const nf0 = plan.ctx.factById.get(e.typeId)
+        nf0.roles.forEach((r, i) => {
+          const w = osc.mk(r.objectTypeId)
+          osc.atoms.push({ t: 'fact', factId: `${nf0.id}_il_${i}`, args: [x, w] })
+          const ys = refNames(r.objectTypeId, e.roleCols[i]).map(n => (k.names.includes(n) ? `role_${n}` : n))
+          identify(osc, plan, w, r.objectTypeId, ys)
+          Object.assign(k.args, refArgs(rsc, plan, rel, r.objectTypeId, e.roleCols[i].map(c => ({ table: t.name, name: c.name })), ys))
+        })
       }
       // An objectified fact type's row is also a fact of it: its players are
       // the ones the implied links name.
