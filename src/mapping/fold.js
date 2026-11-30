@@ -255,13 +255,14 @@ function fragmentOf(el, kind, ctx, forView = false) {
       case 'type': atoms.push(n); return
       case 'not':
         // A view may say NOT EXISTS (one level): the negated part's own
-        // variables and atoms, joined to the rest through its slots.
-        if (forView && scope == null) {
-          const outer = [vars, atoms]
-          vars = []; atoms = []; scope = 'not'
+        // variables and atoms, joined to the rest through its slots. A
+        // closure's step may hold one too (NOT EXISTS in its query).
+        if (forView && (scope == null || scope === 'tc')) {
+          const outer = [vars, atoms], was = scope
+          vars = []; atoms = []; scope = was === 'tc' ? 'tcnot' : 'not'
           walk(n.arg)
           const neg = { t: 'not', vars, atoms }
-          ;[vars, atoms] = outer; scope = null
+          ;[vars, atoms] = outer; scope = was
           atoms.push(neg)
           return
         }
@@ -271,7 +272,7 @@ function fragmentOf(el, kind, ctx, forView = false) {
         // recursive query): its step φ a part of its own, as a negation's,
         // its variables renamed apart (TC may reuse outer names). It may sit
         // in a negation or an aggregate's part, not in another closure.
-        if (forView && scope !== 'tc') {
+        if (forView && scope !== 'tc' && scope !== 'tcnot') {
           if (!n.args?.[0] || !n.args?.[1]) throw new FoldError('its transitive closure has an open end')
           const k = ++tcN
           const ren = new Map((n.vars ?? []).map(v => [v.id, `${v.id}~c${k}`]))
@@ -380,8 +381,10 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     ...negs.flatMap((n, i) => n.atoms.filter(a => a.t === 'tc').map(c => ({ ...c, parent: i }))),
     ...aggs.flatMap((g, i) => g.atoms.filter(a => a.t === 'tc').map(c => ({ ...c, parent: `a${i}` }))),
   ]
-  const innerVars = new Set([...negs, ...tcs, ...aggs].flatMap(a => a.vars.map(v => v.id)))
-  const varType = new Map([...frag.roots, ...(frag.terms ?? []), ...frag.vars, ...negs.flatMap(a => a.vars), ...tcs.flatMap(a => a.vars), ...aggs.flatMap(a => a.vars)].map(v => [v.id, v.typeId]))
+  // (A closure's step may hold negations of its own: groups c<i>n<j>.)
+  const stepNegs = (c) => c.atoms.filter(a => a.t === 'not')
+  const innerVars = new Set([...negs, ...tcs, ...aggs, ...tcs.flatMap(stepNegs)].flatMap(a => a.vars.map(v => v.id)))
+  const varType = new Map([...frag.roots, ...(frag.terms ?? []), ...frag.vars, ...negs.flatMap(a => a.vars), ...tcs.flatMap(a => a.vars), ...tcs.flatMap(stepNegs).flatMap(a => a.vars), ...aggs.flatMap(a => a.vars)].map(v => [v.id, v.typeId]))
   const innerSlots = new Set()
   const slotsMemo = new Map()
   const slotsOf = (id) => {
@@ -509,6 +512,7 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
       else if (a.t === 'type') end({ ...a, arg: r(a.arg) })
       else if (a.t === 'const') end({ ...a, v: r(a.v) })
       else if (a.t === 'veq') end({ ...a, a: r(a.a), b: r(a.b) })
+      else if (a.t === 'not') throw new FoldError(`its transitive closure's step has a negation and an end over ${t.name}, which has no table of its own`)
       else throw new FoldError('its transitive closure\'s step can\'t be written over the tables')
     }
   })
@@ -532,8 +536,13 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   tcs.forEach((c, i) => {
     for (const id of [...c.own.map(v => v.id), ...c.args]) if (slotsOf(id).length !== 1) throw new FoldError('its transitive closure is over objects with a composite identifier')
     grp = `c${i}`
-    c.atoms.forEach(doAtom)
+    c.atoms.filter(a => a.t !== 'not').forEach(doAtom)
     named(c.vars.filter(v => !c.own.some(o => o.id === v.id)))
+    stepNegs(c).forEach((ng, j) => {
+      grp = `c${i}n${j}`
+      ng.atoms.forEach(doAtom)
+      named(ng.vars)
+    })
     grp = null
   })
   if (kind === 'type' && frag.roots[0]?.id === SUBJECT && !asserted.has(SUBJECT)) {
@@ -790,13 +799,22 @@ function finishOther(parts, S, frontier, ctx, forView = false, wanted = []) {
   // An aggregate's part (group a<i>) is not in the pattern: its term reads
   // it; a closure's step (c<i>) is its atom's.
   const aggGroups = all.filter(g => typeof g === 'string' && g.startsWith('a'))
-  const tcGroups = all.filter(g => typeof g === 'string' && g.startsWith('c'))
+  const tcGroups = all.filter(g => typeof g === 'string' && /^c\d+$/.test(g))
   const strip = ({ grp, ...a }) => a
+  // A closure's step with the negations in it (c<i>n<j>): a variable is
+  // the step's when only the step and its negations use it, and not one
+  // negation alone.
+  const nestedOf = (g) => all.filter(h => typeof h === 'string' && h.startsWith(`${g}n`))
+  const inFamily = (v, g) => { const w = where.get(v.id); return !!w && [...w].every(x => x === g || nestedOf(g).includes(x)) }
+  const stepOf = (g) => ({
+    vars: vars.filter(v => inFamily(v, g) && !nestedOf(g).some(h => local(v, h))),
+    atoms: [...atoms.filter(a => a.grp === g).map(strip), ...nestedOf(g).map(h => ({ t: 'not', vars: vars.filter(v => local(v, h)), atoms: atoms.filter(a => a.grp === h).map(strip) }))],
+  })
   return {
-    vars: vars.filter(v => !all.some(g => local(v, g))),
+    vars: vars.filter(v => !all.some(g => local(v, g)) && !tcGroups.some(g => inFamily(v, g))),
     atoms: [...atoms.filter(a => a.grp == null), ...groups.map(g => ({ t: 'not', _g: g, vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }))],
     ...(aggGroups.length ? { aggs: Object.fromEntries(aggGroups.map(g => [g, { vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }])) } : {}),
-    ...(tcGroups.length ? { tcs: Object.fromEntries(tcGroups.map(g => [g, { vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }])) } : {}),
+    ...(tcGroups.length ? { tcs: Object.fromEntries(tcGroups.map(g => [g, stepOf(g)])) } : {}),
   }
 }
 
