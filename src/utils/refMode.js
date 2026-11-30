@@ -345,8 +345,10 @@ export function findInheritedPI(entity, facts, objectTypes, subtypes, constraint
       if (cp) return { kind: 'compositePI', cp, supertype: sup }
       // Nested entity with no explicit PI: implicit composite PI over its own
       // role players. Synthesize a cp so callers (population editors, etc.)
-      // can treat it like any other composite PI.
-      if (sup.objectified && sup.objectifiedKind !== 'value') {
+      // can treat it like any other composite PI. (Unless it inherits an
+      // identifier itself: then that one, further up.)
+      const supInherits = (subtypes || []).some(s => s.subId === sup.id && s.inheritsPreferredIdentifier !== false)
+      if (sup.objectified && sup.objectifiedKind !== 'value' && !supInherits) {
         const arity = sup.arity ?? sup.roles?.length ?? 0
         const cpImplicit = {
           factId: sup.id,
@@ -387,7 +389,7 @@ export function findAllInheritedPIs(entity, facts, objectTypes, subtypes, constr
       if (rm) { found.push({ kind: 'refMode', refMode: rm, supertype: sup }); continue }
       const cp = findCompositePI(sup, facts, objectTypes, constraints)
       if (cp) { found.push({ kind: 'compositePI', cp, supertype: sup }); continue }
-      if (sup.objectified && sup.objectifiedKind !== 'value') {
+      if (sup.objectified && sup.objectifiedKind !== 'value' && !(subtypes || []).some(s => s.subId === sup.id && s.inheritsPreferredIdentifier !== false)) {
         const arity = sup.arity ?? sup.roles?.length ?? 0
         found.push({ kind: 'compositePI', cp: { factId: sup.id, identifyingRoleIndices: Array.from({ length: arity }, (_, i) => i), entityRoleIndex: null }, supertype: sup })
         continue

@@ -332,10 +332,14 @@ function altKeysOf(typeId, data) {
     if (parts.length && parts.every(Boolean)) keys.push(parts)
   }
   // An objectified fact type named otherwise (it inherits an identifier, or
-  // has one of its own): the fact it nests is a key, through its links.
-  const nf = factById.get(typeId)
-  if (nf?.objectified && !(sch?.kind === 'composite' && sch.parts.every(p => p.factId.startsWith(`${typeId}_il_`))))
-    keys.push(nf.roles.map((_, i) => ({ factId: `${typeId}_il_${i}`, entityRi: 0, valueRi: 1 })))
+  // has one of its own), or a subtype of one: the fact it nests is a key,
+  // through its links.
+  for (const id of ups) {
+    const nf = factById.get(id)
+    const own = schemeOf(id, data)
+    if (nf?.objectified && !(own?.kind === 'composite' && own.parts.every(p => p.factId.startsWith(`${id}_il_`))))
+      keys.push(nf.roles.map((_, i) => ({ factId: `${id}_il_${i}`, entityRi: 0, valueRi: 1 })))
+  }
   keys.sort((a, b) => a.length - b.length)
   m.set(typeId, keys)
   return keys
@@ -459,7 +463,7 @@ function buildSide(side, y, data, pop, ident) {
         // the entity another rule built (withFoundInvented), else it goes.
         // So is the fact an objectified fact type's instance nests (one that
         // inherits an identifier: nothing gives that identifier here).
-        if (sch.kind === 'composite' || key[0]?.factId?.startsWith(`${v.typeId}_il_`)) (pop.standIns ??= new Set()).add(v.typeId)
+        if (sch.kind === 'composite' || /_il_\d+$/.test(key[0]?.factId ?? '')) (pop.standIns ??= new Set()).add(v.typeId)
         outer = true
         break
       }

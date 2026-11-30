@@ -91,9 +91,7 @@ export function outOfScope(state, S) {
   const sc = schemaOf(state, S)
   for (const f of sc.nested.values()) {
     if (f.objectifiedKind === 'value') return 'objectified fact types as value types'
-    // (Subtypes of one identified through its link fact types are in scope,
-    // and so is one that is a subtype.)
-    if (sc.subtypes.some(l => l.superId === f.id && (sc.ownNested.has(f.id) || sc.subtypes.some(k => k.subId === f.id)))) return 'subtypes of objectified fact types with an identifier of their own or that are subtypes'
+    // (Subtypes of one are in scope, and so is one that is a subtype.)
   }
   // Fully derived binaries are in scope (as views, step 2 of the plan for
   // derived elements); other derived elements not yet.

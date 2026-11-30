@@ -115,7 +115,7 @@ C6 & entity type without a table & proved \\
 C7 & subtype inheriting its identifier & proved \\
 C8 & subtype with an identifier of its own & proved \\
 C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
-C9 & objectified fact type, identified through its link fact types or by an identifier of its own, as a subtype, and its subtypes when identified through its link fact types & proved (the latter in Section~\ref{sec:ownobj}) \\
+C9 & objectified fact type, identified through its link fact types or by an identifier of its own, as a subtype, and its subtypes & proved (the latter in Section~\ref{sec:ownobj}) \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
 C13 & derived elements as views, constraints over them & proved for fully derived fact types and unaries, view types (root ones too), semi-derived elements and recursive views (Section~\ref{sec:derived}) \\
@@ -335,8 +335,7 @@ $S$ is \emph{well-formed for Rmap} when:
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types or by a reference mode or
     composite identifier of its own (Section~\ref{sec:ownobj}; until then,
-    only the former); it is a supertype only when it is identified
-    through its link fact types and is no subtype.
+    only the former), and it may be a subtype and a supertype.
 \end{enumerate}
 \end{definition}
 
@@ -1018,6 +1017,17 @@ link's, so accounting leaves them out. The carried constraints (C11) of such
 schemas are then those of Section~\ref{sec:carried}: the translation $\tau$
 reads the row of $f$'s table, whose columns holding $B$'s key name the
 supertype's identifier, as $f$'s own (an alternative key, as for C8).
+
+\paragraph{Their subtypes.} A subtype $P$ of $f$ that inherits $f$'s
+identifier is a subtype like any other (C7): $\kr(P) = \kr(f)$, which is $f$
+itself when $f$ is identified through its link fact types or by an
+identifier of its own (Definition~\ref{def:ownobj}), and $\kr(B)$ when $f$
+inherits $B$'s. Its table is keyed by $\kr(P)$'s key, with a foreign key to
+$f$'s table, and the proof of C7 applies unchanged: it uses only that $P$'s
+objects are objects of $f$, named as $f$'s are. A run names an object of
+$P$ by the fact it nests as it names one of $f$ (\texttt{altKeysOf} gives a
+subtype of $f$ the key of $f$'s link fact types), and constraint accounting
+reads $P$'s objects as $f$'s in the copy with the link made explicit.
 
 \section{Carried constraints}
 \label{sec:carried}
@@ -1708,8 +1718,7 @@ reduces $M^s$ to $M$ instead.
 \label{sec:rest}
 
 \begin{itemize}
-  \item \emph{C9, the rest.} Subtypes of an objectified fact type with an
-    identifier of its own or that is a subtype, and objectified value types.
+  \item \emph{C9, the rest.} Objectified value types.
   \item \emph{C13, the rest.} Derived entity types with a supertype that is not stored or a view
     type, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a
