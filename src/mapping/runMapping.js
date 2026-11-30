@@ -331,6 +331,11 @@ function altKeysOf(typeId, data) {
     })
     if (parts.length && parts.every(Boolean)) keys.push(parts)
   }
+  // An objectified fact type named otherwise (it inherits an identifier, or
+  // has one of its own): the fact it nests is a key, through its links.
+  const nf = factById.get(typeId)
+  if (nf?.objectified && !(sch?.kind === 'composite' && sch.parts.every(p => p.factId.startsWith(`${typeId}_il_`))))
+    keys.push(nf.roles.map((_, i) => ({ factId: `${typeId}_il_${i}`, entityRi: 0, valueRi: 1 })))
   keys.sort((a, b) => a.length - b.length)
   m.set(typeId, keys)
   return keys
@@ -452,7 +457,9 @@ function buildSide(side, y, data, pop, ident) {
         pop.invented.set(v.typeId, key)
         // A composite identifier is no surrogate: the stand-in only finds
         // the entity another rule built (withFoundInvented), else it goes.
-        if (sch.kind === 'composite') (pop.standIns ??= new Set()).add(v.typeId)
+        // So is the fact an objectified fact type's instance nests (one that
+        // inherits an identifier: nothing gives that identifier here).
+        if (sch.kind === 'composite' || key[0]?.factId?.startsWith(`${v.typeId}_il_`)) (pop.standIns ??= new Set()).add(v.typeId)
         outer = true
         break
       }
@@ -499,7 +506,24 @@ function buildSide(side, y, data, pop, ident) {
     if (a.t === 'type' && env.has(a.arg)) addInst(a.typeId, env.get(a.arg))
     if (a.t === 'fact' && a.args.every(id => env.has(id))) {
       const f = lk.factById.get(a.factId)
-      if (!f) continue
+      if (!f) {
+        // A link fact type of an objectified fact type whose instances are
+        // not its facts (it inherits a supertype's identifier): which fact
+        // an instance nests, put together in executeRun.
+        const m = /^(.*)_il_(\d+)$/.exec(a.factId)
+        const nf = m && lk.factById.get(m[1])
+        if (nf?.objectified && a.args.length === 2) {
+          const e = env.get(a.args[0])
+          if (keyOf(e) === null) continue
+          if (!pop.links) pop.links = new Map()
+          if (!pop.links.has(nf.id)) pop.links.set(nf.id, new Map())
+          const byInst = pop.links.get(nf.id)
+          const k = keyOf(e)
+          if (!byInst.has(k)) byInst.set(k, { cell: e, parts: [] })
+          byInst.get(k).parts[Number(m[2])] = env.get(a.args[1])
+        }
+        continue
+      }
       // Players get the instances too (a variable may be of a subtype).
       a.args.forEach((id, i) => addInst(f.roles[i]?.objectTypeId, env.get(id)))
       if (ident.entity.has(f.id) || ident.nested.has(f.id)) continue
@@ -556,7 +580,7 @@ export function runMapping(state, mapping, direction = 'forward') {
     if (st.schemaId !== schemaId || st.inheritsPreferredIdentifier !== false) continue
     subtypeMappings[st.id] = (populations[st.subId] ?? []).map(c => (Array.isArray(c) ? c : [c]))
   }
-  return { from, to, schemaId, populations, factPopulations, subtypeMappings, rules, counts, log, invented }
+  return { from, to, schemaId, populations, factPopulations, subtypeMappings, nestedEntityMappings: ex.nestedEntityMappings, rules, counts, log, invented }
 }
 
 // What a run needs that does not depend on the population: the rules' sides
@@ -675,7 +699,44 @@ export function executeRun(prep, pops, { limit, fresh = null } = {}) {
   for (const [id, m] of pop.types) populations[id] = [...m.values()]
   for (const [id, m] of pop.facts) factPopulations[id] = [...m.values()]
   if (pop.made?.size) dropSubsumed(populations, factPopulations, pop.made)
+  // The link facts built (an objectified fact type whose instances are not
+  // its facts), as tuples for withFoundInvented to find stand-ins by.
+  const linkIds = []
+  for (const [fid, byInst] of pop.links ?? []) for (const { cell, parts } of byInst.values()) parts.forEach((x, i) => {
+    if (x === undefined) return
+    const id = `${fid}_il_${i}`
+    if (!factPopulations[id]) { factPopulations[id] = []; linkIds.push(id) }
+    factPopulations[id].push([cell, x])
+  })
   const invented = withFoundInvented(populations, factPopulations, [...(pop.invented ?? new Map())].map(([typeId, key]) => ({ typeId, key })), prep.elements, pop.standIns)
+  // Which fact each such instance nests (nestedEntityMappings beside its
+  // facts), from its link facts.
+  const nestedEntityMappings = {}
+  const links = new Map()   // fact id → Map(key of instance → { cell, parts })
+  for (const id of linkIds) {
+    const [, fid, i] = /^(.*)_il_(\d+)$/.exec(id)
+    if (!links.has(fid)) links.set(fid, new Map())
+    for (const [c, x] of factPopulations[id]) {
+      const k = keyOf(c)
+      if (!links.get(fid).has(k)) links.get(fid).set(k, { cell: c, parts: [] })
+      links.get(fid).get(k).parts[Number(i)] = x
+    }
+    delete factPopulations[id]
+  }
+  for (const [fid, byInst] of links) {
+    const f = prep.elements.facts.find(x => x.id === fid)
+    const sch = schemeOf(fid, prep.elements)
+    if (!f || !sch || (sch.kind === 'composite' && sch.parts.every(p => p.factId.startsWith(`${fid}_il_`)))) continue
+    const ts = [], cs = [], seen = new Set()
+    for (const { cell, parts } of byInst.values()) {
+      if (parts.length !== f.roles.length || parts.some(x => x === undefined) || keyOf(cell) === null) continue
+      ts.push(parts); cs.push(cell); seen.add(JSON.stringify(parts.map(keyOf)))
+    }
+    // Facts built without their instance keep no instance.
+    for (const t of factPopulations[fid] ?? []) if (!seen.has(JSON.stringify(t.map(keyOf)))) ts.push(t)
+    factPopulations[fid] = ts
+    nestedEntityMappings[fid] = cs
+  }
   // The reference values of the entities built are values of their value
   // type, also when no rule names them (an invented surrogate).
   for (const id of Object.keys(populations)) {
@@ -686,7 +747,7 @@ export function executeRun(prep, pops, { limit, fresh = null } = {}) {
     const add = populations[id].filter(c => typeof c === 'string' && !have.has(JSON.stringify(c)))
     if (add.length) populations[vt] = [...(populations[vt] ?? []), ...add]
   }
-  return { populations, factPopulations, matches, invented, log }
+  return { populations, factPopulations, nestedEntityMappings, matches, invented, log }
 }
 
 // An invented ⟨values⟩ for an entity that another rule built with its real

@@ -115,7 +115,7 @@ C6 & entity type without a table & proved \\
 C7 & subtype inheriting its identifier & proved \\
 C8 & subtype with an identifier of its own & proved \\
 C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
-C9 & objectified fact type, identified through its link fact types or by an identifier of its own, and its subtypes when identified through its link fact types & proved (the latter in Section~\ref{sec:ownobj}) \\
+C9 & objectified fact type, identified through its link fact types or by an identifier of its own, as a subtype, and its subtypes when identified through its link fact types & proved (the latter in Section~\ref{sec:ownobj}) \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
 C13 & derived elements as views, constraints over them & proved for fully derived fact types and unaries, view types (root ones too), semi-derived elements and recursive views (Section~\ref{sec:derived}) \\
@@ -335,8 +335,8 @@ $S$ is \emph{well-formed for Rmap} when:
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types or by a reference mode or
     composite identifier of its own (Section~\ref{sec:ownobj}; until then,
-    only the former), and is no subtype; it is a supertype only when it
-    is identified through its link fact types.
+    only the former); it is a supertype only when it is identified
+    through its link fact types and is no subtype.
 \end{enumerate}
 \end{definition}
 
@@ -974,6 +974,39 @@ mappings a copy of $S$ in which $f$ is identified through its link fact
 types, as in Section~\ref{sec:prelim}, and its own identifier is an
 ordinary key (mandatory, unique both ways), and it turns a run's result
 back into $f$'s own cells (\texttt{nestedEntityMappings}, beside its facts).
+
+\paragraph{Objectified fact types as subtypes.} Let $f$ (identified through
+its link fact types or by an identifier of its own) be a subtype, $f
+\sqsubseteq B$ (``an Enrolment is an Activity'').
+\begin{itemize}
+  \item If the link does not inherit the identifier, $f$ is a subtype with
+    an identifier of its own (C8): $\kr(f) = f$, with $\IdSchemes(f)$ the link
+    fact types of Section~\ref{sec:prelim} or its own identifier. Its table is
+    that of C9 or of Definition~\ref{def:ownobj}, together with the columns
+    holding its supertypes' key, \texttt{NOT NULL} and \texttt{UNIQUE}, with a
+    foreign key to each supertype, as for any subtype with an identifier of
+    its own, and its rule $\mathrm{R}_f^\circ$ or $\mathrm{R}_f^\bullet$ names
+    those columns too. The proofs of C8 and C9 (or of
+    Theorem~\ref{thm:ownobj}) go through unchanged: they are about the
+    identifier of $f$ and about the link, separately.
+  \item If it inherits, $\kr(f) = \kr(B)$ and $f$'s objects are named by
+    $B$'s identifier. $f$ then has no identifier of its own, and nothing in
+    the proof of Theorem~\ref{thm:ownobj} uses where $f$'s identifier comes
+    from: with $E_f$ an inheriting subtype of $B$ in $S^\flat$ (C7), its table
+    is keyed by $\kr(B)$'s key with foreign keys to its supertypes, and holds
+    the columns $c_{f,i}$ of Definition~\ref{def:ownobj}, \texttt{NOT NULL},
+    with the \texttt{UNIQUE}s $\kappa_U$ (over all roles when $f$ has no
+    uniqueness constraint).
+\end{itemize}
+For runs, \texttt{withInheritedIdentifiers} makes a link that does not
+inherit inherit in its copy, as for C8 (the facts of $f$ then have
+supertype objects as instances, in \texttt{nestedEntityMappings}), and a run
+puts each object together with the fact it nests from the link atoms its
+rules build (\texttt{executeRun}; a rule that names the object only by that
+fact finds it by the fact, as a stand-in, \texttt{altKeysOf}). Constraint
+accounting does not read such an $f$ yet (it takes an objectified object to
+be its fact), so the constraints that Keep every constraint carries are not
+established for these schemas (Section~\ref{sec:rest}).
 
 \section{Carried constraints}
 \label{sec:carried}
@@ -1664,8 +1697,10 @@ reduces $M^s$ to $M$ instead.
 \label{sec:rest}
 
 \begin{itemize}
-  \item \emph{C9, the rest.} Objectified fact types as subtypes, subtypes of
-    one with an identifier of its own, and objectified value types.
+  \item \emph{C9, the rest.} Subtypes of an objectified fact type with an
+    identifier of its own or that is a subtype, objectified value types, and
+    the carried constraints (C11) of a schema with an objectified fact type
+    that is a subtype, which constraint accounting does not read yet.
   \item \emph{C13, the rest.} Derived entity types with a supertype that is not stored or a view
     type, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a
