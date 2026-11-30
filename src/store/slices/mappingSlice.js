@@ -126,6 +126,12 @@ function carryUnfolded(get, m, schemaId, es, { to, unfold, uncarried }) {
     try { rule = formulaToRule(deontic ? u.formula.arg : u.formula) } catch (err) { notKept(e, `its unfolded formula has ${err?.message ?? err}`); continue }
     const c = { id: '__unfolded', kind: 'constraint', constraintType: 'formula', schemaId, rule, roleSequences: [], subtypeIds: [], name: '', ...(deontic ? { deontic: true } : {}) }
     const st = { ...get(), constraints: [...get().constraints, c] }
+    // A player's membership holds in S by its structure (the evaluator
+    // computes the derived type's population, and accounting's chase adds
+    // the rule's body for it), so accounting would always find it kept:
+    // it is carried as its translation whatever accounting says of it
+    // (accounting gives its entry).
+    const member = /:member:/.test(e.key)
     let x
     try {
       const gen = accountingSteps(st, m, { onlyKeys: new Set([c.id]) })
@@ -133,7 +139,7 @@ function carryUnfolded(get, m, schemaId, es, { to, unfold, uncarried }) {
       do r = gen.next(); while (!r.done)
       x = r.value.sides.source.find(y => y.key === c.id)
     } catch (err) { notKept(e, `its check failed: ${err?.message ?? err}`); continue }
-    if (!x || ['native', 'implied'].includes(x.status)) continue
+    if (!x || (!member && ['native', 'implied'].includes(x.status))) continue
     const p = proposeTranslation(st, m, x, 'source', { roots: u.roots })
     if (p.error || p.errors?.length) { notKept(e, p.error ?? p.errors[0]); continue }
     if (p.status === 'lost') { notKept(e, 'its translation does not keep it'); continue }
