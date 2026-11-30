@@ -11,7 +11,8 @@
 //
 // withExplicitSupertypes(state, mapping) gives a copy in which each such
 // link f ⊑ A is a binary fact type "f is A" instead (`_isa`: f's role
-// mandatory, both roles unique), f's instances are its facts (or its own
+// mandatory, both roles unique), f's instances (and those of subtypes that
+// inherit f's identifier) are its facts (or its own
 // identifier's values), the cells at roles f plays follow, and the rules of
 // the mapping and of the schema that use a variable of f at a role of A (or
 // of a supertype of A) reach A through the new fact type. Its constraints are
@@ -32,6 +33,21 @@ export function withExplicitSupertypes(state, mapping) {
   const factById = new Map(facts.map(f => [f.id, f]))
   const links = (state.subtypes ?? []).filter(l => schemaIds.has(l.schemaId) && factById.get(l.subId)?.objectified && factById.get(l.subId).objectifiedKind !== 'value')
   if (!links.length) return null
+  // The objectified fact type a type's instances are instances of, through
+  // links that inherit the identifier (f itself, or a subtype of f that
+  // inherits f's identifier: its cells are f's, and change as f's do).
+  const fMemo = new Map()
+  const fOf = (id, seen = new Set()) => {
+    if (fMemo.has(id)) return fMemo.get(id)
+    let out = null
+    if (links.some(l => l.subId === id)) out = id
+    else if (!seen.has(id)) {
+      seen.add(id)
+      for (const s of state.subtypes ?? []) if (s.subId === id && s.inheritsPreferredIdentifier !== false) { out = fOf(s.superId, seen); if (out) break }
+    }
+    fMemo.set(id, out)
+    return out
+  }
   const nonValue = (f) => !!(findRefMode(f, facts, objectTypes) || findCompositePI(f, facts, objectTypes, state.constraints ?? []))
 
   // ── Cells ──
@@ -44,11 +60,14 @@ export function withExplicitSupertypes(state, mapping) {
     ;(state.nestedEntityMappings?.[l.subId] ?? []).forEach((c, i) => { if (tuples[i] && projCellKey(c) !== null) m.set(keyOf(c), tuples[i]) })
     toFact.set(l.subId, m)
   }
-  const convert = (typeId, cell) => (toFact.has(typeId) ? toFact.get(typeId).get(keyOf(cell)) : cell)
+  const conv = (typeId) => toFact.get(fOf(typeId))
+  const convert = (typeId, cell) => (conv(typeId) ? conv(typeId).get(keyOf(cell)) : cell)
+  const populations = { ...(state.populations ?? {}) }
+  for (const [id, cells] of Object.entries(populations)) if (conv(id) && !factById.has(id)) populations[id] = cells.map(c => convert(id, c)).filter(c => c !== undefined)
   const factPopulations = { ...(state.factPopulations ?? {}) }
   for (const [id, ts] of Object.entries(factPopulations)) {
     const f = factById.get(id)
-    if (!f || !f.roles.some(r => toFact.has(r.objectTypeId))) continue
+    if (!f || !f.roles.some(r => conv(r.objectTypeId))) continue
     factPopulations[id] = ts.map(t => t.map((c, i) => convert(f.roles[i].objectTypeId, c))).filter(t => t.every(c => c !== undefined))
   }
   const nestedEntityMappings = Object.fromEntries(Object.entries(state.nestedEntityMappings ?? {}).filter(([id]) => !toFact.has(id)))
@@ -112,7 +131,7 @@ export function withExplicitSupertypes(state, mapping) {
     const via = (atom, at) => {
       let out = atom
       for (const { v, player } of at) {
-        const hit = supers.get(types.get(v))?.find(s => s.ancestors.has(player))
+        const hit = supers.get(fOf(types.get(v)))?.find(s => s.ancestors.has(player))
         if (!hit) continue
         const w = `isa${++n}`
         const args = out.t === 'type' ? null : out.args.map(a => (a === v ? w : a))
@@ -128,9 +147,9 @@ export function withExplicitSupertypes(state, mapping) {
       if (x.t === 'fact' && Array.isArray(x.args)) {
         const f = factById.get(x.factId)
         if (!f) return x
-        return via(x, x.args.map((v, i) => ({ v, player: f.roles[i]?.objectTypeId })).filter(a => supers.has(types.get(a.v)) && a.player !== types.get(a.v)))
+        return via(x, x.args.map((v, i) => ({ v, player: f.roles[i]?.objectTypeId })).filter(a => supers.has(fOf(types.get(a.v))) && a.player !== types.get(a.v)))
       }
-      if (x.t === 'type' && x.arg && supers.has(types.get(x.arg)) && x.typeId !== types.get(x.arg)) return via(x, [{ v: x.arg, player: x.typeId }])
+      if (x.t === 'type' && x.arg && supers.has(fOf(types.get(x.arg))) && x.typeId !== types.get(x.arg)) return via(x, [{ v: x.arg, player: x.typeId }])
       return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, walk(y)]))
     }
     const out = walk(tree)
@@ -150,7 +169,7 @@ export function withExplicitSupertypes(state, mapping) {
     objectTypes: objectTypes.map(o => (inScope(o) && o.derivationRule ? { ...o, derivationRule: rewrite(o.derivationRule) } : o)),
     constraints: (state.constraints ?? []).map(c => (inScope(c) && c.constraintType === 'formula' && c.rule ? { ...c, rule: rewrite(c.rule) } : c)),
     subtypes: (state.subtypes ?? []).filter(l => !removed.has(l.id)),
-    factPopulations, nestedEntityMappings, subtypeMappings,
+    populations, factPopulations, nestedEntityMappings, subtypeMappings,
   }
   return { state: newState, mapping: newMapping }
 }
