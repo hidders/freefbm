@@ -36,6 +36,7 @@ import { asGraphical } from './recognise.js'
 import { isIndependentType } from '../utils/independence.js'
 import { withImplicitRules } from './sameModel.js'
 import { withInheritedIdentifiers } from './inheritedIdentifiers.js'
+import { withExplicitSupertypes } from './objectifiedSubtypes.js'
 
 const other = (side) => (side === 'source' ? 'target' : 'source')
 const dirFrom = (side) => (side === 'source' ? 'forward' : 'backward')
@@ -133,6 +134,8 @@ function keptBy(x, otherConstraints) {
 
 export function* equivalenceSteps(state, mapping) {
   mapping = withImplicitRules(state, mapping)
+  const X0 = withExplicitSupertypes(state, mapping)
+  if (X0) ({ state, mapping } = X0)
   state = withInheritedIdentifiers(state, [mapping.sourceSchemaId, mapping.targetSchemaId])?.state ?? state
   const t0 = Date.now()
   const worlds = { source: worldOf(state, mapping.sourceSchemaId), target: worldOf(state, mapping.targetSchemaId) }
