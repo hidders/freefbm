@@ -92,7 +92,16 @@ export function withInheritedIdentifiers(state, schemaIds) {
     if (!f.objectified || f.objectifiedKind === 'value' || otById.has(f.id) || !inScope.has(f.schemaId)) continue
     const rm = findRefMode(f, facts, objectTypes)
     const cp = rm ? null : findCompositePI(f, facts, objectTypes, constraints)
-    if (rm || cp) own.set(f.id, { parts: partsOf(rm, cp), scheme: { rm, cp }, edges: [], owner: null, nested: f })
+    // An objectified fact type that is a subtype whose links do not
+    // inherit: its cells (its facts, or its own identifier's values) become
+    // the supertype's, and its facts' instances are those
+    // (nestedEntityMappings), as when it inherits.
+    const ups = subtypes.filter(st => st.subId === f.id)
+    const withOwner = ups.every(st => st.inheritsPreferredIdentifier === false) ? ups.map(e => ({ e, owner: piOwner(e.superId) })).filter(x => x.owner) : []
+    if (withOwner.length) {
+      const owner = withOwner[0].owner
+      own.set(f.id, { parts: rm || cp ? partsOf(rm, cp) : [], scheme: { rm, cp }, edges: withOwner.filter(x => x.owner === owner).map(x => x.e), owner, nested: f, sub: true })
+    } else if (rm || cp) own.set(f.id, { parts: partsOf(rm, cp), scheme: { rm, cp }, edges: [], owner: null, nested: f })
   }
   if (!own.size) return null
 
@@ -118,6 +127,7 @@ export function withInheritedIdentifiers(state, schemaIds) {
   const prefOff = new Set()
   for (const [, o] of own) {
     const { rm, cp } = o.scheme
+    if (!o.parts.length) continue
     for (const p of o.parts) {
       if (!factEdits.has(p.factId)) factEdits.set(p.factId, { dropPu: [], entityRis: new Set() })
       factEdits.get(p.factId).entityRis.add(p.entityRi)
@@ -159,6 +169,18 @@ export function withInheritedIdentifiers(state, schemaIds) {
       const m = new Map()
       toCanon.set(h, m)
       const o = own.get(h)
+      if (o.sub) {
+        // Row i's own cell (its fact, or its own identifier's value) is the
+        // supertype cell of row i of the first link.
+        const sup = o.edges[0]
+        const tuples = state.factPopulations?.[h] ?? []
+        tuples.forEach((t, i) => {
+          const c = o.parts.length ? state.nestedEntityMappings?.[h]?.[i] : t
+          const sc = supCell(sup, i)
+          if (c !== undefined && projCellKey(c) !== null && sc !== undefined && projCellKey(sc) !== null) m.set(keyOf(c), canonOf(sup.superId, sc, depth + 1))
+        })
+        return m.get(keyOf(cell))
+      }
       if (o.nested) {
         // Row i's own cell is the fact type's tuple i, its parts converted.
         const tuples = state.factPopulations?.[h] ?? []
@@ -258,6 +280,21 @@ export function withInheritedIdentifiers(state, schemaIds) {
   }
 
   const nestedEntityMappings = Object.fromEntries(Object.entries(state.nestedEntityMappings ?? {}).filter(([id]) => !own.has(id)))
+  // An objectified fact type made to inherit: each fact's instance is the
+  // supertype cell of its row (facts without one are left out).
+  for (const [id, o] of own) {
+    if (!o.sub) continue
+    const ts = [], cs = []
+    ;(state.factPopulations?.[id] ?? []).forEach((t, i) => {
+      const own = o.parts.length ? state.nestedEntityMappings?.[id]?.[i] : t
+      const canon = own === undefined ? undefined : canonOf(id, own)
+      const ct = factPopulations[id] ? t.map((c, j) => (changes(o.nested.roles[j].objectTypeId) ? convert(o.nested.roles[j].objectTypeId, c) : c)) : t
+      if (canon === undefined || ct.some(c => c === undefined)) return
+      ts.push(ct); cs.push(canon)
+    })
+    factPopulations[id] = ts
+    nestedEntityMappings[id] = cs
+  }
   const newState = { ...state, facts: newFacts, subtypes: newSubtypes, constraints: newConstraints, populations, factPopulations, subtypeMappings, nestedEntityMappings }
 
   // ── Back ──
@@ -304,6 +341,19 @@ export function withInheritedIdentifiers(state, schemaIds) {
       if (!players || !Array.isArray(cell)) return [cell]
       return players.reduce((acc, p, i) => acc.flatMap(a => backOf(p, cell[i]).map(x => [...a, x])), [[]])
     }
+    // The own cells of an objectified fact type made to inherit with no
+    // identifier of its own: the facts its instances nest.
+    for (const [id, o] of own) {
+      if (!o.sub || o.parts.length) continue
+      const m = toOwn.get(id), inst = pops.nestedEntityMappings?.[id] ?? []
+      ;(F[id] ?? []).forEach((t, i) => {
+        const a = inst[i]
+        if (a === undefined) return
+        const parts = t.reduce((acc, c, j) => acc.flatMap(x => backOf(o.nested.roles[j].objectTypeId, c).map(y => [...x, y])), [[]])
+        const k = keyOf(a)
+        m.set(k, [...(m.get(k) ?? []), ...parts])
+      })
+    }
     const identifying = new Set([...own.values()].flatMap(o => o.parts.map(p => p.factId)))
     const populations = {}, factPopulations = {}, subtypeMappings = {}, nestedEntityMappings = {}
     let dropped = 0
@@ -346,6 +396,30 @@ export function withInheritedIdentifiers(state, schemaIds) {
       const f = factById.get(id)
       // An objectified fact type with an identifier of its own: a tuple per
       // own cell of its instance, beside it in nestedEntityMappings.
+      if (own.get(id)?.sub) {
+        // Each fact with its instance (the supertype cell): the fact again,
+        // with its own identifier's values when it has one, and the links'
+        // rows.
+        const o = own.get(id)
+        const inst = pops.nestedEntityMappings?.[id] ?? []
+        const ts = [], cs = [], rows = o.edges.map(() => [])
+        tuples.forEach((t, i) => {
+          const a = inst[i]
+          if (a === undefined) { dropped++; return }
+          const owns = o.parts.length ? ownsOf(id, a) : [null]
+          if (!owns.length) { dropped++; return }
+          const parts = t.reduce((acc, c, j) => acc.flatMap(x => backOf(f.roles[j].objectTypeId, c).map(y => [...x, y])), [[]])
+          for (const c of owns) for (const p of parts) {
+            ts.push(p)
+            if (o.parts.length) cs.push(c)
+            o.edges.forEach((e, k) => { const sc = ownOf(e.superId, a) ?? a; rows[k].push(Array.isArray(sc) ? sc : [sc]) })
+          }
+        })
+        factPopulations[id] = ts
+        if (o.parts.length) nestedEntityMappings[id] = cs
+        o.edges.forEach((e, k) => { subtypeMappings[e.id] = rows[k] })
+        continue
+      }
       if (own.get(id)?.nested) {
         const ts = [], cs = []
         for (const t of tuples) {
@@ -359,8 +433,16 @@ export function withInheritedIdentifiers(state, schemaIds) {
         continue
       }
       const hs = f?.roles.map(r => changes(r.objectTypeId)) ?? []
-      if (!hs.some(Boolean)) { factPopulations[id] = tuples; continue }
-      factPopulations[id] = tuples.flatMap(t => t.reduce((acc, c, i) => acc.flatMap(a => (hs[i] ? backOf(f.roles[i].objectTypeId, c) : [c]).map(x => [...a, x])), [[]]))
+      // (An objectified fact type that inherits an identifier: the instance
+      // of each fact beside it, as the run gave it.)
+      const inst = pops.nestedEntityMappings?.[id]
+      if (!hs.some(Boolean)) { factPopulations[id] = tuples; if (inst) nestedEntityMappings[id] = inst; continue }
+      const ts = [], cs = []
+      tuples.forEach((t, j) => {
+        for (const x of t.reduce((acc, c, i) => acc.flatMap(a => (hs[i] ? backOf(f.roles[i].objectTypeId, c) : [c]).map(x => [...a, x])), [[]])) { ts.push(x); if (inst) cs.push(inst[j]) }
+      })
+      factPopulations[id] = ts
+      if (inst) nestedEntityMappings[id] = cs
     }
     return { populations, factPopulations, subtypeMappings, nestedEntityMappings, dropped }
   }

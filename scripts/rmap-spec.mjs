@@ -79,8 +79,11 @@ function schemaOf(state, S) {
   // types (C9); their id is the fact type's.
   const nested = new Map(facts.filter(f => f.objectified && !f._link).map(f => [f.id, f]))
   // Those with an identifier of their own.
-  const ownNested = new Set([...nested.values()].filter(f => findRefMode(f, facts, objectTypes) || findCompositePI(f, facts, objectTypes, constraints)).map(f => f.id))
-  return { S, els, ot, fact, ident, nested, ownNested, objectTypes, facts, subtypes, constraints }
+  // (And those that inherit a supertype's identifier: their objects are
+  // named by it, their roles columns of their own, as with one of their own.)
+  const inhNested = new Set([...nested.keys()].filter(id => subtypes.some(l => l.subId === id && l.inheritsPreferredIdentifier !== false)))
+  const ownNested = new Set([...nested.values()].filter(f => inhNested.has(f.id) || findRefMode(f, facts, objectTypes) || findCompositePI(f, facts, objectTypes, constraints)).map(f => f.id))
+  return { S, els, ot, fact, ident, nested, ownNested, inhNested, objectTypes, facts, subtypes, constraints }
 }
 
 // Why the spec does not apply to a schema (null when it does).
@@ -88,8 +91,9 @@ export function outOfScope(state, S) {
   const sc = schemaOf(state, S)
   for (const f of sc.nested.values()) {
     if (f.objectifiedKind === 'value') return 'objectified fact types as value types'
-    // (Subtypes of one identified through its link fact types are in scope.)
-    if (sc.subtypes.some(l => l.subId === f.id || (l.superId === f.id && sc.ownNested.has(f.id)))) return 'objectified fact types in subtype links'
+    // (Subtypes of one identified through its link fact types are in scope,
+    // and so is one that is a subtype.)
+    if (sc.subtypes.some(l => l.superId === f.id && (sc.ownNested.has(f.id) || sc.subtypes.some(k => k.subId === f.id)))) return 'subtypes of objectified fact types with an identifier of their own or that are subtypes'
   }
   // Fully derived binaries are in scope (as views, step 2 of the plan for
   // derived elements); other derived elements not yet.
@@ -170,7 +174,7 @@ function viewTypeOf(sc, id) {
 
 export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}) {
   const sc = schemaOf(state, S)
-  const { ot, fact, ident, facts, subtypes, nested, ownNested } = sc
+  const { ot, fact, ident, facts, subtypes, nested, ownNested, inhNested } = sc
   const isValue = (id) => ot.get(id)?.kind === 'value'
   const isEntity = (id) => ot.get(id)?.kind === 'entity' || nested.has(id)
   const supersOf = (id) => subtypes.filter(s => s.subId === id).map(s => s.superId)
@@ -187,7 +191,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     if (isValue(id)) return id
     if (krMemo.has(id)) return krMemo.get(id)
     krMemo.set(id, null)
-    let r = hasOwn(id) || nested.has(id) ? id : null
+    let r = hasOwn(id) || (nested.has(id) && !inhNested.has(id)) ? id : null
     if (!r) {
       const link = subtypes.find(s => s.subId === id && s.inheritsPreferredIdentifier !== false && isEntity(s.superId))
       r = link ? kr(link.superId) : null
@@ -376,6 +380,22 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     curT = t
     const X = kr(E)
     const add = (cs, nn) => { for (const c of cs) { t.cols.push(c); if (nn) t.notNull.add(c.m) } return cs }
+    // C9, with an identifier of its own or one it inherits: its roles are
+    // columns of their own, NOT NULL, referring to their players, and its
+    // uniqueness constraints UNIQUE over them (all of them when it has none).
+    const roleColumns = (nf) => {
+      const roleCols = nf.roles.map((r, i) => {
+        const cs = add(colsOfItems(`r${i}:`, H(r.objectTypeId), r.objectTypeId, `${E}:${i}`), true)
+        t.fks.push(...refs(r.objectTypeId, cs))
+        return cs
+      })
+      const ucs = [...(nf.preferredUniqueness ?? []), ...(nf.uniqueness ?? []).map(u => u.roles ?? [])].filter(u => u.length)
+      const same = (a, b) => a.length === b.length && a.every(c => b.includes(c))
+      for (const u of ucs.length ? ucs : [nf.roles.map((_, i) => i)]) {
+        const cols = [...new Set(u)].flatMap(i => roleCols[i].map(c => c.m))
+        if (![t.pk, ...t.uniques].some(k => same(k, cols))) t.uniques.push(cols)
+      }
+    }
     if (X === E) {
       // A key root (C1, C8): its natural key, or its surrogate and the
       // natural key UNIQUE.
@@ -385,21 +405,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       if (viewTypes.has(E)) t.view = true
       const nf = nested.get(E)
       if (nf && ownNested.has(E)) {
-        // C9, with an identifier of its own: keyed by it; its roles are
-        // columns of their own, NOT NULL, referring to their players, and
-        // its uniqueness constraints UNIQUE over them (all of them when it
-        // has none).
-        const roleCols = nf.roles.map((r, i) => {
-          const cs = add(colsOfItems(`r${i}:`, H(r.objectTypeId), r.objectTypeId, `${E}:${i}`), true)
-          t.fks.push(...refs(r.objectTypeId, cs))
-          return cs
-        })
-        const ucs = [...(nf.preferredUniqueness ?? []), ...(nf.uniqueness ?? []).map(u => u.roles ?? [])].filter(u => u.length)
-        const same = (a, b) => a.length === b.length && a.every(c => b.includes(c))
-        for (const u of ucs.length ? ucs : [nf.roles.map((_, i) => i)]) {
-          const cols = [...new Set(u)].flatMap(i => roleCols[i].map(c => c.m))
-          if (![t.pk, ...t.uniques].some(k => same(k, cols))) t.uniques.push(cols)
-        }
+        roleColumns(nf)
       } else if (nf) {
         // C9: keyed by its shortest uniqueness constraint (its identifier
         // first), the whole key UNIQUE, the others UNIQUE.
@@ -439,6 +445,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       // A view type's table is a view of its members: no foreign keys.
       if (viewTypes.has(E)) t.view = true
       else for (const B of supersOf(E)) superFk(E, B, X, t.pk)
+      if (ownNested.has(E)) roleColumns(nested.get(E))
     }
     // A view type's stored fact types: in B:<type>, keyed like it, with
     // foreign keys to its stored supertypes' tables and to the view (its
@@ -569,14 +576,16 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   const rules = []
   for (const E of Tab) {
     const nf = nested.get(E)
+    // (A subtype that does not inherit: the supertypes' key of x too.)
+    const supArgs = ownKey(E) ? argsFor('s', sr(E), 'x') : []
     if (nf && ownNested.has(E)) {
       // R_D: the fact, its object named by its own key and its players by theirs.
-      rules.push(`fact:${E} ⟺ ${row(tid(E), [...keyArgs(E, 'x'), ...nf.roles.flatMap((r, i) => argsFor(`r${i}:`, r.objectTypeId, `r${i}`))])}`)
+      rules.push(`fact:${E} ⟺ ${row(tid(E), [...keyArgs(E, 'x'), ...supArgs, ...nf.roles.flatMap((r, i) => argsFor(`r${i}:`, r.objectTypeId, `r${i}`))])}`)
     } else if (nf) {
       // R_D: the fact, its players named by their keys.
       const args = []
       partsOf(E).forEach((p, i) => H(p.player).forEach(it => args.push(itemArg(it, pathsOf(p.player, `r${i}`)))))
-      rules.push(`fact:${E} ⟺ ${row(tid(E), args.map((a, j) => [`k${j}`, a]))}`)
+      rules.push(`fact:${E} ⟺ ${row(tid(E), [...args.map((a, j) => [`k${j}`, a]), ...supArgs])}`)
     }
     const main = subsOf(E).length || supersOf(E).length ? (supersOf(E).length ? `type:${E}` : 'none') : 'none'
     const args = keyArgs(E, 'x')
@@ -599,7 +608,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   }
   for (const f of FT) rules.push(`fact:${f.id} ⟺ ${row(`F:${f.id}`, f.roles.flatMap((r, i) => argsFor(`r${i}:`, r.objectTypeId, `r${i}`)))}`)
 
-  return { S, tables, rules, Tab, Sur, viewTypes, kr, ancestors, supersOf, nested, ownNested, sr: (D) => (ownKey(D) ? sr(D) : null), leaves, N, H, absorbed, FT, partsOf, ownKey, subtypes, isValue, isEntity, objectTypes: sc.objectTypes, stored, placed, noView }
+  return { S, tables, rules, Tab, Sur, viewTypes, kr, ancestors, supersOf, nested, ownNested, inhNested, sr: (D) => (ownKey(D) ? sr(D) : null), leaves, N, H, absorbed, FT, partsOf, ownKey, subtypes, isValue, isEntity, objectTypes: sc.objectTypes, stored, placed, noView }
 }
 
 // ── What rmap.js generated, in the same form ────────────────────────────────
@@ -955,9 +964,9 @@ function leafValsOf(sp, Q, cell) {
 
 // The cell of the same object as an instance of supertype B (through the
 // link's subtypeMappings when it does not inherit).
-function superCell(state, link, cell) {
+function superCell(state, link, cell, sp = null) {
   if (link.inheritsPreferredIdentifier !== false) return cell
-  const i = (state.populations?.[link.subId] ?? []).findIndex(c => key(c) === key(cell))
+  const i = (sp?.nested.has(link.subId) ? instancesOf(sp, state, link.subId) : state.populations?.[link.subId] ?? []).findIndex(c => key(c) === key(cell))
   const row = state.subtypeMappings?.[link.id]?.[i]
   if (!Array.isArray(row)) return undefined
   return row.length === 1 ? row[0] : row
@@ -967,7 +976,7 @@ function leavesAs(sp, state, D, cell, R, depth = 0) {
   if (sp.kr(D) === R) return leafValsOf(sp, D, cell)
   if (depth > 8) return null
   for (const l of sp.subtypes.filter(s => s.subId === D)) {
-    const c = superCell(state, l, cell)
+    const c = superCell(state, l, cell, sp)
     if (c === undefined) continue
     const v = leavesAs(sp, state, l.superId, c, R, depth + 1)
     if (v) return v
@@ -1099,8 +1108,8 @@ export function canonS(sp, state) {
   for (const f of sp.placed) for (const t of fpops[f.id] ?? [])
     out.add(`f:${f.id}:${key(f.roles.map((r, i) => leafValsOf(sp, r.objectTypeId, t[i])))}`)
   for (const l of sp.subtypes) if (l.inheritsPreferredIdentifier === false)
-    (pops[l.subId] ?? []).forEach((c, i) => {
-      const sc = superCell(state, l, c)
+    (sp.nested.has(l.subId) ? instancesOf(sp, state, l.subId) : pops[l.subId] ?? []).forEach((c, i) => {
+      const sc = superCell(state, l, c, sp)
       if (sc !== undefined) out.add(`l:${l.id}:${key([leafValsOf(sp, l.subId, c), leafValsOf(sp, l.superId, sc)])}`)
     })
   return out
