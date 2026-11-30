@@ -158,14 +158,23 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     if (x.kind === 'refMode') return x.rm.factId === y.rm.factId
     return JSON.stringify(x.parts ?? null) === JSON.stringify(y.parts ?? null)
   }
-  // A fully derived entity type without supertypes or subtypes, identified
-  // by a reference mode or a composite identifier, is one too: its rule
-  // gives its reference values,
-  // and its table is a view of them (the rows of a root view type).
-  const rootView = (t) => !supersOf(t.id).length && !subsOf(t.id).length && !!t.derivationRule && ['refMode', 'composite'].includes(schemeOf(t.id, els)?.kind)
-  const viewTypes = new Set(views ? ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived'
-    && (rootView(t) || (supersOf(t.id).length && supersOf(t.id).every(s => ctx.otById.get(s)?.derivation !== 'derived' && sameKey(t.id, s))))
+  // A fully derived entity type without supertypes, identified by a
+  // reference mode or a composite identifier, is one too: its rule gives its
+  // reference values, and its table is a view of them (the rows of a root
+  // view type). Subtypes of view types may be view types again (a view of
+  // the members of a view), but no stored subtype is below a view type.
+  const rootView = (t) => !supersOf(t.id).length && !!t.derivationRule && ['refMode', 'composite'].includes(schemeOf(t.id, els)?.kind)
+  const derivedEntity = (id) => ctx.otById.get(id)?.derivation === 'derived'
+  const viewCands = new Set(views ? ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived'
+    && (rootView(t) || (supersOf(t.id).length && supersOf(t.id).every(s => sameKey(t.id, s))))
     && !ctx.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === t.id && f.derivation !== 'derived')).map(t => t.id) : [])
+  for (let changed = true; changed;) {
+    changed = false
+    for (const id of [...viewCands]) {
+      if (supersOf(id).some(s => derivedEntity(s) && !viewCands.has(s)) || subsOf(id).some(s => !viewCands.has(s))) { viewCands.delete(id); changed = true }
+    }
+  }
+  const viewTypes = viewCands
   const storedType = (id) => (ctx.otById.get(id) ?? nestedOf(id))?.derivation !== 'derived' || viewTypes.has(id)
   const simpleUc = (f, i) => (f.uniqueness ?? []).some(u => (u.roles ?? []).length === 1 && u.roles[0] === i)
     || (f.preferredUniqueness ?? []).some(u => u.length === 1 && u[0] === i)

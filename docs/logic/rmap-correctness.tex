@@ -316,8 +316,10 @@ $S$ is \emph{well-formed for Rmap} when:
     binary's computed role may be a data term over aggregates whose parts
     are in that fragment without negations, not nested; a transitive
     closure $[\mathsf{TC}_{v,w}\,\psi](s, t)$ with $\psi$ in that fragment
-    without negations, $v$ and $w$ of one entity type $E$ with a leaf key,
-    and $\mathsf{TC}^*$ only when $E \in \Tab$); every role is
+    without negations or closures, $v$ and $w$ of one entity type $E$ with
+    a leaf key, and $\mathsf{TC}^*$ only when $E \in \Tab$, at the top of
+    the rule, in a negation or in an aggregate's part; names bound twice
+    are renamed apart); every role is
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types only (no reference mode or
     composite identifier of its own) and is in no subtype link.
@@ -1012,16 +1014,17 @@ In scope (item~\ref{wf:lim} below) are:
   \item \emph{derived unaries}: fully derived unaries $u$ whose player $E$
     is a stored entity type;
   \item \emph{view types}: fully derived subtypes $D$ that inherit their
-    identifier through a subtype link to a stored supertype, have only
-    stored supertypes, and play no stored unary; and \emph{root view
-    types}: fully derived entity types $D$ without supertypes or subtypes,
+    identifier through their subtype links, whose supertypes are stored or
+    view types themselves, and that play no stored unary; and \emph{root
+    view types}: fully derived entity types $D$ without supertypes,
     identified by a reference mode $r_D$ to a value type $V$ or by a
     composite identifier $r_D = (r_1, \ldots, r_k)$ whose parts are played
     by value types and stored entity types, playing no stored unary, whose
     rule $\varphi_D(\bar v)$ has the reference values $\bar v$ (the value of
     $V$, or one instance per part) as its free variables (FreeFBM's
     derivation through the reference scheme: $\pop(D) = \{ o \mid \pop,
-    r_D(o) \models \varphi_D \}$);
+    r_D(o) \models \varphi_D \}$); every subtype of a view type or a root
+    view type is a view type (no stored subtype is below a derived one);
   \item semi-derived binaries, fact types with a table of their own and
     subtypes, whose rule does not read the element itself, and semi-derived
     fact types with a table of their own whose rule reads the element
@@ -1090,8 +1093,9 @@ $S^-$ unchanged.
     reference values, $\lk$ of each, the frontier of $\tau(\varphi_D(\bar
     v))$, and $D$ has no surrogate). Its absorbed stored fact types (none of them derived) go to
     $\tbl{d}\_\mathit{base}$, keyed by $\Key_D$, with a \texttt{CHECK} that
-    one of their columns is present, the foreign keys of the subtype links
-    of $D$ (to its stored supertypes), and the \emph{membership} foreign key
+    one of their columns is present, foreign keys to the tables of $D$'s
+    nearest stored supertypes (above view supertypes, none below a root
+    view type), and the \emph{membership} foreign key
     $\Key_D \to \tbl{d}$. A foreign key of $\Refs$ into $\tbl{d}$ (a role
     played by $D$) is the membership foreign key of its columns, together
     with the foreign key to $\tbl{b}$ for the supertype $B$ that $D$'s key
@@ -1177,7 +1181,10 @@ role's term is $\tau$ of the rule's term, so the column's value in the row
 of $o$ is the term's value for $o$ by the aggregate case of
 Lemma~\ref{lem:unfold}; where it is undefined (Avg, Min or Max of nothing)
 $d$ has no fact about $o$ and the column is \texttt{NULL}. A transitive
-closure is the least fixpoint of its step on both sides, and the steps
+closure, at the top or in a negation's or an aggregate's part (where its
+recursive query is a condition of that part's subquery, its ends that
+part's values or the outer query's), is the least fixpoint of its step on
+both sides, and the steps
 correspond by Lemma~\ref{lem:unfold}, so the recursive query gives
 $\lk$ of the pairs of the closure; the copies of the step that bind its ends
 hold whenever the closure does, so they change no answer. A self-reading
@@ -1393,8 +1400,9 @@ reduces $M^s$ to $M$ instead.
     the players' columns, and the two identifications meet only through
     the uniqueness constraint), objectified fact types in subtype links, and
     objectified value types.
-  \item \emph{C13, the rest.} Derived entity types with subtypes or
-    supertypes other than view types, derived unaries of derived types, rules
+  \item \emph{C13, the rest.} Stored subtypes of derived entity types,
+    derived entity types with a supertype that is not stored or a view
+    type, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a
     derived binary's computed role, transitive closures with negations in
     their step or $\mathsf{TC}^*$ over an entity type without a table, and

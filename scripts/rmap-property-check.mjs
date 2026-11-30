@@ -656,6 +656,33 @@ function genAggregates(d, r) {
   return out
 }
 
+// View types of view types: a fully derived subtype V of a view type or a
+// root view type X, its members the instances of X with a value for one of
+// X's stored attributes (a given value, sometimes); V has an attribute of
+// its own, in its stored part.
+function genViewSubs(d, pop, r) {
+  const out = []
+  const xs = [...(d.dsubs ?? []).filter(D => !D.semi), ...(d.rviews ?? [])]
+  const cands = xs.flatMap(X => (d.dfacts ?? []).filter(g => g.kind === 'attr' && g.players[0] === X.id).map(g => ({ X, g })))
+  if (!cands.length || !r.chance(0.5)) return out
+  const facts = pop.factPopulations, pops = pop.populations
+  const { X, g } = r.pick(cands)
+  const ts = facts[g.id] ?? []
+  const value = ts.length && r.chance(0.5) ? r.pick(ts)[1] : null
+  const V = { id: 'ot_V0', name: 'V0', super: X.id, src: g.id, other: g.players[1], value }
+  out.push(V)
+  const members = [...new Map(ts.filter(t => value == null || key(t[1]) === key(value)).map(t => [key(t[0]), t[0]])).values()]
+  const vt = 'vt_VV0'
+  d.values.push({ id: vt, name: 'VV0', dt: INT })
+  const h = { id: 'hv0', kind: 'attr', players: [V.id, vt], ucs: [[0]], mandatory: [false, false] }
+  const tuples = []
+  for (const x of members) if (r.chance(0.6)) tuples.push([x, r.pick(['1', '2'])])
+  facts[h.id] = tuples
+  for (const t of tuples) { pops[vt] = pops[vt] ?? []; if (!pops[vt].includes(t[1])) pops[vt].push(t[1]) }
+  d.dfacts.push(h)
+  return out
+}
+
 function aggregateFactType(g, role, d) {
   const f = d.facts.find(x => x.id === g.src[0])
   const x = `role:${g.id}_r0`
@@ -686,7 +713,11 @@ function genClosures(d, r) {
   const n = r.int(1, 2)
   for (let k = 0; k < n; k++) {
     const st = r.pick(steps)
-    out.push({ id: `tc${k}`, src: [st.f.id], step: st.kind, i: st.i ?? 0, other: st.f.players[1 - (st.i ?? 0)], swap: st.kind === 'ring' && r.chance(0.3), star: r.chance(0.3), players: [st.E, st.E], ucs: [[0, 1]] })
+    // Sometimes the closure sits in a negation (the pairs it does not
+    // reach) or in a count (how many it reaches, a computed column).
+    const wrap = r.pick(['plain', 'plain', 'not', 'count'])
+    out.push({ id: `tc${k}`, src: [st.f.id], step: st.kind, i: st.i ?? 0, other: st.f.players[1 - (st.i ?? 0)], swap: st.kind === 'ring' && r.chance(0.3), star: r.chance(0.3), wrap,
+      players: wrap === 'count' ? [st.E, `vt_TC${k}`] : [st.E, st.E], ucs: wrap === 'count' ? [[0]] : [[0, 1]] })
   }
   return out
 }
@@ -699,10 +730,22 @@ function closureFactType(g, role) {
     const a = (x) => { const r = [null, null]; r[g.i] = x; r[1 - g.i] = 'u'; return r }
     step = { t: 'exists', v: { id: 'u', typeId: g.other }, body: { t: 'and', args: [{ t: 'fact', factId: g.src[0], args: a('v') }, { t: 'fact', factId: g.src[0], args: a('w') }] } }
   }
-  return { id: g.id, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S, derivation: 'derived',
-    derivationRule: { body: { t: 'tc', star: !!g.star, vars: [{ id: 'v', typeId: g.players[0] }, { id: 'w', typeId: g.players[0] }], body: step, args: [rv(0), rv(1)] }, extraVars: [], terms: {} },
+  const E = g.players[0]
+  const tc = (a, b) => ({ t: 'tc', star: !!g.star, vars: [{ id: 'v', typeId: E }, { id: 'w', typeId: E }], body: step, args: [a, b] })
+  // An instance of E that plays the step's role (for the negation's ends).
+  const plays = (x, k) => {
+    if (g.step === 'ring') { const args = k ? ['o', x] : [x, 'o']; return { t: 'exists', v: { id: 'o', typeId: E }, body: { t: 'fact', factId: g.src[0], args } } }
+    const args = [null, null]; args[g.i] = x; args[1 - g.i] = 'o'
+    return { t: 'exists', v: { id: 'o', typeId: g.other }, body: { t: 'fact', factId: g.src[0], args } }
+  }
+  const derivationRule = g.wrap === 'not'
+    ? { body: { t: 'and', args: [plays(rv(0), 0), plays(rv(1), 1), { t: 'not', arg: tc(rv(0), rv(1)) }] }, extraVars: [], terms: {} }
+    : g.wrap === 'count'
+      ? { body: { t: 'type', typeId: E, arg: rv(0) }, extraVars: [], terms: { [`${g.id}_r1`]: { t: 'agg', fn: 'count', distinct: false, vars: [{ id: 'a', typeId: E }], cond: tc(rv(0), 'a'), term: null } } }
+      : { body: tc(rv(0), rv(1)), extraVars: [], terms: {} }
+  return { id: g.id, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S, derivation: 'derived', derivationRule,
     roles: g.players.map((p, k) => role(`${g.id}_r${k}`, p, { roleName: `${k ? 'b' : 'a'}${k}` })),
-    readingParts: ['', `reaches${g.star ? '*' : ''} ${g.id}`, ''], uniqueness: [{ id: `${g.id}_u0`, roles: [0, 1] }] }
+    readingParts: ['', `${g.wrap === 'not' ? 'misses' : g.wrap === 'count' ? 'counts' : 'reaches'}${g.star ? '*' : ''} ${g.id}`, ''], uniqueness: g.ucs.map((u, k) => ({ id: `${g.id}_u${k}`, roles: u })) }
 }
 
 // A derived binary as a fact type of the model, its rule over its sources.
@@ -786,13 +829,17 @@ function toModel(d, pop) {
     objectTypes.push(derivedSubtype(D))
     subtypes.push({ id: `st_${D.id}_0`, kind: 'subtype', subId: D.id, superId: D.super, inheritsPreferredIdentifier: true, schemaId: S })
   }
+  for (const V of d.vsubs ?? []) {
+    objectTypes.push(derivedSubtype(V))
+    subtypes.push({ id: `st_${V.id}_0`, kind: 'subtype', subId: V.id, superId: V.super, inheritsPreferredIdentifier: true, schemaId: S })
+  }
   for (const R of d.rviews ?? []) {
     const { type, ref, parts, pid } = rootViewTypes(R, role)
     if (R.comp) { objectTypes.push(type); factTypes.push(...parts); externalConstraints.push(pid); continue }
     type.derivationRule.v.typeId = d.facts.find(f => f.id === R.src).players[0]
     objectTypes.push(type); factTypes.push(ref)
   }
-  const name = (id) => d.entities.find(e => e.id === id)?.name ?? (d.dsubs ?? []).find(e => e.id === id)?.name ?? (d.rviews ?? []).find(e => e.id === id)?.name ?? d.values.find(v => v.id === id)?.name ?? (objectifiedOf(d, id) ? `O${id}` : id)
+  const name = (id) => d.entities.find(e => e.id === id)?.name ?? (d.dsubs ?? []).find(e => e.id === id)?.name ?? (d.rviews ?? []).find(e => e.id === id)?.name ?? (d.vsubs ?? []).find(e => e.id === id)?.name ?? d.values.find(v => v.id === id)?.name ?? (objectifiedOf(d, id) ? `O${id}` : id)
   for (const f of [...d.facts, ...(d.dfacts ?? [])]) {
     const words = f.kind === 'unary' ? ['', `is p${f.id}`] : f.players.length === 2 ? ['', `r${f.id}`, ''] : ['', `r${f.id}`, 'with', '']
     factTypes.push({ id: f.id, kind: 'fact', x: 0, y: 0, arity: f.players.length, schemaId: S,
@@ -806,7 +853,10 @@ function toModel(d, pop) {
     factTypes.push(aggregateFactType(g, role, d))
   }
   for (const u of d.dunaries ?? []) factTypes.push(derivedUnaryType(u, role))
-  for (const g of d.dtcs ?? []) factTypes.push(closureFactType(g, role))
+  for (const g of d.dtcs ?? []) {
+    if (g.wrap === 'count') objectTypes.push({ id: g.players[1], kind: 'value', name: `TC${g.id.slice(2)}`, x: 0, y: 0, schemaId: S, datatypeAssignment: INT })
+    factTypes.push(closureFactType(g, role))
+  }
   for (const x of d.ext ?? []) externalConstraints.push({ id: x.id, kind: 'constraint', constraintType: x.type, x: 0, y: 0, schemaId: S,
     sequences: x.seqs.map(q => q.map(({ fid, i }) => ({ kind: 'role', factId: fid, roleIndex: i }))), queries: x.seqs.map(() => null),
     targetObjectTypeId: x.target ?? null, isPreferredIdentifier: false, frequency: null,
@@ -1169,7 +1219,7 @@ function check(model, seed, sur) {
     const why = (want('P6') || want('P7')) && spec.outOfScope(st, S)
     if (why) scopeStats.out[why] = (scopeStats.out[why] ?? 0) + 1
     if ((want('P6') || want('P7')) && !why) {
-      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++; if (st.facts.some(f => f.schemaId === S && f.derivation && (f.roles.some(ro => ro.mandatory) || (f.uniqueness ?? []).length > 1))) scopeStats.overDerived++; if (st.facts.some(f => f.schemaId === S && f.derivation === 'semiDerived' && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id)))) { scopeStats.recs++; if (st.objectTypes.some(o => o.schemaId === T && (o.tableRules ?? []).some(tr => tr.mode === 'semiDerived' && JSON.stringify(tr.body).includes(JSON.stringify(o.id))))) scopeStats.recViews++ } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"tc"'))) { scopeStats.tcs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"t":"tc"'))) scopeStats.tcViews++ } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"agg"'))) { scopeStats.aggs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"k":"term"'))) scopeStats.aggViews++ } } catch (err) {
+      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (st.subtypes.some(l => l.schemaId === S && sp.viewTypes.has(l.subId) && sp.viewTypes.has(l.superId))) scopeStats.viewSubs = (scopeStats.viewSubs ?? 0) + 1; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++; if (st.facts.some(f => f.schemaId === S && f.derivation && (f.roles.some(ro => ro.mandatory) || (f.uniqueness ?? []).length > 1))) scopeStats.overDerived++; if (st.facts.some(f => f.schemaId === S && f.derivation === 'semiDerived' && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id)))) { scopeStats.recs++; if (st.objectTypes.some(o => o.schemaId === T && (o.tableRules ?? []).some(tr => tr.mode === 'semiDerived' && JSON.stringify(tr.body).includes(JSON.stringify(o.id))))) scopeStats.recViews++ } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"tc"'))) { scopeStats.tcs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"t":"tc"'))) scopeStats.tcViews++ } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"agg"'))) { scopeStats.aggs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"k":"term"'))) scopeStats.aggViews++ } } catch (err) {
         if (!/not well-formed/.test(err.message)) throw err
         // A schema the generator made that is not well-formed (item own of
         // Definition 2): fine when Generate tables warns about it too.
@@ -1439,12 +1489,13 @@ function shrink(d, pop, seed, prop) {
     changed = false
     const tries = []
     ;(cur.d.derived ?? []).forEach((g0, i) => (cur.d.derived ?? []).some(g => g.src.includes(g0.id)) || tries.push(() => { const x = clone(cur); x.d.derived.splice(i, 1); return x }))
-    ;(cur.d.dfacts ?? []).forEach((g0, i) => tries.push(() => { const x = clone(cur); x.d.dfacts.splice(i, 1); delete x.pop.factPopulations[g0.id]; return x }))
-    ;(cur.d.rviews ?? []).forEach((R, i) => (cur.d.dfacts ?? []).some(g => g.players.includes(R.id)) || tries.push(() => { const x = clone(cur); x.d.rviews.splice(i, 1); return x }))
+    ;(cur.d.vsubs ?? []).forEach((V, i) => tries.push(() => { const x = clone(cur); x.d.vsubs.splice(i, 1); x.d.dfacts = x.d.dfacts.filter(g => !g.players.includes(V.id)); for (const g of cur.d.dfacts) if (g.players.includes(V.id)) delete x.pop.factPopulations[g.id]; return x }))
+    ;(cur.d.dfacts ?? []).forEach((g0, i) => (cur.d.vsubs ?? []).some(V => V.src === g0.id || g0.players.includes(V.id)) || tries.push(() => { const x = clone(cur); x.d.dfacts.splice(i, 1); delete x.pop.factPopulations[g0.id]; return x }))
+    ;(cur.d.rviews ?? []).forEach((R, i) => ((cur.d.dfacts ?? []).some(g => g.players.includes(R.id)) || (cur.d.vsubs ?? []).some(V => V.super === R.id)) || tries.push(() => { const x = clone(cur); x.d.rviews.splice(i, 1); return x }))
     ;(cur.d.dunaries ?? []).forEach((u, i) => tries.push(() => { const x = clone(cur); x.d.dunaries.splice(i, 1); return x }))
     ;(cur.d.daggs ?? []).forEach((g, i) => tries.push(() => { const x = clone(cur); x.d.daggs.splice(i, 1); return x }))
     ;(cur.d.dtcs ?? []).forEach((g, i) => tries.push(() => { const x = clone(cur); x.d.dtcs.splice(i, 1); return x }))
-    ;(cur.d.dsubs ?? []).forEach((D, i) => (cur.d.dfacts ?? []).some(g => g.players.includes(D.id)) || tries.push(() => { const x = clone(cur); x.d.dsubs.splice(i, 1); return x }))
+    ;(cur.d.dsubs ?? []).forEach((D, i) => ((cur.d.dfacts ?? []).some(g => g.players.includes(D.id)) || (cur.d.vsubs ?? []).some(V => V.super === D.id)) || tries.push(() => { const x = clone(cur); x.d.dsubs.splice(i, 1); return x }))
     cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dsubs ?? []).some(D => D.src === f0.id) || (cur.d.dunaries ?? []).some(u => u.src === f0.id) || (cur.d.rviews ?? []).some(R => R.src === f0.id) || (cur.d.daggs ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dtcs ?? []).some(g => g.src.includes(f0.id)) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
     ;(cur.d.ext ?? []).forEach((_, i) => tries.push(() => { const x = clone(cur); x.d.ext.splice(i, 1); return x }))
     cur.d.entities.forEach((e, i) => {
@@ -1498,6 +1549,7 @@ for (let run = 0; run < RUNS; run++) {
   d.dunaries = DERIVED ? genDerivedUnaries(d, rng(seed * 9013 + 7)) : []
   if (DERIVED) genViewMandatory(d, pop, rng(seed * 9029 + 1))
   d.rviews = DERIVED ? genRootViews(d, pop, rng(seed * 9041 + 3)) : []
+  d.vsubs = DERIVED ? genViewSubs(d, pop, rng(seed * 9043 + 5)) : []
   d.daggs = DERIVED ? genAggregates(d, rng(seed * 9059 + 7)) : []
   d.dtcs = DERIVED ? genClosures(d, rng(seed * 9067 + 11)) : []
   if (DERIVED) genSemiRec(d, pop, rng(seed * 9071 + 13))
@@ -1514,7 +1566,7 @@ for (let run = 0; run < RUNS; run++) {
   }
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
-if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types, ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type, ${scopeStats.aggs} with aggregates (${scopeStats.aggViews} as computed columns), ${scopeStats.tcs} with closures (${scopeStats.tcViews} as recursive views), ${scopeStats.recs} with self-reading semi-derived rules (${scopeStats.recViews} as recursive views); out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
+if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types (${scopeStats.viewSubs ?? 0} with view types of view types), ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type, ${scopeStats.aggs} with aggregates (${scopeStats.aggViews} as computed columns), ${scopeStats.tcs} with closures (${scopeStats.tcViews} as recursive views), ${scopeStats.recs} with self-reading semi-derived rules (${scopeStats.recViews} as recursive views); out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
 if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {
