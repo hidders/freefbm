@@ -231,6 +231,8 @@ function genSchema(r) {
     const e = d.entities.find(x => x.refMode === v.id)
     if (e) return [1, 2, 3, 4].map(k => `${e.name.toLowerCase()}k${k}`)
     if (d.entities.some(x => x.composite?.partValue === v.id)) return ['c1', 'c2', 'c3', 'c4']
+    const o = d.facts.find(f => f.ownRef === v.id)   // an objectified fact type's own identifier (withOwnNested)
+    if (o) return [1, 2, 3, 4].map(k => `o${o.id}k${k}`)
     return v.dt.datatypeId === 'integer' ? ['1', '2', '3', '4'] : ['a', 'b', 'c', 'd']
   }
   const pickRange = (v) => {
@@ -509,7 +511,7 @@ function derivedSubtype(D) {
   const body = { t: 'fact', factId: D.src, args: ['subject', 'v'] }
   const rule = { t: 'exists', v: { id: 'v', typeId: D.other }, body: D.value == null ? body
     : { t: 'and', args: [body, { t: 'vcmp', op: '≈', left: { t: 'var', id: 'v' }, right: { t: 'const', text: String(D.value) } }] } }
-  return { id: D.id, kind: 'entity', name: D.name, x: 0, y: 0, schemaId: S, derivation: D.semi ? 'semiDerived' : 'derived', derivationRule: rule }
+  return { id: D.id, kind: 'entity', name: D.name, x: 0, y: 0, schemaId: S, ...(D.independent ? { isIndependent: true } : {}), derivation: D.semi ? 'semiDerived' : 'derived', derivationRule: rule }
 }
 
 // Semi-derived binaries (step 4): some derived binaries are made
@@ -527,7 +529,11 @@ function genSemi(d, pop, r) {
     const k = (x) => JSON.stringify(x)
     const ts = pop.factPopulations?.[D.src] ?? []
     const members = [...new Map(ts.filter(t => D.value == null || k(t[1]) === k(D.value)).map(t => [k(t[0]), t[0]])).values()]
+    const n0 = members.length
     for (const c of Object.values(pop.objs?.[D.super] ?? {})) if (!members.some(m => k(m) === k(c)) && r.chance(0.3)) members.push(c)
+    // A stored member of its own may play none of D's roles: D is then
+    // independent (else implicit participation breaks).
+    if (members.length > n0) D.independent = true
     pop.populations[D.id] = members
   }
   const semis = (d.derived ?? []).filter(() => r.chance(0.35))
@@ -719,8 +725,12 @@ function aggregateFactType(g, role, d) {
   const args = [null, null]; args[g.i] = x; args[1 - g.i] = 'a'
   let term = { t: 'agg', fn: g.fn, distinct: !!g.distinct, vars: [{ id: 'a', typeId: f.players[1 - g.i] }], cond: { t: 'fact', factId: f.id, args }, term: g.fn === 'count' ? null : { t: 'var', id: 'a' } }
   if (g.plusOne) term = { t: 'op', op: 'add', args: [term, { t: 'const', text: '1' }] }
+  // Min, max and avg of nothing have no value: then only an E that plays f
+  // has one (a rule whose condition holds must give its term a value).
+  const plays = () => { const as = [null, null]; as[g.i] = x; as[1 - g.i] = 'b'; return { t: 'exists', v: { id: 'b', typeId: f.players[1 - g.i] }, body: { t: 'fact', factId: f.id, args: as } } }
+  const body = ['min', 'max', 'avg'].includes(g.fn) ? plays() : { t: 'type', typeId: g.players[0], arg: x }
   return { id: g.id, kind: 'fact', x: 0, y: 0, arity: 2, schemaId: S, derivation: 'derived',
-    derivationRule: { body: { t: 'type', typeId: g.players[0], arg: x }, extraVars: [], terms: { [`${g.id}_r1`]: term } },
+    derivationRule: { body, extraVars: [], terms: { [`${g.id}_r1`]: term } },
     roles: g.players.map((p, k) => role(`${g.id}_r${k}`, p)), readingParts: ['', `has ${g.fn}`, ''], uniqueness: [{ id: `${g.id}_u0`, roles: [0] }] }
 }
 
@@ -950,7 +960,10 @@ function withOwnNested(d, out) {
   const valOf = new Map()   // fact id → Map(key of tuple → own value)
   for (const f of owns) {
     const m = new Map()
-    const vals = (factPopulations[f.id] ?? []).map((t, i) => { const v = `o${f.id}k${i + 1}`; m.set(key(t), v); return v })
+    // Values its value ranges allow first (they are drawn from these names).
+    const names = [...Array(4 + (factPopulations[f.id] ?? []).length).keys()].map(i => `o${f.id}k${i + 1}`)
+    const ok = [...names.filter(v => okValue(d, f.ownRef, `${f.id}_ref:1`, v)), ...names.filter(v => !okValue(d, f.ownRef, `${f.id}_ref:1`, v))]
+    const vals = (factPopulations[f.id] ?? []).map((t, i) => { const v = ok[i]; m.set(key(t), v); return v })
     valOf.set(f.id, m)
     nestedEntityMappings[f.id] = vals
     populations[f.ownRef] = [...vals]
