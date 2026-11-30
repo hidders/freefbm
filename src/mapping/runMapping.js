@@ -695,10 +695,11 @@ export function executeRun(prep, pops, { limit, fresh = null } = {}) {
 function withFoundInvented(populations, factPopulations, invented, data, standIns = null) {
   const isInvented = (c) => typeof c === 'string' && c.startsWith('⟨') && c.endsWith('⟩')
   const rename = new Map()
+  // The cells of a type, and for an objectified fact type (whose instances
+  // are in no population) the cells where the facts about it name them.
+  const cellsOf = (typeId) => [...new Set([...(populations[typeId] ?? []), ...(data.facts ?? []).flatMap(f => f.roles.flatMap((r, i) => (r.objectTypeId === typeId ? (factPopulations[f.id] ?? []).map(t => t[i]) : [])))])]
   for (const { typeId } of invented) {
-    // (An objectified fact type's instances are in no population: its
-    // stand-ins are where the facts about it name them.)
-    const invs = [...new Set([...(populations[typeId] ?? []), ...(data.facts ?? []).flatMap(f => f.roles.flatMap((r, i) => (r.objectTypeId === typeId ? (factPopulations[f.id] ?? []).map(t => t[i]) : [])))].filter(isInvented))]
+    const invs = cellsOf(typeId).filter(isInvented)
     if (!invs.length) continue
     // Any key of the type: the invented one, or another the rules gave it.
     for (const key of altKeysOf(typeId, data)) {
@@ -723,7 +724,7 @@ function withFoundInvented(populations, factPopulations, invented, data, standIn
   }
   // Stand-ins nothing resolved: the entity is left out, as before.
   const gone = new Set()
-  for (const typeId of standIns ?? []) for (const c of populations[typeId] ?? []) if (isInvented(c) && !rename.has(c)) gone.add(c)
+  for (const typeId of standIns ?? []) for (const c of cellsOf(typeId)) if (isInvented(c) && !rename.has(c)) gone.add(c)
   if (!rename.size && !gone.size) return invented
   const has = (c) => (Array.isArray(c) ? c.some(has) : gone.has(c))
   const sub = (c) => (Array.isArray(c) ? c.map(sub) : rename.has(c) ? rename.get(c) : c)
