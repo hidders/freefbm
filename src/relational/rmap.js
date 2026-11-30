@@ -100,6 +100,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // An element whose rule reads a fully derived element that is not a view
   // is not one either (its view would have nothing to read).
   const derivedEls = [...ctx.objectTypes, ...ctx.facts].filter(x => (x.derivation === 'derived' || x.derivation === 'semiDerived') && x.derivationRule)
+  const forced = new Map()   // element → the element without a view its rule reads
   const noView = new Set(views ? derivedEls.filter(x => x.asView === false).map(x => x.id) : derivedEls.map(x => x.id))
   for (let changed = views; changed;) {
     changed = false
@@ -107,8 +108,9 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     for (const x of derivedEls) {
       if (noView.has(x.id)) continue
       const text = JSON.stringify(x.derivationRule)
-      const by = gone.find(y => text.includes(`"${y.id}"`))
-      if (by) { noView.add(x.id); changed = true; log.push({ level: 'note', text: `${x.name ?? factLabel(x, (id) => ctx.otById.get(id)?.name ?? id)} reads ${by.name ?? factLabel(by, (id) => ctx.otById.get(id)?.name ?? id)}, which is not written as a view, so it is not one either` }) }
+      // (Or, for a subtype, a supertype without a view: no view of it to restrict.)
+      const by = gone.find(y => text.includes(`"${y.id}"`) || ctx.subtypes.some(l => l.subId === x.id && l.superId === y.id))
+      if (by) { noView.add(x.id); forced.set(x.id, by.id); changed = true; log.push({ level: 'note', text: `${x.name ?? factLabel(x, (id) => ctx.otById.get(id)?.name ?? id)} ${ctx.subtypes.some(l => l.subId === x.id && l.superId === by.id) ? 'is a subtype of' : 'reads'} ${by.name ?? factLabel(by, (id) => ctx.otById.get(id)?.name ?? id)}, which is not written as a view, so it is not one either` }) }
     }
   }
   const asView = (el) => !!el && !noView.has(el.id)
@@ -637,7 +639,8 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const written = new Set([...viewTypes, ...[...absorbed.values()].flat().filter(a => a.derived || a.semi).map(a => a.fact.id),
     ...tables.filter(t => t.factId && (t.derived || t.semi)).map(t => t.factId), ...[...entities.values()].filter(e => e.semi).map(e => e.typeId)])
   const notViews = new Set(derivedEls.map(x => x.id).filter(id => !written.has(id)))
-  return { tables, entities, keyOf, heldOf, refCols, ctx, els, log, skipped, viewTypes, notViews }
+  return { tables, entities, keyOf, heldOf, refCols, ctx, els, log, skipped, viewTypes, notViews,
+    derivedEls: derivedEls.map(x => ({ id: x.id, label: x.name ?? factLabel(x, typeName), kind: x.derivation, fact: !ctx.otById.has(x.id), asView: x.asView !== false, forcedBy: forced.get(x.id) ?? null })) }
 }
 
 const CHECK_KINDS = { inclusiveOr: 'An inclusive-or', exclusiveOr: 'An exclusive-or', exclusion: 'An exclusion', equality: 'An equality', subset: 'A subset constraint' }
@@ -694,6 +697,14 @@ function constraintCheck(c, tables) {
   else if (type === 'subset') { if (plays.length !== 2) return null; cond = ors([plays[0].no, / AND /.test(plays[1].yes) ? par(plays[1].yes) : plays[1].yes]) }
   if (!cond) return null
   return { t: table, cond, cols: parts.flatMap(p => p.cols.map(x => x.name)), names: parts.map(p => p.cols[0].name) }
+}
+
+// The state with the user's choices of views per derived element (Generate
+// tables' dialog: { [elementId]: true | false }) put on the elements.
+export function withViewChoices(state, choices) {
+  if (!choices || !Object.keys(choices).length) return state
+  const put = (x) => (x.id in choices ? (choices[x.id] ? (({ asView, ...rest }) => rest)(x) : { ...x, asView: false }) : x)
+  return { ...state, objectTypes: state.objectTypes.map(put), facts: state.facts.map(put) }
 }
 
 function factLabel(f, typeName) {

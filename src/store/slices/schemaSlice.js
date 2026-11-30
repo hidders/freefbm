@@ -5,7 +5,7 @@ import { DIALECT_NAMES } from '../../relational/sqlNames.js'
 import { exportPostgresDdl } from '../../relational/ddlExport.js'
 import { exportSqlDdl } from '../../relational/sqlExport.js'
 import { guessOrmSchema } from '../../relational/guessOrm.js'
-import { generateRelational } from '../../relational/rmap.js'
+import { generateRelational, withViewChoices } from '../../relational/rmap.js'
 import { runMapping, withRunApplied } from '../../mapping/runMapping.js'
 import { carryLost } from './mappingSlice.js'
 import { numberInvented } from '../../mapping/exchanges.js'
@@ -261,8 +261,10 @@ export const createSchemaSlice = (set, get) => ({
   // columns, or an assertion), so the two schemas say the same; what
   // PostgreSQL can't enforce of that is reported when the DDL is exported.
   // Returns { schemaId, mappingId, sql }.
-  generateRelationalFromOrm(ormSchemaId, { surrogates = 'never', overrides = {}, diagrams = true, layout = null, assertions = true } = {}) {
-    const st = get()
+  generateRelationalFromOrm(ormSchemaId, { surrogates = 'never', overrides = {}, diagrams = true, layout = null, assertions = true, views = null } = {}) {
+    // (The dialog's choices of views are kept on the elements, part of this
+    // undo step, so the Inspector and the next Generate see them.)
+    const st = withViewChoices(get(), views)
     const orm = st.schemas.find(x => x.id === ormSchemaId)
     if (!orm) return null
     const used = new Set(st.schemas.map(x => x.name))
@@ -275,7 +277,7 @@ export const createSchemaSlice = (set, get) => ({
     let carried = null, twins = [], added = []
     set(s => ({ historyBatch: (s.historyBatch ?? 0) + 1 }))
     try {
-      set(s => ({
+      set(s0 => { const s = withViewChoices(s0, views); return {
         schemas: [...s.schemas, schema],
         objectTypes: [...s.objectTypes, ...built.objectTypes],
         facts: [...s.facts, ...built.facts],
@@ -283,7 +285,7 @@ export const createSchemaSlice = (set, get) => ({
         diagrams: [...s.diagrams, built.diagram],
         mappings: [...(s.mappings ?? []), g.mapping],
         isDirty: true,
-      }))
+      } })
       get().setActiveDiagram(built.diagram.id)
       for (const c of built.constraints) get()._refreshInferredQueries(c.id)
       if (assertions) {
