@@ -271,7 +271,9 @@ function computeScheme(typeId, data) {
   if (!t) return null
   const fromCp = (cp, owner) => {
     if (cp.factIds) return { kind: 'composite', parts: cp.factIds.map((fid, i) => ({ factId: fid, entityRoleIndex: cp.entityRoleIndices[i], roleIndex: cp.identifyingRoleIndices[i] })) }
-    if (cp.entityRoleIndex == null) return { kind: 'nested', fact: owner }
+    // A subtype of an objectified fact type without an identifier of its
+    // own is identified as it is, through its link fact types.
+    if (cp.entityRoleIndex == null) return owner?.objectified && Array.isArray(owner.roles) ? linkScheme(owner) : { kind: 'nested', fact: owner }
     return { kind: 'composite', parts: cp.identifyingRoleIndices.map(ri => ({ factId: cp.factId, entityRoleIndex: cp.entityRoleIndex, roleIndex: ri })) }
   }
   const rm = findRefMode(t, facts, objectTypes)
@@ -284,9 +286,10 @@ function computeScheme(typeId, data) {
   // An objectified fact type without an identifier of its own: its nesting
   // instance is the tuple of its role players, reached through its implied
   // links (roles: nested type, player).
-  if (t.objectified && Array.isArray(t.roles)) return { kind: 'composite', parts: t.roles.map((_, i) => ({ factId: `${t.id}_il_${i}`, entityRoleIndex: 0, roleIndex: 1 })) }
+  if (t.objectified && Array.isArray(t.roles)) return linkScheme(t)
   return null
 }
+const linkScheme = (f) => ({ kind: 'composite', parts: f.roles.map((_, i) => ({ factId: `${f.id}_il_${i}`, entityRoleIndex: 0, roleIndex: 1 })) })
 
 // An invented surrogate value, from the values of another key.
 const invent = (vals) => `⟨${vals.join(', ')}⟩`

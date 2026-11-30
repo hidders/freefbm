@@ -439,6 +439,35 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       return col
     }
     const addCol0 = addCol
+    // An objectified fact type identified otherwise than through its link
+    // fact types (an identifier of its own, or a supertype's it inherits):
+    const roleColumns = (nf) => {
+      // With an identifier of its own: keyed by that identifier, as any
+      // entity type; its roles are columns of their own (NOT NULL: each
+      // instance is a fact), each referring to its player's table, and
+      // its uniqueness constraints UNIQUE over them (Halpin's Rmap).
+      e.roleCols = nf.roles.map((r) => {
+        const player = r.objectTypeId
+        const isValue = ctx.otById.get(player)?.kind === 'value'
+        const words = snake(r.roleName)
+        const cols = refCols(player).map(c => addCol({
+          ...c,
+          name: isValue ? (words || c.name) : (words ? `${words}_${c.name}` : c.name),
+          notNull: true,
+          ranges: [...(c.ranges ?? []), ...(isValue && r.valueRange?.length ? [r.valueRange] : [])],
+        }))
+        if (entities.has(player)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: player })
+        else if (!isValue) partFks(t, player, cols)
+        return cols
+      })
+      const ucs = [...(nf.preferredUniqueness ?? []), ...(nf.uniqueness ?? []).map(u => u.roles ?? [])].filter(u => u.length)
+      const have = (cols) => [t.pk, ...t.uniques].some(k => k && k.length === cols.length && k.every(c => cols.includes(c)))
+      for (const u of ucs.length ? ucs : [nf.roles.map((_, i) => i)]) {
+        const cols = [...u].sort((a, b) => a - b).flatMap(i => e.roleCols[i].map(c => c.name))
+        if (!have(cols)) t.uniques.push(cols)
+      }
+      if (!ucs.length) warn(`${typeName(nf.id)} has no uniqueness constraint; its roles' columns together are UNIQUE`)
+    }
     if (t.kind === 'entity' || e.ownKey) {
       if (e.surrogate) { const s = addCol({ ...e.surrogate, notNull: true, generated: 'identity' }); t.pk = [s.name] }
       const nat = heldOf(e.typeId).map(it => addCol({ ...colOf(it), notNull: true }))
@@ -447,31 +476,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       // An objectified fact type: keyed by its uniqueness constraint.
       const nf = nestedOf(e.typeId)
       if (nf && ownIdOf(nf)) {
-        // With an identifier of its own: keyed by that identifier, as any
-        // entity type; its roles are columns of their own (NOT NULL: each
-        // instance is a fact), each referring to its player's table, and
-        // its uniqueness constraints UNIQUE over them (Halpin's Rmap).
-        e.roleCols = nf.roles.map((r) => {
-          const player = r.objectTypeId
-          const isValue = ctx.otById.get(player)?.kind === 'value'
-          const words = snake(r.roleName)
-          const cols = refCols(player).map(c => addCol({
-            ...c,
-            name: isValue ? (words || c.name) : (words ? `${words}_${c.name}` : c.name),
-            notNull: true,
-            ranges: [...(c.ranges ?? []), ...(isValue && r.valueRange?.length ? [r.valueRange] : [])],
-          }))
-          if (entities.has(player)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: player })
-          else if (!isValue) partFks(t, player, cols)
-          return cols
-        })
-        const ucs = [...(nf.preferredUniqueness ?? []), ...(nf.uniqueness ?? []).map(u => u.roles ?? [])].filter(u => u.length)
-        const have = (cols) => [t.pk, ...t.uniques].some(k => k && k.length === cols.length && k.every(c => cols.includes(c)))
-        for (const u of ucs.length ? ucs : [nf.roles.map((_, i) => i)]) {
-          const cols = [...u].sort((a, b) => a - b).flatMap(i => e.roleCols[i].map(c => c.name))
-          if (!have(cols)) t.uniques.push(cols)
-        }
-        if (!ucs.length) warn(`${typeName(nf.id)} has no uniqueness constraint; its roles' columns together are UNIQUE`)
+        roleColumns(nf)
       } else if (nf) {
         const ranges = []
         let from = 0
@@ -514,6 +519,10 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       // A view takes no foreign keys: its rows are its supertypes'.
       if (e.view) t.view = true
       else superFks(e, e.keyRoot, t.pk)
+      // An objectified fact type that inherits its supertype's identifier:
+      // its roles are columns of their own.
+      const nf = nestedOf(e.typeId)
+      if (nf && ownIdOf(nf)) roleColumns(nf)
     }
     // A view type's stored fact types go to a table of their own, keyed
     // like it, with a foreign key to the stored tables holding its members

@@ -719,6 +719,30 @@ function genStoredSubs(d, pop, r) {
   return out
 }
 
+// Subtypes of objectified fact types (C9): a stored subtype P of an
+// objectified fact type f identified through its link fact types, inheriting
+// that identifier (its cells are f's tuples), some of f's instances, with a
+// mandatory attribute of its own.
+function genObjSubs(d, pop, r) {
+  const out = []
+  const cands = d.facts.filter(f => f.objectified && !f.ownRef && (pop.factPopulations[f.id] ?? []).length)
+  if (!cands.length || !r.chance(0.5)) return out
+  const facts = pop.factPopulations, pops = pop.populations
+  const f = r.pick(cands)
+  const P = { id: 'ot_P0', name: 'P0', super: f.id }
+  const members = (facts[f.id] ?? []).filter(() => r.chance(0.6))
+  out.push(P)
+  pops[P.id] = members
+  const vt = 'vt_PP0'
+  d.values.push({ id: vt, name: 'PP0', dt: INT })
+  const h = { id: 'hp0', kind: 'attr', players: [P.id, vt], ucs: [[0]], mandatory: [true, false] }
+  facts[h.id] = members.map(x => [x, r.pick(['1', '2', '3'])])
+  for (const t of facts[h.id]) { pops[vt] = pops[vt] ?? []; if (!pops[vt].includes(t[1])) pops[vt].push(t[1]) }
+  d.dfacts = d.dfacts ?? []
+  d.dfacts.push(h)
+  return out
+}
+
 function aggregateFactType(g, role, d) {
   const f = d.facts.find(x => x.id === g.src[0])
   const x = `role:${g.id}_r0`
@@ -903,6 +927,10 @@ function toModel(d, pop) {
     objectTypes.push(derivedSubtype(V))
     subtypes.push({ id: `st_${V.id}_0`, kind: 'subtype', subId: V.id, superId: V.super, inheritsPreferredIdentifier: true, schemaId: S })
   }
+  for (const P of d.osubs ?? []) {
+    objectTypes.push({ id: P.id, kind: 'entity', name: P.name, x: 0, y: 0, schemaId: S })
+    subtypes.push({ id: `st_${P.id}_0`, kind: 'subtype', subId: P.id, superId: P.super, inheritsPreferredIdentifier: true, schemaId: S })
+  }
   for (const W of d.ssubs ?? []) {
     objectTypes.push({ id: W.id, kind: 'entity', name: W.name, x: 0, y: 0, schemaId: S })
     subtypes.push({ id: `st_${W.id}_0`, kind: 'subtype', subId: W.id, superId: W.super, inheritsPreferredIdentifier: true, schemaId: S })
@@ -913,7 +941,7 @@ function toModel(d, pop) {
     type.derivationRule.v.typeId = d.facts.find(f => f.id === R.src).players[0]
     objectTypes.push(type); factTypes.push(ref)
   }
-  const name = (id) => d.entities.find(e => e.id === id)?.name ?? (d.dsubs ?? []).find(e => e.id === id)?.name ?? (d.rviews ?? []).find(e => e.id === id)?.name ?? (d.vsubs ?? []).find(e => e.id === id)?.name ?? (d.ssubs ?? []).find(e => e.id === id)?.name ?? d.values.find(v => v.id === id)?.name ?? (objectifiedOf(d, id) ? `O${id}` : id)
+  const name = (id) => d.entities.find(e => e.id === id)?.name ?? (d.dsubs ?? []).find(e => e.id === id)?.name ?? (d.rviews ?? []).find(e => e.id === id)?.name ?? (d.vsubs ?? []).find(e => e.id === id)?.name ?? (d.ssubs ?? []).find(e => e.id === id)?.name ?? (d.osubs ?? []).find(e => e.id === id)?.name ?? d.values.find(v => v.id === id)?.name ?? (objectifiedOf(d, id) ? `O${id}` : id)
   for (const f of [...d.facts, ...(d.dfacts ?? [])]) {
     const words = f.kind === 'unary' ? ['', `is p${f.id}`] : f.players.length === 2 ? ['', `r${f.id}`, ''] : ['', `r${f.id}`, 'with', '']
     factTypes.push({ id: f.id, kind: 'fact', x: 0, y: 0, arity: f.players.length, schemaId: S,
@@ -1357,7 +1385,7 @@ function check(model, seed, sur) {
     const why = (want('P6') || want('P7')) && spec.outOfScope(st, S)
     if (why) scopeStats.out[why] = (scopeStats.out[why] ?? 0) + 1
     if ((want('P6') || want('P7')) && !why) {
-      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (st.subtypes.some(l => l.schemaId === S && sp.viewTypes.has(l.subId) && sp.viewTypes.has(l.superId))) scopeStats.viewSubs = (scopeStats.viewSubs ?? 0) + 1; if (st.subtypes.some(l => l.schemaId === S && sp.viewTypes.has(l.superId) && !sp.viewTypes.has(l.subId))) scopeStats.storedSubs = (scopeStats.storedSubs ?? 0) + 1; if (sp.ownNested.size) scopeStats.ownNested = (scopeStats.ownNested ?? 0) + 1; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++; if (st.facts.some(f => f.schemaId === S && f.derivation && (f.roles.some(ro => ro.mandatory) || (f.uniqueness ?? []).length > 1))) scopeStats.overDerived++; if (st.facts.some(f => f.schemaId === S && f.derivation === 'semiDerived' && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id)))) { scopeStats.recs++; if (st.objectTypes.some(o => o.schemaId === T && (o.tableRules ?? []).some(tr => tr.mode === 'semiDerived' && JSON.stringify(tr.body).includes(JSON.stringify(o.id))))) scopeStats.recViews++ } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"tc"'))) { scopeStats.tcs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"t":"tc"'))) scopeStats.tcViews++; if (st.facts.some(f => f.schemaId === S && negInStep(f.derivationRule))) { scopeStats.tcNegs = (scopeStats.tcNegs ?? 0) + 1; if (st.objectTypes.some(o => o.schemaId === T && negInStep(o.tableRules))) scopeStats.tcNegViews = (scopeStats.tcNegViews ?? 0) + 1 } } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"agg"'))) { scopeStats.aggs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"k":"term"'))) scopeStats.aggViews++ } } catch (err) {
+      try { sp = spec.specRmap(st, S, opts); if (sp.viewTypes.size) scopeStats.viewTypes++; if (st.subtypes.some(l => l.schemaId === S && sp.viewTypes.has(l.subId) && sp.viewTypes.has(l.superId))) scopeStats.viewSubs = (scopeStats.viewSubs ?? 0) + 1; if (st.subtypes.some(l => l.schemaId === S && sp.viewTypes.has(l.superId) && !sp.viewTypes.has(l.subId))) scopeStats.storedSubs = (scopeStats.storedSubs ?? 0) + 1; if (sp.ownNested.size) scopeStats.ownNested = (scopeStats.ownNested ?? 0) + 1; if (st.subtypes.some(l => l.schemaId === S && sp.nested.has(l.superId))) scopeStats.objSubs = (scopeStats.objSubs ?? 0) + 1; if (sp.placed.some(f => f.derivation === 'semiDerived')) scopeStats.semi++; if ([...sp.tables.values()].some(t => t.semi && t.id.startsWith('E:'))) scopeStats.semiTypes++; if (st.facts.some(f => f.schemaId === S && f.derivation && (f.roles.some(ro => ro.mandatory) || (f.uniqueness ?? []).length > 1))) scopeStats.overDerived++; if (st.facts.some(f => f.schemaId === S && f.derivation === 'semiDerived' && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id)))) { scopeStats.recs++; if (st.objectTypes.some(o => o.schemaId === T && (o.tableRules ?? []).some(tr => tr.mode === 'semiDerived' && JSON.stringify(tr.body).includes(JSON.stringify(o.id))))) scopeStats.recViews++ } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"tc"'))) { scopeStats.tcs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"t":"tc"'))) scopeStats.tcViews++; if (st.facts.some(f => f.schemaId === S && negInStep(f.derivationRule))) { scopeStats.tcNegs = (scopeStats.tcNegs ?? 0) + 1; if (st.objectTypes.some(o => o.schemaId === T && negInStep(o.tableRules))) scopeStats.tcNegViews = (scopeStats.tcNegViews ?? 0) + 1 } } if (st.facts.some(f => f.schemaId === S && JSON.stringify(f.derivationRule ?? null).includes('"t":"agg"'))) { scopeStats.aggs++; if (st.objectTypes.some(o => o.schemaId === T && JSON.stringify(o.tableRules ?? null).includes('"k":"term"'))) scopeStats.aggViews++ } } catch (err) {
         if (!/not well-formed/.test(err.message)) throw err
         // A schema the generator made that is not well-formed (item own of
         // Definition 2): fine when Generate tables warns about it too.
@@ -1635,6 +1663,7 @@ function shrink(d, pop, seed, prop) {
     const tries = []
     ;(cur.d.derived ?? []).forEach((g0, i) => (cur.d.derived ?? []).some(g => g.src.includes(g0.id)) || tries.push(() => { const x = clone(cur); x.d.derived.splice(i, 1); return x }))
     ;(cur.d.vsubs ?? []).forEach((V, i) => (cur.d.ssubs ?? []).some(W => W.super === V.id) || tries.push(() => { const x = clone(cur); x.d.vsubs.splice(i, 1); x.d.dfacts = x.d.dfacts.filter(g => !g.players.includes(V.id)); for (const g of cur.d.dfacts) if (g.players.includes(V.id)) delete x.pop.factPopulations[g.id]; return x }))
+    ;(cur.d.osubs ?? []).forEach((P, i) => tries.push(() => { const x = clone(cur); x.d.osubs.splice(i, 1); delete x.pop.populations[P.id]; x.d.dfacts = x.d.dfacts.filter(g => !g.players.includes(P.id)); for (const g of cur.d.dfacts) if (g.players.includes(P.id)) delete x.pop.factPopulations[g.id]; return x }))
     ;(cur.d.ssubs ?? []).forEach((W, i) => tries.push(() => { const x = clone(cur); x.d.ssubs.splice(i, 1); delete x.pop.populations[W.id]; x.d.dfacts = x.d.dfacts.filter(g => !g.players.includes(W.id)); for (const g of cur.d.dfacts) if (g.players.includes(W.id)) delete x.pop.factPopulations[g.id]; return x }))
     ;(cur.d.dfacts ?? []).forEach((g0, i) => [...(cur.d.vsubs ?? []), ...(cur.d.ssubs ?? [])].some(V => V.src === g0.id || g0.players.includes(V.id)) || tries.push(() => { const x = clone(cur); x.d.dfacts.splice(i, 1); delete x.pop.factPopulations[g0.id]; return x }))
     ;(cur.d.rviews ?? []).forEach((R, i) => ((cur.d.dfacts ?? []).some(g => g.players.includes(R.id)) || [...(cur.d.vsubs ?? []), ...(cur.d.ssubs ?? [])].some(V => V.super === R.id)) || tries.push(() => { const x = clone(cur); x.d.rviews.splice(i, 1); return x }))
@@ -1642,7 +1671,7 @@ function shrink(d, pop, seed, prop) {
     ;(cur.d.daggs ?? []).forEach((g, i) => tries.push(() => { const x = clone(cur); x.d.daggs.splice(i, 1); return x }))
     ;(cur.d.dtcs ?? []).forEach((g, i) => tries.push(() => { const x = clone(cur); x.d.dtcs.splice(i, 1); return x }))
     ;(cur.d.dsubs ?? []).forEach((D, i) => ((cur.d.dfacts ?? []).some(g => g.players.includes(D.id)) || [...(cur.d.vsubs ?? []), ...(cur.d.ssubs ?? [])].some(V => V.super === D.id)) || tries.push(() => { const x = clone(cur); x.d.dsubs.splice(i, 1); return x }))
-    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dsubs ?? []).some(D => D.src === f0.id) || (cur.d.dunaries ?? []).some(u => u.src === f0.id) || (cur.d.rviews ?? []).some(R => R.src === f0.id) || (cur.d.daggs ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dtcs ?? []).some(g => g.src.includes(f0.id)) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
+    cur.d.facts.forEach((f0, i) => cur.d.facts.some(g => g.players.includes(f0.id)) || (cur.d.osubs ?? []).some(P => P.super === f0.id) || (cur.d.derived ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dsubs ?? []).some(D => D.src === f0.id) || (cur.d.dunaries ?? []).some(u => u.src === f0.id) || (cur.d.rviews ?? []).some(R => R.src === f0.id) || (cur.d.daggs ?? []).some(g => g.src.includes(f0.id)) || (cur.d.dtcs ?? []).some(g => g.src.includes(f0.id)) || tries.push(() => { const x = clone(cur); const f = x.d.facts.splice(i, 1)[0]; delete x.pop.factPopulations[f.id]; x.d.ext = (x.d.ext ?? []).filter(c => ![...c.seqs.flat(), ...(c.near ?? [])].some(s => s.fid === f.id)); return x }))
     ;(cur.d.ext ?? []).forEach((_, i) => tries.push(() => { const x = clone(cur); x.d.ext.splice(i, 1); return x }))
     cur.d.entities.forEach((e, i) => {
       if (cur.d.entities.some(o => o.supers.includes(e.id) || o.composite?.partEntity === e.id) || [...cur.d.facts, ...(cur.d.derived ?? []), ...(cur.d.dfacts ?? []), ...(cur.d.daggs ?? []), ...(cur.d.dtcs ?? [])].some(f => f.players.includes(e.id)) || (cur.d.dunaries ?? []).some(u => u.E === e.id) || (cur.d.dsubs ?? []).some(D => D.super === e.id)) return
@@ -1697,6 +1726,7 @@ for (let run = 0; run < RUNS; run++) {
   d.rviews = DERIVED ? genRootViews(d, pop, rng(seed * 9041 + 3)) : []
   d.vsubs = DERIVED ? genViewSubs(d, pop, rng(seed * 9043 + 5)) : []
   d.ssubs = DERIVED ? genStoredSubs(d, pop, rng(seed * 9049 + 7)) : []
+  d.osubs = genObjSubs(d, pop, rng(seed * 9053 + 3))
   d.daggs = DERIVED ? genAggregates(d, rng(seed * 9059 + 7)) : []
   d.dtcs = DERIVED ? genClosures(d, rng(seed * 9067 + 11)) : []
   if (DERIVED) genSemiRec(d, pop, rng(seed * 9071 + 13))
@@ -1714,7 +1744,7 @@ for (let run = 0; run < RUNS; run++) {
   }
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
-if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types (${scopeStats.viewSubs ?? 0} with view types of view types, ${scopeStats.storedSubs ?? 0} with stored subtypes of view types), ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type, ${scopeStats.aggs} with aggregates (${scopeStats.aggViews} as computed columns), ${scopeStats.tcs} with closures (${scopeStats.tcViews} as recursive views; ${scopeStats.tcNegs ?? 0} with a negation in a step, ${scopeStats.tcNegViews ?? 0} as views), ${scopeStats.recs} with self-reading semi-derived rules (${scopeStats.recViews} as recursive views), ${scopeStats.ownNested ?? 0} with objectified fact types with an identifier of their own; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
+if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types (${scopeStats.viewSubs ?? 0} with view types of view types, ${scopeStats.storedSubs ?? 0} with stored subtypes of view types), ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type, ${scopeStats.aggs} with aggregates (${scopeStats.aggViews} as computed columns), ${scopeStats.tcs} with closures (${scopeStats.tcViews} as recursive views; ${scopeStats.tcNegs ?? 0} with a negation in a step, ${scopeStats.tcNegViews ?? 0} as views), ${scopeStats.recs} with self-reading semi-derived rules (${scopeStats.recViews} as recursive views), ${scopeStats.ownNested ?? 0} with objectified fact types with an identifier of their own, ${scopeStats.objSubs ?? 0} with subtypes of objectified fact types; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
 if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S${p8Stats.noViews ? `; ${p8Stats.noViews} schemas with derived elements without a view: ${p8Stats.unfolded} constraints carried unfolded, ${p8Stats.uncarried} not` : ''}`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {
