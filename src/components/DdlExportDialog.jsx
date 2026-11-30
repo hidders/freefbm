@@ -44,6 +44,12 @@ function Dialog({ schemaId }) {
     if (api?.saveSql) await api.saveSql({ defaultPath: `${(schema?.name ?? 'schema').replace(/[^A-Za-z0-9_-]+/g, '_')}${settings.target && settings.target !== 'postgresql' ? `_${settings.target}` : ''}.sql`, content: res.sql })
   }
   const items = res.plan?.items ?? []
+  // Constraints over derived elements Generate tables wrote without a view:
+  // carried with their rules unfolded (how each is enforced), or not.
+  const constraints = useOrmStore(s => s.constraints)
+  const unfolded = useMemo(() => constraints.filter(c => c.schemaId === schemaId && c.carriedFrom?.unfolded)
+    .map(c => ({ c, item: items.find(x => x.rmId && x.rmId.split(':').slice(1).join(':').startsWith(c.id)) })), [constraints, schemaId, items])
+  const uncarried = schema?.uncarried ?? []
   const warnings = res.warnings ?? []
   const assertions = items.filter(x => x.kind === 'assertion')
   const tableForm = items.filter(x => x.kind !== 'assertion' && x.kind !== 'other' && x.kind !== 'implied')
@@ -136,6 +142,25 @@ function Dialog({ schemaId }) {
                   </div>
                   {a.note && <div style={{ color: 'var(--ink-2)' }}>{a.technique === 'foreignKey' ? `Written as FOREIGN KEY: ${a.note}` : a.note}</div>}
                   {a.entry?.text && <div style={{ color: 'var(--ink-2)', fontFamily: 'var(--font-mono, monospace)', fontSize: 11, wordBreak: 'break-word' }}>{a.entry.text}</div>}
+                </div>
+              ))}
+            </>}
+            {(unfolded.length > 0 || uncarried.length > 0) && <>
+              <div style={{ fontWeight: 600, color: 'var(--ink-1)', margin: '10px 0 4px' }}>Constraints over derived elements without a view</div>
+              <div style={{ color: 'var(--ink-2)', marginBottom: 6, lineHeight: 1.45 }}>
+                The tables have no view of these derived elements (the choice is in each element's Inspector), so their constraints were carried with each derived element replaced by its rule.
+              </div>
+              {unfolded.map(({ c, item }) => (
+                <div key={c.id} data-enforcement={item?.rmId ?? c.id} style={{ borderTop: '1px solid var(--border-soft)', padding: '4px 0', display: 'flex', gap: 6, color: 'var(--ink-1)' }}>
+                  <span style={{ flex: 1, minWidth: 0 }}>{c.carriedFrom.text}</span>
+                  <span style={{ color: 'var(--ink-2)' }}>{item ? (item.technique === 'table' ? 'by the tables' : techniqueName(item.technique)) : 'not written'}</span>
+                  <span style={{ color: STATUS_COLOR[item?.status ?? 'not'], whiteSpace: 'nowrap' }}>{STATUS[item?.status ?? 'not']}</span>
+                </div>
+              ))}
+              {uncarried.map(u => (
+                <div key={u.key} style={{ borderTop: '1px solid var(--border-soft)', padding: '4px 0', color: 'var(--ink-1)' }}>
+                  <div style={{ display: 'flex', gap: 6 }}><span style={{ flex: 1, minWidth: 0 }}>{u.text}</span><span style={{ color: STATUS_COLOR.not, whiteSpace: 'nowrap' }}>{STATUS.not}</span></div>
+                  <div style={{ color: 'var(--ink-2)' }}>Not carried: {u.reason}</div>
                 </div>
               ))}
             </>}

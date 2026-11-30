@@ -76,6 +76,7 @@ const VERBOSE = flag('verbose')
 const SHRINK = !flag('no-shrink')
 const SURROGATES = opt('surrogates', null)   // never | composite | always (else random per seed)
 const DERIVED = !flag('no-derived')
+const NOVIEWS = Number(opt('no-views', 0.25))   // chance of a seed with derived elements written without a view
 
 const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
 const load = (p) => server.ssrLoadModule(p)
@@ -863,12 +864,27 @@ function toModel(d, pop) {
     exhaustive: x.type === 'inclusiveOr' || x.type === 'exclusiveOr', exclusive: x.type === 'exclusiveOr', subtypeIds: [] })
   for (const f of factTypes) f.roles.forEach((ro, i) => { const x = d.ranges?.role?.[`${f.id}:${i}`]; if (x) ro.valueRange = x })
   if (pop?.factPopulations) pop = { ...pop, factPopulations: cascadeNested(d, clone(pop.factPopulations)) }
+  // Derived elements the user asked not to write as views (asView: false).
+  for (const x of [...objectTypes, ...factTypes]) if ((d.noView ?? []).includes(x.id) && x.derivation) x.asView = false
   return {
     version: 3,
     schema: { schemas: [{ id: S, name: 'S', profile: 'orm2' }], objectTypes, factTypes, subtypes, externalConstraints },
     diagrams: [{ id: 'd1', name: 'S', schemaId: S, occurrences: [] }], activeDiagramId: 'd1',
     ...(pop?.objs ? materialise(d, pop) : { populations: pop?.populations ?? {}, factPopulations: pop?.factPopulations ?? {} }),
   }
+}
+
+// Derived elements written without a view (the Inspector's choice): now and
+// then one or two of them. Constraints over them are carried with their
+// rules unfolded (P8 checks them).
+function genNoViews(d, r) {
+  if (NOVIEWS === 0 || !r.chance(NOVIEWS)) return []
+  const m = toModel({ ...d, noView: [] }, null)
+  const ids = [...m.schema.objectTypes, ...m.schema.factTypes].filter(x => x.derivation && x.derivation !== 'none').map(x => x.id)
+  if (!ids.length) return []
+  const out = new Set([r.pick(ids)])
+  if (ids.length > 1 && r.chance(0.3)) out.add(r.pick(ids))
+  return [...out]
 }
 
 // ── Populations ─────────────────────────────────────────────────────────────
@@ -1241,6 +1257,13 @@ function check(model, seed, sur) {
     // I′ and run(I′), back(J′) and J′, for populations that break no
     // constraint other than carried ones (and their sources).
     const carried = want('P8') ? st.constraints.filter(c => c.schemaId === T && c.carriedFrom?.key) : []
+    if (st.objectTypes.some(o => o.schemaId === S && o.asView === false) || st.facts.some(f => f.schemaId === S && f.asView === false)) {
+      p8Stats.noViews++
+      p8Stats.unfolded += st.constraints.filter(c => c.schemaId === T && c.carriedFrom?.unfolded).length
+      const u = st.schemas.find(x => x.id === T)?.uncarried ?? []
+      p8Stats.uncarried += u.length
+      if (VERBOSE) for (const x of u) console.log(`seed ${seed}: not carried: ${x.text}: ${x.reason}`)
+    }
     const p8 = carried.length > 0
     const truthOf = p8 && carriedTruth(st, S, T, carried)
     const checkCarried = (sState, tState, what) => {
@@ -1341,7 +1364,7 @@ function evaluable(state, schemaId) {
   }
   return out
 }
-const p8Stats = { pairs: 0, skipped: 0, compared: 0, broken: 0 }
+const p8Stats = { pairs: 0, skipped: 0, compared: 0, broken: 0, noViews: 0, unfolded: 0, uncarried: 0 }
 const scopeStats = { viewTypes: 0, semi: 0, semiTypes: 0, overDerived: 0, aggs: 0, aggViews: 0, tcs: 0, tcViews: 0, recs: 0, recViews: 0, out: {} }
 function carriedTruth(st, S, T, carried) {
   const sEntries = evaluable(st, S), tEntries = evaluable(st, T)
@@ -1553,6 +1576,7 @@ for (let run = 0; run < RUNS; run++) {
   d.daggs = DERIVED ? genAggregates(d, rng(seed * 9059 + 7)) : []
   d.dtcs = DERIVED ? genClosures(d, rng(seed * 9067 + 11)) : []
   if (DERIVED) genSemiRec(d, pop, rng(seed * 9071 + 13))
+  d.noView = DERIVED ? genNoViews(d, rng(seed * 9103 + 17)) : []
   // --save: every generated schema S with its population, as seed<n>.ffbm.
   if (SAVE) fs.writeFileSync(path.join(OUT, `seed${seed}.ffbm`), JSON.stringify(toModel(d, pop), null, 1))
   const t1 = Date.now()
@@ -1567,7 +1591,7 @@ for (let run = 0; run < RUNS; run++) {
 }
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
 if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types (${scopeStats.viewSubs ?? 0} with view types of view types), ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type, ${scopeStats.aggs} with aggregates (${scopeStats.aggViews} as computed columns), ${scopeStats.tcs} with closures (${scopeStats.tcViews} as recursive views), ${scopeStats.recs} with self-reading semi-derived rules (${scopeStats.recViews} as recursive views); out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
-if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S`)
+if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S${p8Stats.noViews ? `; ${p8Stats.noViews} schemas with derived elements without a view: ${p8Stats.unfolded} constraints carried unfolded, ${p8Stats.uncarried} not` : ''}`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {
   const small = prop === 'crash' || !SHRINK ? { d: f.d, pop: f.pop } : shrink(f.d, f.pop, f.seed, prop)

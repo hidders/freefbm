@@ -1413,7 +1413,26 @@ function DerivationSection({ ot, store }) {
             : 'The rule is valid'}
         </div>
       )}
+      {isDerived(ot) && <AsViewToggle el={ot} update={(p) => store.updateObjectType(ot.id, p)} />}
     </Section>
+  )
+}
+
+// Whether Generate tables writes a derived element as a view (or a derived
+// column), the default; else a fully derived one is left out and a
+// semi-derived one stored whole, and constraints over it are carried with
+// it replaced by its rule (rmap.js, unfoldDerived.js).
+function AsViewToggle({ el, update }) {
+  const semi = el.derivation === 'semiDerived'
+  return (
+    <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, marginTop: 6, color: 'var(--ink-2)', cursor: 'pointer' }}
+      title={semi
+        ? 'When off, the tables store it whole and its rule becomes an assertion'
+        : 'When off, the tables leave it out, and constraints over it become assertions with it replaced by its rule'}>
+      <input type="checkbox" checked={el.asView !== false} onChange={e => update({ asView: e.target.checked ? undefined : false })}
+        style={{ width: 'auto', padding: 0, border: 'none' }} />
+      Write as a view in generated tables
+    </label>
   )
 }
 
@@ -1514,6 +1533,7 @@ function FactDerivationSection({ fact, store }) {
             : `The rule is valid${nComputed ? `; it computes ${nComputed} role${nComputed > 1 ? 's' : ''}` : ''}`}
         </div>
       )}
+      {isDerivedFact(fact) && <AsViewToggle el={fact} update={(p) => store.updateFact(fact.id, p)} />}
     </Section>
   )
 }

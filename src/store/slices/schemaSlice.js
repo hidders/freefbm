@@ -287,8 +287,14 @@ export const createSchemaSlice = (set, get) => ({
       get().setActiveDiagram(built.diagram.id)
       for (const c of built.constraints) get()._refreshInferredQueries(c.id)
       if (assertions) {
-        try { added = carryLost(get, get().mappings.find(m => m.id === g.mapping.id), ormSchemaId, null, { to: unique }) }
+        // Derived elements written without a view: constraints over them
+        // carried with their rules unfolded; what can't be is kept for the
+        // export report.
+        const unfold = new Set([...(g.plan.notViews ?? [])].filter(id => [...st.objectTypes, ...st.facts].find(x => x.id === id)?.derivation === 'derived'))
+        const uncarried = []
+        try { added = carryLost(get, get().mappings.find(m => m.id === g.mapping.id), ormSchemaId, null, { to: unique, unfold, uncarried }) }
         catch (err) { added = [`Constraints the tables don't keep were not added: ${err?.message ?? err}`] }
+        if (uncarried.length) set(s => ({ schemas: s.schemas.map(x => (x.id === schema.id ? { ...x, uncarried } : x)) }))
       }
       if (diagrams) twins = get().carrySchemaDiagrams(g.mapping.id, ormSchemaId, built.diagram.id, { layout })
       // The sample population, carried over.

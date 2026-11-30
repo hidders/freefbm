@@ -48,8 +48,25 @@ import { valueKindOf } from '/src/utils/datatypeValues.js'
 // ── The schema as the definitions read it ───────────────────────────────────
 
 function schemaOf(state, S) {
-  const objectTypes = state.objectTypes.filter(o => o.schemaId === S)
-  const facts = state.facts.filter(f => f.schemaId === S && !f._implicit)
+  const objectTypes0 = state.objectTypes.filter(o => o.schemaId === S)
+  const facts0 = state.facts.filter(f => f.schemaId === S && !f._implicit)
+  // The user's choice per derived element (asView: false): without a view,
+  // a fully derived fact type is not in the tables and a semi-derived
+  // element is stored whole (its rule a carried constraint); an element
+  // whose rule reads a fully derived one without a view has none either.
+  const derivedEls = [...objectTypes0, ...facts0].filter(x => (x.derivation === 'derived' || x.derivation === 'semiDerived') && x.derivationRule)
+  const no = new Set(derivedEls.filter(x => x.asView === false).map(x => x.id))
+  for (let changed = true; changed;) {
+    changed = false
+    for (const x of derivedEls) {
+      if (no.has(x.id)) continue
+      const text = JSON.stringify(x.derivationRule)
+      if (derivedEls.some(y => no.has(y.id) && y.derivation === 'derived' && text.includes(`"${y.id}"`))) { no.add(x.id); changed = true }
+    }
+  }
+  const plain = (x) => ({ ...x, derivation: 'none', derivationRule: null })
+  const objectTypes = objectTypes0.map(o => (!no.has(o.id) ? o : o.derivation === 'semiDerived' ? plain(o) : { ...o, noView: true }))
+  const facts = facts0.filter(f => !(no.has(f.id) && f.derivation === 'derived')).map(f => (no.has(f.id) ? plain(f) : f))
   const subtypes = state.subtypes.filter(s => s.schemaId === S || (objectTypes.some(o => o.id === s.subId)))
   const constraints = state.constraints.filter(c => c.schemaId === S)
   const els = { objectTypes, facts, subtypes, constraints }
@@ -120,7 +137,7 @@ function viewTypeOf(sc, id) {
     const unary = (o) => sc.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === o.id && f.derivation !== 'derived')
     const scheme = (o) => !!(findRefMode(o, sc.facts, sc.objectTypes) || findCompositePI(o, sc.facts, sc.objectTypes, sc.constraints))
     const cands = new Set(sc.objectTypes.filter(o => {
-      if (o.kind !== 'entity' || o.derivation !== 'derived' || unary(o)) return false
+      if (o.kind !== 'entity' || o.derivation !== 'derived' || o.noView || unary(o)) return false
       const links = sc.subtypes.filter(l => l.subId === o.id)
       // A root view type: no supertypes, a reference mode or a composite
       // identifier, its rule over its reference values.

@@ -1080,6 +1080,7 @@ export function loadSchemas(raw, collections) {
       name: typeof x.name === 'string' && x.name.trim() ? x.name : 'Schema',
       profile: SCHEMA_PROFILES.includes(x.profile) ? x.profile : 'orm2',
       ...(x.sql && typeof x.sql === 'object' && { sql: x.sql }),
+      ...(Array.isArray(x.uncarried) && x.uncarried.length && { uncarried: x.uncarried }),
     }))
   if (!schemas.length) schemas.push(mkSchema('Schema'))
   const known = new Set(schemas.map(x => x.id))

@@ -93,6 +93,25 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
   const ctx = sideContext(state, ormSchemaId)
+  // Whether a derived element is written as a view (or a derived column):
+  // the user may say no per element (asView: false); then a fully derived one
+  // is not stored, and a semi-derived one is stored whole (its rule an
+  // assertion, carried as a constraint by Generate tables).
+  // An element whose rule reads a fully derived element that is not a view
+  // is not one either (its view would have nothing to read).
+  const derivedEls = [...ctx.objectTypes, ...ctx.facts].filter(x => (x.derivation === 'derived' || x.derivation === 'semiDerived') && x.derivationRule)
+  const noView = new Set(views ? derivedEls.filter(x => x.asView === false).map(x => x.id) : derivedEls.map(x => x.id))
+  for (let changed = views; changed;) {
+    changed = false
+    const gone = derivedEls.filter(x => noView.has(x.id) && x.derivation === 'derived')
+    for (const x of derivedEls) {
+      if (noView.has(x.id)) continue
+      const text = JSON.stringify(x.derivationRule)
+      const by = gone.find(y => text.includes(`"${y.id}"`))
+      if (by) { noView.add(x.id); changed = true; log.push({ level: 'note', text: `${x.name ?? factLabel(x, (id) => ctx.otById.get(id)?.name ?? id)} reads ${by.name ?? factLabel(by, (id) => ctx.otById.get(id)?.name ?? id)}, which is not written as a view, so it is not one either` }) }
+    }
+  }
+  const asView = (el) => !!el && !noView.has(el.id)
   const els = { objectTypes: ctx.objectTypes, facts: ctx.facts, subtypes: ctx.subtypes, constraints: ctx.constraints }
   const ident = identifyingFactIds(ctx.facts, ctx.objectTypes, ctx.constraints)
   const typeName = (id) => ctx.otById.get(id)?.name ?? ctx.factById.get(id)?.objectifiedName ?? '?'
@@ -165,9 +184,9 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // the members of a view), but no stored subtype is below a view type.
   const rootView = (t) => !supersOf(t.id).length && !!t.derivationRule && ['refMode', 'composite'].includes(schemeOf(t.id, els)?.kind)
   const derivedEntity = (id) => ctx.otById.get(id)?.derivation === 'derived'
-  const viewCands = new Set(views ? ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived'
+  const viewCands = new Set(ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived' && asView(t)
     && (rootView(t) || (supersOf(t.id).length && supersOf(t.id).every(s => sameKey(t.id, s))))
-    && !ctx.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === t.id && f.derivation !== 'derived')).map(t => t.id) : [])
+    && !ctx.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === t.id && f.derivation !== 'derived')).map(t => t.id))
   for (let changed = true; changed;) {
     changed = false
     for (const id of [...viewCands]) {
@@ -184,9 +203,9 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     // a view (generateRelational writes its rule over the tables); a unary
     // a boolean column computed by its rule (true where the rule holds),
     // when its player's table is stored.
-    const derivedUnary = views && f.derivation === 'derived' && f.roles.length === 1
+    const derivedUnary = asView(f) && f.derivation === 'derived' && f.roles.length === 1
       && isEntity(f.roles[0].objectTypeId) && ctx.otById.get(f.roles[0].objectTypeId)?.derivation !== 'derived' && !!f.derivationRule
-    if (f.derivation === 'derived' && (!views || (f.roles.length === 1 && !derivedUnary))) { note(`${factLabel(f, typeName)} is derived, so it is not stored`); continue }
+    if (f.derivation === 'derived' && (!asView(f) || (f.roles.length === 1 && !derivedUnary))) { note(`${factLabel(f, typeName)} is derived, so it is not stored`); continue }
     const players = f.roles.map(r => r.objectTypeId)
     const bad = players.find(p => !p || (!ctx.otById.has(p) && !nestedOf(p)) || !keyOf(p))
     if (bad !== undefined) {
@@ -199,7 +218,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     const derived = f.derivation === 'derived'
     // A semi-derived binary (step 4): stored where it would be, its rule
     // added to its table (stored and derived rows, a view over t_base).
-    const semi = views && f.derivation === 'semiDerived' && f.roles.length === 2 && !f.objectified && !!f.derivationRule
+    const semi = asView(f) && f.derivation === 'semiDerived' && f.roles.length === 2 && !f.objectified && !!f.derivationRule
     if (f.roles.length === 2 && !f.objectified) {
       const cands = [0, 1].filter(i => simpleUc(f, i) && isEntity(players[i]) && storedType(players[i]) && !((derived || semi) && viewTypes.has(players[i])))
       if (cands.length) {
@@ -256,7 +275,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   for (const id of hasTable) entities.set(id, { typeId: id, table: tableName(snake(typeName(id))), root: rootOf(id), superId: supersOf(id).find(x => hasTable.has(x)) ?? null, view: viewTypes.has(id),
     // A semi-derived subtype (step 4): its table holds the stored members,
     // its rule's added to them (d_base and the view d).
-    semi: views && !!supersOf(id).length && ctx.otById.get(id)?.derivation === 'semiDerived' && !!ctx.otById.get(id)?.derivationRule })
+    semi: asView(ctx.otById.get(id)) && !!supersOf(id).length && ctx.otById.get(id)?.derivation === 'semiDerived' && !!ctx.otById.get(id)?.derivationRule })
   // The stored tables that hold a view type's members: its nearest stored
   // supertypes'.
   const storedSupers = (id, seen = new Set()) => (viewTypes.has(id) && !seen.has(id)
@@ -536,7 +555,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     const label = snake([...f.roles.map(r => typeName(r.objectTypeId)), readingWords(f)].join(' '))
     const t = { name: tableName(f.objectified && f.objectifiedName ? snake(f.objectifiedName) : snake(plainParts(f.readingParts ?? [], f.roles.length)
       .flatMap((w, i) => [w, i < f.roles.length ? typeName(f.roles[i].objectTypeId) : '']).join(' ')) || label),
-      kind: 'fact', factId: f.id, derived: f.derivation === 'derived', semi: views && f.derivation === 'semiDerived' && !!f.derivationRule && f.roles.length >= 2, columns: [], pk: [], uniques: [], fks: [], checks: [], roleCols: [] }
+      kind: 'fact', factId: f.id, derived: f.derivation === 'derived', semi: asView(f) && f.derivation === 'semiDerived' && !!f.derivationRule && f.roles.length >= 2, columns: [], pk: [], uniques: [], fks: [], checks: [], roleCols: [] }
     const colNames = new Set()
     const players = f.roles.map(r => r.objectTypeId)
     f.roles.forEach((role, i) => {
@@ -612,7 +631,13 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   note(`${tables.length} tables: ${tables.filter(t => t.kind === 'entity').length} for entity types, ${tables.filter(t => t.kind === 'subtype').length} for subtypes, ${tables.filter(t => t.kind === 'fact').length} for fact types`)
   const nSur = [...entities.values()].filter(e => e.root === e.typeId && e.surrogate).length
   if (nSur) note(`${nSur} surrogate key${nSur === 1 ? '' : 's'} (generated as identity); natural keys stay UNIQUE`)
-  return { tables, entities, keyOf, heldOf, refCols, ctx, els, log, skipped, viewTypes }
+  // The derived elements T has no view or derived column of: a fully
+  // derived one is not there, a semi-derived one is stored whole. Constraints
+  // over them are carried with their rules unfolded (unfoldDerived.js).
+  const written = new Set([...viewTypes, ...[...absorbed.values()].flat().filter(a => a.derived || a.semi).map(a => a.fact.id),
+    ...tables.filter(t => t.factId && (t.derived || t.semi)).map(t => t.factId), ...[...entities.values()].filter(e => e.semi).map(e => e.typeId)])
+  const notViews = new Set(derivedEls.map(x => x.id).filter(id => !written.has(id)))
+  return { tables, entities, keyOf, heldOf, refCols, ctx, els, log, skipped, viewTypes, notViews }
 }
 
 const CHECK_KINDS = { inclusiveOr: 'An inclusive-or', exclusiveOr: 'An exclusive-or', exclusion: 'An exclusion', equality: 'An equality', subset: 'A subset constraint' }

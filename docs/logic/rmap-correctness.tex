@@ -1322,6 +1322,125 @@ SQL: PostgreSQL accepts $\Fwd(\pop)$'s rows and refuses illegal ones, read as
 $J^*$.
 \end{remark}
 
+\subsection{Derived elements without a view}
+\label{sec:noview}
+
+The user may ask, per derived element, for no view (\texttt{asView:
+false}; the default is a view). Let $N$ be the set of elements without one:
+those asked for and, closing it, every derived element whose rule reads a
+fully derived element of $N$ (its view would have nothing to read;
+\texttt{planRelational}'s \texttt{noView}). Rmap then leaves a fully derived
+element of $N$ out of $T$ altogether and stores a semi-derived one whole, as
+if it were stored, its rule $\varrho_d$ a constraint like any other. What is
+left is the constraints over the fully derived elements of $N$, $N^\Delta$:
+$\tau$ of Definition~\ref{def:tau} has no rule for them. They are carried
+as $\tau(\delta(\chi))$, where $\delta$ unfolds their atoms into their rules
+(\texttt{unfoldDerived.js}).
+
+\begin{definition}[Unfolding]
+\label{def:delta}
+For a formula $\varphi$ over $S$, $\delta(\varphi)$ replaces, bottom up and
+with the bound variables of each copied rule renamed apart,
+\begin{itemize}
+  \item a fact atom $p(\bar a)$ of $p \in N^\Delta$ without computed roles,
+    rule $\forall \bar x\,(p(\bar x) \leftrightarrow \exists \bar z\,\varphi_p)$,
+    by $\exists \bar z\,\varphi_p[\bar x := \bar a]$, and one with computed
+    roles $\bar y$ (terms $\bar t$, its F2) by $\exists \bar z\,(\varphi_p
+    \wedge \bigwedge_i y_i \dataEq t_i)[\bar x, \bar y := \bar a, \bar b]$,
+    the equations marked as \emph{computed};
+  \item a type atom $D(a)$ of a subtype $D \in N^\Delta$, rule $\forall x\,
+    (D(x) \leftrightarrow \varphi_D)$, by $\varphi_D[x := a]$, and a variable
+    of type $D$ by one of its supertype $E$ guarded by $\varphi_D$ ($\forall
+    x{:}D\,\psi$ by $\forall x{:}E\,(\varphi_D \to \psi)$, $\exists$, counts
+    and aggregates with $\wedge$);
+  \item nothing for a type $D \in N^\Delta$ without supertypes, identified
+    by reference values $\bar v$ with rule $\forall \bar v\,(\exists e\,
+    \mathit{ident}(e, \bar v) \leftrightarrow \varphi_D)$: its variables and
+    type atoms stay, and $\tau$ guards $\bar y_x$ by $\tau(\varphi_D[\bar v :=
+    \bar y_x])$ in place of a rule's right side (\texttt{roots});
+\end{itemize}
+and then splits every quantifier over a variable $y$ of type $V$ that fills
+a computed role in its scope. Let $C_{p,i}$ be the values that $p$'s rule
+computes for role $i$, $\{t_i(\bar x, \bar z) \mid \varphi_p\}$, and $\psi$
+the quantifier's body.
+\begin{itemize}
+  \item When a computed equation $y \dataEq t$ is a conjunct of $\psi$
+    ($\exists$, a count) or of its antecedent ($\forall$), next to the
+    condition it came with, $y$ is replaced by $t$ and the quantifier goes
+    (with $t \dataEq t$, ``$t$ is defined''): $\exists y\,(y \dataEq t \wedge
+    \psi') \mapsto t \dataEq t \wedge \psi'[y := t]$, and a count is
+    $\top$, $\psi'[y:=t]$, its negation or $\bot$ by the count's bounds at
+    0 and 1.
+  \item Otherwise, with $P$ the computed roles $(p, i)$ that $y$ fills in
+    $\psi$: $\forall y\,\psi \mapsto \forall y\,\psi \wedge \bigwedge_{(p,
+    i) \in P} \forall \bar x \bar z\,(\varphi_p \to \psi[y := t_i])$, and
+    $\exists y$ with $\vee$; the first part is kept only when $y$ also occurs
+    outside computed equations. A count with bounds 0 and 1 becomes
+    $\exists$ or $\neg\exists$ of two such bindings with $t \not\dataEq t'$.
+  \item $\psi[y := t]$ writes a fact atom $g(\ldots y \ldots)$ as $\exists
+    u\,(g(\ldots u \ldots) \wedge u \dataEq t)$.
+\end{itemize}
+Where the first part is dropped, $\psi$ with its computed equations for $y$
+false must be $\top$ ($\forall$) or $\bot$ ($\exists$, counts); otherwise,
+and for counts with other bounds or aggregates over computed values,
+$\delta$ is undefined, and the constraint is not carried (the export report
+lists it as not enforced).
+\end{definition}
+
+\begin{lemma}[Unfolding derived elements]
+\label{lem:delta}
+Let $\pop = D(\pop^-)$ be a population of $S$ with its derived populations,
+and $\chi$ closed with $\delta(\chi)$ defined. Then $\pop \models \chi$ iff
+$\pop \models \delta(\chi)$; $\delta(\chi)$ names no element of $N^\Delta$
+but types without supertypes, and none of its quantifiers ranges over a
+value that only an element of $N^\Delta$ adds to its type.
+\end{lemma}
+
+\begin{proof}
+The atom cases are the rules: a derived fact type's population is what F1
+and F2 together say, $p(\bar x, \bar y) \leftrightarrow \exists \bar z\,
+(\varphi_p \wedge \bar y \dataEq \bar t)$, and a derived subtype's what its
+rule says; a variable of $D$ ranges over $\pop(D) = \{o \in \pop(E) \mid
+\pop, o \models \varphi_D\}$. For the split: evaluating $p$'s rule adds the
+values it computes to their types (FBM logic, rules of fact types), so
+$\pop(V) = \pop^-(V) \cup \bigcup_{(p, i)} C_{p, i}$. A value $v \notin
+\bigcup_P C_{p,i}$ makes every computed equation for $y$ in $\psi$ false, so
+when $y$ occurs nowhere else $\psi(v)$ is the constant the definition
+requires; the values in $C_{p,i}$ are those the conjunct for $(p, i)$
+ranges over. A count with bounds 0 and 1 over values in $\bigcup_P
+C_{p,i}$ is at least one, or not two different ones, of those. In the first
+case of the split, the condition next to $y \dataEq t$ holds, so $t$'s value
+is in $C_{p,i} \subseteq \pop(V)$ and is $y$'s only one. Renaming apart
+keeps the copies' variables from capturing each other.
+
+The variables left range over stored types, over types with a view, or, in
+a first part kept, over $V$ where a column reads $y$. $\Fwd$ carries
+$\pop^-(V)$, so in $T$ such a $y$ ranges over $\pop^-(V)$ and the conjuncts
+of the split over the rest.
+\end{proof}
+
+So for $\chi$ over $N^\Delta$, $\tau(\delta(\chi))$ is a formula over $T$,
+and Lemma~\ref{lem:unfold} (with Lemma~\ref{lem:views} for the elements
+with views, and the guards of the types without supertypes, which hold of
+$\bar y_x$ iff $\bar y_x$ is $\lk$ of an instance by their rules) gives
+$\pop \models \chi$ iff $\Fwd(\pop) \models \tau(\delta(\chi))$.
+Corollary~\ref{cor:carried} then holds with these added to $T^+$. Two kinds
+of constraint need a word.
+\begin{itemize}
+  \item A role that $D \in N^\Delta$ plays in a fact type $g$ of $T$: in $S$
+    each player is a $D$ by typing, in $T$ only $\lk$ of an object of $D$'s
+    supertype. The membership $\forall x{:}E\,\forall \bar w\,(g(\ldots x
+    \ldots) \to D(x))$ is carried as $\tau(\delta(\cdot))$ of it
+    (\texttt{membershipEntries}), which Part~\ref{main:bwd} needs for $\Bwd$
+    to give a population typed as $S$ says.
+  \item The rule of $d \in N^\Delta$ is a definition: $\delta$ of it is a
+    tautology, and so is $\delta$ of an identification of a type without
+    supertypes; they are not carried.
+\end{itemize}
+P8, with \texttt{--no-views} (by default a quarter of the seeds choose one
+or two derived elements without a view), tests this: every constraint that
+$\delta$ and $\tau$ carry holds in $T$ exactly when its source holds in $S$.
+
 \section{Surrogates}
 \label{sec:surrogates}
 
