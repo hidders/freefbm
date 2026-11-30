@@ -425,7 +425,12 @@ function buildSide(side, y, data, pop, ident) {
       const sch = schemeOf(v.typeId, data)
       return sch?.kind === 'refMode' && !!lookups(data).factById.get(sch.rm.factId)?.roles?.[sch.rm.vtRoleIndex]?.sqlGenerated
     }
-    const rank = (v) => (nested(v) ? 2 : 0) + (generated(v) ? 0 : 1)
+    // Entities with a composite identifier after the others: a stand-in of
+    // one of its parts (a subtype named by its own key) gives its cell part
+    // by part, which is better than a stand-in of the whole that only
+    // another rule could find.
+    const composite = (v) => schemeOf(v.typeId, data)?.kind === 'composite'
+    const rank = (v) => (nested(v) ? 2 : 0) + (generated(v) ? 0 : 1) + (composite(v) ? 4 : 0)
     for (const v of [...vars.values()].sort((a, b) => rank(a) - rank(b))) {
       if (env.has(v.id)) continue
       const sch = schemeOf(v.typeId, data)

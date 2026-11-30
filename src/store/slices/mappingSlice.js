@@ -39,11 +39,15 @@ import { occurrenceRoleLinks } from '../../diagram/roleLinks.js'
 // no view of (Rmap's per-element choice). A constraint over them is carried
 // with their atoms replaced by their rules (unfoldDerived.js); one that
 // can't be is reported, and kept in `uncarried` for the export report.
-export function carryLost(get, m, schemaId, elementIds, { to = 'the new version', unfold = null, uncarried = null } = {}) {
+export function carryLost(get, m, schemaId, elementIds, { to = 'the new version', unfold = null, uncarried = null, semi = null } = {}) {
   const all = entriesOf(get(), schemaId).filter(e => !e.possible && (!elementIds || elementIds.has(e.elementId)))
   const over = (e) => !!unfold?.size && !!e.formula && namesAny(e.formula, unfold)
-  const keys = new Set(all.filter(e => !over(e)).map(e => e.key))
-  const pre = unfold?.size ? carryUnfolded(get, m, schemaId, [...all.filter(over), ...membershipEntries(get(), schemaId, unfold)], { to, unfold, uncarried }) : []
+  // The rule of a semi-derived element stored whole (no view): a constraint
+  // like any other, which accounting leaves out with the derivation rules.
+  const semiRule = (e) => !!semi?.has(e.elementId) && !!e.formula && /:derivation/.test(e.key)
+  const keys = new Set(all.filter(e => !over(e) && !semiRule(e)).map(e => e.key))
+  const later = [...all.filter(e => over(e) || semiRule(e)), ...(unfold?.size ? membershipEntries(get(), schemaId, unfold) : [])]
+  const pre = later.length ? carryUnfolded(get, m, schemaId, later, { to, unfold: unfold ?? new Set(), uncarried }) : []
   if (!keys.size) return pre
   const accounted = (onlyKeys) => {
     const gen = accountingSteps(get(), m, { onlyKeys })
@@ -114,6 +118,7 @@ function carryUnfolded(get, m, schemaId, es, { to, unfold, uncarried }) {
     // says nothing.
     if (unfold.has(e.elementId) && /derivation/.test(e.key)) continue
     if (identOf.has(e.elementId)) continue
+    const unfolded = !!unfold.size && namesAny(e.formula, unfold)
     const u = unfoldDerived(get(), e.formula, unfold)
     if (u.error) { notKept(e, u.error); continue }
     // (What the rules make true of themselves, a uniqueness on a computed
@@ -144,8 +149,8 @@ function carryUnfolded(get, m, schemaId, es, { to, unfold, uncarried }) {
     if (p.error || p.errors?.length) { notKept(e, p.error ?? p.errors[0]); continue }
     if (p.status === 'lost') { notKept(e, 'its translation does not keep it'); continue }
     get().addCarriedConstraint(m.targetSchemaId, { rule: p.rule, deontic: p.deontic, graphical: p.graphical,
-      from: { mappingId: m.id, schemaId: m.sourceSchemaId, text: label(e), key: e.key, unfolded: true } })
-    out.push(`Added ${p.graphical ? GRAPHICAL_NAME[p.graphical.constraintType] : 'a formula constraint'} to ${to} for ${label(e)}, its derived elements unfolded into their rules${['native', 'implied'].includes(p.status) ? '' : ' (whether it keeps it could not be checked)'}`)
+      from: { mappingId: m.id, schemaId: m.sourceSchemaId, text: label(e), key: e.key, ...(unfolded ? { unfolded: true } : {}) } })
+    out.push(`Added ${p.graphical ? GRAPHICAL_NAME[p.graphical.constraintType] : 'a formula constraint'} to ${to} for ${label(e)}${unfolded ? ', its derived elements unfolded into their rules' : ''}${['native', 'implied'].includes(p.status) ? '' : ' (whether it keeps it could not be checked)'}`)
   }
   return out
 }

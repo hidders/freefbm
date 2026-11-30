@@ -275,9 +275,12 @@ export function withInheritedIdentifiers(state, schemaIds) {
     // Every cell of a type that a cell of the copy stands for (nested).
     const backOf = (typeId, cell) => {
       if (holderOf(typeId)) return ownsOf(typeId, cell)
+      // (Part by part: an objectified fact type's roles, or the parts of a
+      // composite identifier, as convert does.)
       const nf = nestedOf(typeId)
-      if (!nf || !Array.isArray(cell)) return [cell]
-      return nf.roles.reduce((acc, r, i) => acc.flatMap(a => backOf(r.objectTypeId, cell[i]).map(x => [...a, x])), [[]])
+      const players = nf ? nf.roles.map(r => r.objectTypeId) : compositeOf(typeId)
+      if (!players || !Array.isArray(cell)) return [cell]
+      return players.reduce((acc, p, i) => acc.flatMap(a => backOf(p, cell[i]).map(x => [...a, x])), [[]])
     }
     const identifying = new Set([...own.values()].flatMap(o => o.parts.map(p => p.factId)))
     const populations = {}, factPopulations = {}, subtypeMappings = {}
