@@ -13,7 +13,7 @@ export function formulaToRule(f) {
       case 'const': return { t: 'const', text: t.text }
       case 'fn': return { t: 'op', op: t.op, args: t.args.map(term) }
       case 'ite': return { t: 'if', cond: go(t.cond), then: term(t.then), else: term(t.else) }
-      case 'agg': return { t: 'agg', fn: t.fn, distinct: t.distinct, vars: t.vars.map(decl), cond: go(t.cond), term: term(t.term) }
+      case 'agg': return { t: 'agg', fn: t.fn, distinct: t.distinct, vars: t.vars.map(decl), cond: go(t.cond), ...(t.term ? { term: term(t.term) } : {}) }
     }
     throw new Error('a term that has no rule form')
   }

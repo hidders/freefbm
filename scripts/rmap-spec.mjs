@@ -48,8 +48,25 @@ import { valueKindOf } from '/src/utils/datatypeValues.js'
 // ── The schema as the definitions read it ───────────────────────────────────
 
 function schemaOf(state, S) {
-  const objectTypes = state.objectTypes.filter(o => o.schemaId === S)
-  const facts = state.facts.filter(f => f.schemaId === S && !f._implicit)
+  const objectTypes0 = state.objectTypes.filter(o => o.schemaId === S)
+  const facts0 = state.facts.filter(f => f.schemaId === S && !f._implicit)
+  // The user's choice per derived element (asView: false): without a view,
+  // a fully derived fact type is not in the tables and a semi-derived
+  // element is stored whole (its rule a carried constraint); an element
+  // whose rule reads a fully derived one without a view has none either.
+  const derivedEls = [...objectTypes0, ...facts0].filter(x => (x.derivation === 'derived' || x.derivation === 'semiDerived') && x.derivationRule)
+  const no = new Set(derivedEls.filter(x => x.asView === false).map(x => x.id))
+  for (let changed = true; changed;) {
+    changed = false
+    for (const x of derivedEls) {
+      if (no.has(x.id)) continue
+      const text = JSON.stringify(x.derivationRule)
+      if (derivedEls.some(y => no.has(y.id) && y.derivation === 'derived' && text.includes(`"${y.id}"`))) { no.add(x.id); changed = true }
+    }
+  }
+  const plain = (x) => ({ ...x, derivation: 'none', derivationRule: null })
+  const objectTypes = objectTypes0.map(o => (!no.has(o.id) ? o : o.derivation === 'semiDerived' ? plain(o) : { ...o, noView: true }))
+  const facts = facts0.filter(f => !(no.has(f.id) && f.derivation === 'derived')).map(f => (no.has(f.id) ? plain(f) : f))
   const subtypes = state.subtypes.filter(s => s.schemaId === S || (objectTypes.some(o => o.id === s.subId)))
   const constraints = state.constraints.filter(c => c.schemaId === S)
   const els = { objectTypes, facts, subtypes, constraints }
@@ -87,7 +104,7 @@ export function outOfScope(state, S) {
     if (!o.derivation || o.derivation === 'none') continue
     const links = sc.subtypes.filter(l => l.subId === o.id)
     if (!viewTypeOf(sc, o.id) && !semiTypeOf(sc, o.id)) return 'derived elements other than fully and semi-derived binaries and view types'
-    if (sc.subtypes.some(l => l.superId === o.id) || (!links.length && !viewTypeOf(sc, o.id))) return 'derived subtypes with subtypes'
+    if (sc.subtypes.some(l => l.superId === o.id && !viewTypeOf(sc, l.subId)) || (!links.length && !viewTypeOf(sc, o.id))) return 'derived subtypes with subtypes'
   }
   return null
 }
@@ -112,18 +129,34 @@ function semiTypeOf(sc, id) {
 // A view type: a fully derived entity subtype whose supertypes are stored
 // and whose identifier is theirs (every link inherits, no identifier of its
 // own), and which plays no stored unary.
+// View types: candidates by their own conditions, then those with a
+// supertype or subtype that is not one dropped, until none is.
+const viewTypeCache = new WeakMap()
 function viewTypeOf(sc, id) {
-  const o = sc.ot.get(id)
-  if (o?.kind !== 'entity' || o.derivation !== 'derived') return false
-  const links = sc.subtypes.filter(l => l.subId === id)
-  // A root view type: no supertypes or subtypes, a reference mode or a
-  // composite identifier, its rule over its reference values.
-  if (!links.length) return !sc.subtypes.some(l => l.superId === id) && !!o.derivationRule
-    && !!(findRefMode(o, sc.facts, sc.objectTypes) || findCompositePI(o, sc.facts, sc.objectTypes, sc.constraints))
-    && !sc.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === id && f.derivation !== 'derived')
-  if (!links.length || links.some(l => l.inheritsPreferredIdentifier === false || sc.ot.get(l.superId)?.derivation === 'derived')) return false
-  if (findRefMode(o, sc.facts, sc.objectTypes) || findCompositePI(o, sc.facts, sc.objectTypes, sc.constraints)) return false
-  return !sc.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === id && f.derivation !== 'derived')
+  if (!viewTypeCache.has(sc)) {
+    const unary = (o) => sc.facts.some(f => f.roles.length === 1 && f.roles[0].objectTypeId === o.id && f.derivation !== 'derived')
+    const scheme = (o) => !!(findRefMode(o, sc.facts, sc.objectTypes) || findCompositePI(o, sc.facts, sc.objectTypes, sc.constraints))
+    const cands = new Set(sc.objectTypes.filter(o => {
+      if (o.kind !== 'entity' || o.derivation !== 'derived' || o.noView || unary(o)) return false
+      const links = sc.subtypes.filter(l => l.subId === o.id)
+      // A root view type: no supertypes, a reference mode or a composite
+      // identifier, its rule over its reference values.
+      if (!links.length) return !!o.derivationRule && scheme(o)
+      // A view type: it inherits its identifier from each supertype.
+      return !links.some(l => l.inheritsPreferredIdentifier === false) && !scheme(o)
+    }).map(o => o.id))
+    // Its supertypes stored or view types, its subtypes view types (no
+    // stored subtype below a view).
+    for (let changed = true; changed;) {
+      changed = false
+      for (const x of [...cands]) {
+        const bad = sc.subtypes.some(l => (l.subId === x && sc.ot.get(l.superId)?.derivation === 'derived' && !cands.has(l.superId)) || (l.superId === x && !cands.has(l.subId)))
+        if (bad) { cands.delete(x); changed = true }
+      }
+    }
+    viewTypeCache.set(sc, cands)
+  }
+  return viewTypeCache.get(sc).has(id)
 }
 
 // ── Definition 3 ────────────────────────────────────────────────────────────
@@ -234,10 +267,12 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       if (!n || typeof n !== 'object') return
       if (Array.isArray(n)) { n.forEach(walk); return }
       if (n.t === 'exists' && n.v) types.set(n.v.id, n.v.typeId)
+      if (n.t === 'agg') for (const v of n.vars ?? []) types.set(v.id, v.typeId)
       if (n.t === 'tc' && n.star && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)))) noView.add(f.id)
       Object.values(n).forEach(walk)
     }
     walk(f.derivationRule?.body)
+    walk(f.derivationRule?.terms)
   }
 
   // ── Surrogates (C12) and held keys ──

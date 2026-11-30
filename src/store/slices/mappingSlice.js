@@ -13,6 +13,9 @@ import { cloneSchema, identityMapping } from '../../mapping/refactor.js'
 import { compactMapping } from '../../mapping/sameModel.js'
 import { entriesOf, accountingSteps } from '../../mapping/accounting.js'
 import { proposeTranslation } from '../../mapping/translate.js'
+import { unfoldDerived, namesAny, membershipEntries } from '../../mapping/unfoldDerived.js'
+import { formulaToRule } from '../../logic/formulaToRule.js'
+import { referenceParts } from '../../logic/derivationRule.js'
 import { makeContext } from '../../logic/constraintFormulas.js'
 import { formulaToString } from '../../logic/renderFormula.js'
 import { transformationById } from '../../mapping/transformations.js'
@@ -31,16 +34,24 @@ import { occurrenceRoleLinks } from '../../diagram/roleLinks.js'
 // to the new version as its translation when the translation keeps it.
 // Returns report lines. Also used by Generate tables (schemaSlice), where a
 // constraint the tables have no form for becomes an assertion.
-export function carryLost(get, m, schemaId, elementIds, { to = 'the new version' } = {}) {
-  const keys = new Set(entriesOf(get(), schemaId).filter(e => !e.possible && (!elementIds || elementIds.has(e.elementId))).map(e => e.key))
-  if (!keys.size) return []
+//
+// `unfold`: fully derived elements of the old version that the new one has
+// no view of (Rmap's per-element choice). A constraint over them is carried
+// with their atoms replaced by their rules (unfoldDerived.js); one that
+// can't be is reported, and kept in `uncarried` for the export report.
+export function carryLost(get, m, schemaId, elementIds, { to = 'the new version', unfold = null, uncarried = null } = {}) {
+  const all = entriesOf(get(), schemaId).filter(e => !e.possible && (!elementIds || elementIds.has(e.elementId)))
+  const over = (e) => !!unfold?.size && !!e.formula && namesAny(e.formula, unfold)
+  const keys = new Set(all.filter(e => !over(e)).map(e => e.key))
+  const pre = unfold?.size ? carryUnfolded(get, m, schemaId, [...all.filter(over), ...membershipEntries(get(), schemaId, unfold)], { to, unfold, uncarried }) : []
+  if (!keys.size) return pre
   const accounted = (onlyKeys) => {
     const gen = accountingSteps(get(), m, { onlyKeys })
     let r
     do r = gen.next(); while (!r.done)
     return r.value.sides.source
   }
-  const out = []
+  const out = [...pre]
   const undecided = new Set()
   let added = 0
   carryEach(accounted(keys))
@@ -72,6 +83,65 @@ export function carryLost(get, m, schemaId, elementIds, { to = 'the new version'
     added++
   }
   }
+}
+
+// The constraints `es` of the old version over derived elements the new one
+// has no view of, each unfolded (their atoms replaced by their rules), and
+// carried as its translation when that keeps it. Report lines.
+function carryUnfolded(get, m, schemaId, es, { to, unfold, uncarried }) {
+  const out = []
+  let ctx = null
+  const label = (e) => {
+    const kind = e.kind ?? 'constraint'
+    if (e.subject) return `${kind} · ${e.subject}`
+    try { return `${kind} ${formulaToString(e.formula, (ctx ??= makeContext(get())))}` } catch { return kind }
+  }
+  const notKept = (e, why) => {
+    out.push(`Not enforced in ${to}: ${label(e)} (${why})`)
+    uncarried?.push({ key: e.key, text: label(e), reason: why })
+  }
+  // How a derived entity type without supertypes is identified holds by
+  // its rule (its instances are reference values): nothing to carry.
+  const st0 = get()
+  const identOf = new Set()
+  for (const id of unfold) {
+    if (!st0.objectTypes.some(o => o.id === id) || st0.subtypes.some(l => l.subId === id)) continue
+    for (const p of referenceParts(id, st0) ?? []) identOf.add(p.factId)
+    for (const c of st0.constraints) if (c.isPreferredIdentifier && c.targetObjectTypeId === id) identOf.add(c.id)
+  }
+  for (const e of es) {
+    // The rule of an element with no view only defines it: unfolded, it
+    // says nothing.
+    if (unfold.has(e.elementId) && /derivation/.test(e.key)) continue
+    if (identOf.has(e.elementId)) continue
+    const u = unfoldDerived(get(), e.formula, unfold)
+    if (u.error) { notKept(e, u.error); continue }
+    // (What the rules make true of themselves, a uniqueness on a computed
+    // role, say: nothing to carry.)
+    let g = u.formula
+    while (g.t === 'forall') g = g.body
+    if (g.t === 'true') continue
+    const deontic = u.formula.t === 'obligatory'
+    let rule
+    try { rule = formulaToRule(deontic ? u.formula.arg : u.formula) } catch (err) { notKept(e, `its unfolded formula has ${err?.message ?? err}`); continue }
+    const c = { id: '__unfolded', kind: 'constraint', constraintType: 'formula', schemaId, rule, roleSequences: [], subtypeIds: [], name: '', ...(deontic ? { deontic: true } : {}) }
+    const st = { ...get(), constraints: [...get().constraints, c] }
+    let x
+    try {
+      const gen = accountingSteps(st, m, { onlyKeys: new Set([c.id]) })
+      let r
+      do r = gen.next(); while (!r.done)
+      x = r.value.sides.source.find(y => y.key === c.id)
+    } catch (err) { notKept(e, `its check failed: ${err?.message ?? err}`); continue }
+    if (!x || ['native', 'implied'].includes(x.status)) continue
+    const p = proposeTranslation(st, m, x, 'source', { roots: u.roots })
+    if (p.error || p.errors?.length) { notKept(e, p.error ?? p.errors[0]); continue }
+    if (p.status === 'lost') { notKept(e, 'its translation does not keep it'); continue }
+    get().addCarriedConstraint(m.targetSchemaId, { rule: p.rule, deontic: p.deontic, graphical: p.graphical,
+      from: { mappingId: m.id, schemaId: m.sourceSchemaId, text: label(e), key: e.key, unfolded: true } })
+    out.push(`Added ${p.graphical ? GRAPHICAL_NAME[p.graphical.constraintType] : 'a formula constraint'} to ${to} for ${label(e)}, its derived elements unfolded into their rules${['native', 'implied'].includes(p.status) ? '' : ' (whether it keeps it could not be checked)'}`)
+  }
+  return out
 }
 
 // Whether any type or fact type of a schema has a population.

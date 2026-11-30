@@ -757,16 +757,23 @@ function derivedBodies(w) {
     const el = w.ctx.otById.get(e.elementId)
     if (el?.derivation !== 'derived') continue
     const f = e.formula
-    if (f.t !== 'forall' || f.vars?.length !== 1 || f.body?.t !== 'iff' || !positivePart(f.body.right)) continue
-    const v = f.vars[0], left = f.body.left
-    const ok = (left?.t === 'type' && left.typeId === el.id && left.arg === v)
-      || (left?.t === 'exists' && left.vars?.length === 1 && left.vars[0].typeId === el.id && left.body?.t === 'fact' && left.body.args?.includes(v)
-        && schemeOf(el.id, w.els)?.kind === 'refMode')
+    if (f.t !== 'forall' || !f.vars?.length || f.body?.t !== 'iff' || !positivePart(f.body.right)) continue
+    const vs = f.vars, left = f.body.left
+    // ∀x (D(x) ↔ φ), ∀v (∃e ref(e, v) ↔ φ), or ∀v̄ (∃e ∧ part_i(e, v_i) ↔ φ)
+    // for a composite identifier (a cell is the list of its parts' cells).
+    const facts = left?.t === 'exists' ? (left.body?.t === 'and' ? left.body.args : [left.body]) : []
+    const kind = schemeOf(el.id, w.els)?.kind
+    const ok = (vs.length === 1 && left?.t === 'type' && left.typeId === el.id && left.arg === vs[0])
+      || (left?.t === 'exists' && left.vars?.length === 1 && left.vars[0].typeId === el.id && facts.length === vs.length
+        && facts.every((a, i) => a?.t === 'fact' && a.args?.includes(vs[i]))
+        && (vs.length === 1 ? kind === 'refMode' : kind === 'composite'))
     if (!ok) continue
     let rule
-    try { rule = formulaToRule({ t: 'forall', vars: [v], body: f.body.right }) } catch { continue }
-    if (rule?.t !== 'forall' || !positivePart(rule.body)) continue
-    out.set(el.id, { v: rule.v.id, body: rule.body })
+    try { rule = formulaToRule({ t: 'forall', vars: vs, body: f.body.right }) } catch { continue }
+    const ids = []
+    while (rule?.t === 'forall' && ids.length < vs.length) { ids.push(rule.v.id); rule = rule.body }
+    if (ids.length !== vs.length || !positivePart(rule)) continue
+    out.set(el.id, { vars: ids, body: rule })
   }
   return (w.derivedBodies = out)
 }
@@ -918,7 +925,7 @@ function chase(w, start, fresh, { disabled = new Set(), tgds = true, maxRounds =
       const have = new Set((evaluatorOf(w, pops).population(typeId).instances ?? []).map(keyOf))
       for (const c of pops.populations[typeId] ?? []) {
         if (have.has(keyOf(c))) continue
-        pops = buildRight(w, pops, d.body, new Map([[d.v, c]]), fresh)
+        pops = buildRight(w, pops, d.body, new Map(d.vars.length === 1 ? [[d.vars[0], c]] : d.vars.map((v, i) => [v, c?.[i]])), fresh)
         fired.add(`${typeId}:derivation`)
         added = true
       }

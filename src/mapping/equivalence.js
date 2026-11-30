@@ -72,7 +72,10 @@ function ruleComesBack(wX, rule, X, preps) {
   let start, back
   for (const pops of finiteCases(wX, g.pops)) {
     start = { populations: {}, factPopulations: {} }
-    for (const id of named.typeIds) if (pops.populations[id]) start.populations[id] = pops.populations[id]
+    // (A fully derived type's instances follow from what its rule reads,
+    // which comes back or not on its own: a run builds only those the rules
+    // name.)
+    for (const id of named.typeIds) if (pops.populations[id] && wX.ctx.otById.get(id)?.derivation !== 'derived') start.populations[id] = pops.populations[id]
     for (const id of named.factIds) if (pops.factPopulations[id]) start.factPopulations[id] = pops.factPopulations[id]
     // A chase cut short leaves a frontier that breaks the constraints (a
     // foreign key to a row not added yet): only what it started from counts.

@@ -373,8 +373,12 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
             scanTypes(ax.vars, ax.atoms)
             // Its own $y: the first variable bound to it; the query's: equal to the query's.
             const own = new Map(), subst = new Map(), eqAt = new Map()
-            for (const a of ax.atoms) {
-              if (a.t !== 'bind' || !a.v || !a.y) continue
+            // (Also in its negations and closures, whose steps bind their own $v, $w.)
+            const binds = []
+            const visit = (atoms) => { for (const a of atoms ?? []) { if (a.t === 'bind') binds.push(a); else if (a.t === 'not' || a.t === 'tc') visit(a.atoms) } }
+            visit(ax.atoms)
+            for (const a of binds) {
+              if (!a.v || !a.y) continue
               const outer = u.rep.get(a.y)
               const r = outer ? { id: u.s(outer.id), typeId: outer.typeId } : own.get(a.y)
               if (!r) { own.set(a.y, { id: a.v, typeId: varType.get(a.v) }); continue }
@@ -386,7 +390,8 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
             if (keys.some(k => !k)) { error ??= 'an aggregate counts a value its part does not give'; return { t: 'hole' } }
             const s2 = (id) => (id && subst.has(id) ? subst.get(id) : id)
             const keyIds = new Set(keys.map(k => k.id))
-            const cond = tree(ax.vars.filter(v => !keyIds.has(v.id)), ax.atoms, { s: s2, subst, eqAt })
+            const rep = new Map([...[...u.rep].map(([y, r]) => [y, { id: u.s(r.id), typeId: r.typeId }]), ...own])
+            const cond = tree(ax.vars.filter(v => !keyIds.has(v.id)), ax.atoms, { s: s2, subst, eqAt, rep })
             return { t: 'agg', fn: t.fn, distinct: !!t.distinct, vars: keys.map(k => ({ id: k.id, typeId: k.typeId })), cond,
               term: t.term ? term(t.term, own) : null }
           }

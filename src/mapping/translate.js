@@ -28,6 +28,7 @@ import { asGraphical, graphicalFields } from './recognise.js'
 import { mkConstraint } from '../store/storeHelpers.js'
 import { withImplicitRules } from './sameModel.js'
 import { isIndependentType } from '../utils/independence.js'
+import { instantiateDef } from './unfoldDerived.js'
 
 const other = (side) => (side === 'source' ? 'target' : 'source')
 class TranslateError extends Error {}
@@ -41,7 +42,10 @@ const orOf = (args) => (args.length === 1 ? args[0] : { t: 'or', args })
 const existsAll = (vars, body) => vars.reduceRight((b, v) => ({ t: 'exists', v, body: b }), body)
 const forallAll = (vars, body) => vars.reduceRight((b, v) => ({ t: 'forall', v, body: b }), body)
 
-export function translateEntry(state, mapping, entry, side) {
+// `roots`: fully derived entity types without supertypes the other schema
+// has no view of (unfoldDerived.js), type id → { params, body }: an
+// instance of one is there when its reference values meet its rule.
+export function translateEntry(state, mapping, entry, side, { roots = null } = {}) {
   mapping = withImplicitRules(state, mapping)
   const X = side, Y = other(side)
   const ctxs = { source: sideContext(state, mapping.sourceSchemaId), target: sideContext(state, mapping.targetSchemaId) }
@@ -128,6 +132,13 @@ export function translateEntry(state, mapping, entry, side) {
       const t = ctxX.otById.get(typeId) ?? (nested && { ...nested, name: nested.objectifiedName ?? nested.name })
       if (!t || t.kind === 'value') return null
       const e = atomics.types.get(typeId)?.[0]
+      if (!e && roots?.has(typeId)) {
+        const d = roots.get(typeId)
+        if (d.params.length !== slots.length) fail(`${t.name} has another number of reference values than its rule`)
+        const ps = d.params.map(p => ({ ...p }))
+        ps.forEach((p, i) => env.set(p, [slots[i]]))
+        return tr(instantiateDef(d, ps))
+      }
       if (!e && nested && x) {
         // An objectified fact type no rule maps on its own: its instances are
         // the facts, ∃p̄ (F(p̄) ∧ x is the nesting of F(p̄)).
@@ -170,7 +181,7 @@ export function translateEntry(state, mapping, entry, side) {
       .map(({ fact, i }) => ({ fact, i }))
     const needsCases = (typeId) => {
       const t = ctxX.otById.get(typeId)
-      return !!t && t.kind !== 'value' && !atomics.types.get(typeId)?.length && !isIndependentType(t, state.schemas) && playedRoles(typeId).length > 0
+      return !!t && t.kind !== 'value' && !atomics.types.get(typeId)?.length && !roots?.has(typeId) && !isIndependentType(t, state.schemas) && playedRoles(typeId).length > 0
     }
     const subOf = (sub, sup) => sub === sup || ctxX.subtypes.some(st => st.subId === sub && subOf(st.superId, sup))
     const conjuncts = (n) => (!n ? [] : n.t === 'and' ? n.args.flatMap(conjuncts) : [n])
@@ -281,7 +292,17 @@ export function translateEntry(state, mapping, entry, side) {
         case 'const': return { t: 'const', text: t.text }
         case 'fn': return { t: 'op', op: t.op, args: t.args.map(term) }
         case 'ite': return { t: 'if', cond: tr(t.cond), then: term(t.then), else: term(t.else) }
-        case 'agg': return fail('it uses an aggregate')
+        case 'agg': {
+          // An aggregate over the bindings of its variables (a computed
+          // role's term, unfolded): the same aggregate over their values on
+          // the other side, each entity variable guarded by its rule there.
+          const slots = t.vars.map(bind)
+          const known = conjuncts(t.cond)
+          const guards = t.vars.map((x, i) => (playsIn(known, x) ? null : entityGuard(x.typeId, slots[i], x))).filter(Boolean)
+          const cond = andOf([...guards, tr(t.cond)])
+          const inner = t.term ? term(t.term) : undefined
+          return { t: 'agg', fn: t.fn, distinct: !!t.distinct, vars: declared(slots.flat()), cond, ...(inner ? { term: inner } : {}) }
+        }
       }
       return fail('it uses a term that is not carried over yet')
     }
@@ -539,9 +560,9 @@ export function asValueComparison(rule) {
 // with what it would be in the other schema and whether accounting finds the
 // constraint kept once it is there: { schemaId, rule, deontic, vc, entry,
 // ctx, errors, status, reason } or { error }.
-export function proposeTranslation(state, mapping, x, side) {
+export function proposeTranslation(state, mapping, x, side, opts = {}) {
   mapping = withImplicitRules(state, mapping)
-  const t = translateEntry(state, mapping, x.entry, side)
+  const t = translateEntry(state, mapping, x.entry, side, opts)
   if (t.error) return { error: t.error }
   const schemaId = side === 'source' ? mapping.targetSchemaId : mapping.sourceSchemaId
   const c = { id: '__carried', kind: 'constraint', constraintType: 'formula', schemaId, rule: t.rule, roleSequences: [], subtypeIds: [], name: '',

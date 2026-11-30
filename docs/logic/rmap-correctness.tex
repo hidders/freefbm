@@ -316,8 +316,10 @@ $S$ is \emph{well-formed for Rmap} when:
     binary's computed role may be a data term over aggregates whose parts
     are in that fragment without negations, not nested; a transitive
     closure $[\mathsf{TC}_{v,w}\,\psi](s, t)$ with $\psi$ in that fragment
-    without negations, $v$ and $w$ of one entity type $E$ with a leaf key,
-    and $\mathsf{TC}^*$ only when $E \in \Tab$); every role is
+    without negations or closures, $v$ and $w$ of one entity type $E$ with
+    a leaf key, and $\mathsf{TC}^*$ only when $E \in \Tab$, at the top of
+    the rule, in a negation or in an aggregate's part; names bound twice
+    are renamed apart); every role is
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types only (no reference mode or
     composite identifier of its own) and is in no subtype link.
@@ -1012,16 +1014,17 @@ In scope (item~\ref{wf:lim} below) are:
   \item \emph{derived unaries}: fully derived unaries $u$ whose player $E$
     is a stored entity type;
   \item \emph{view types}: fully derived subtypes $D$ that inherit their
-    identifier through a subtype link to a stored supertype, have only
-    stored supertypes, and play no stored unary; and \emph{root view
-    types}: fully derived entity types $D$ without supertypes or subtypes,
+    identifier through their subtype links, whose supertypes are stored or
+    view types themselves, and that play no stored unary; and \emph{root
+    view types}: fully derived entity types $D$ without supertypes,
     identified by a reference mode $r_D$ to a value type $V$ or by a
     composite identifier $r_D = (r_1, \ldots, r_k)$ whose parts are played
     by value types and stored entity types, playing no stored unary, whose
     rule $\varphi_D(\bar v)$ has the reference values $\bar v$ (the value of
     $V$, or one instance per part) as its free variables (FreeFBM's
     derivation through the reference scheme: $\pop(D) = \{ o \mid \pop,
-    r_D(o) \models \varphi_D \}$);
+    r_D(o) \models \varphi_D \}$); every subtype of a view type or a root
+    view type is a view type (no stored subtype is below a derived one);
   \item semi-derived binaries, fact types with a table of their own and
     subtypes, whose rule does not read the element itself, and semi-derived
     fact types with a table of their own whose rule reads the element
@@ -1090,8 +1093,9 @@ $S^-$ unchanged.
     reference values, $\lk$ of each, the frontier of $\tau(\varphi_D(\bar
     v))$, and $D$ has no surrogate). Its absorbed stored fact types (none of them derived) go to
     $\tbl{d}\_\mathit{base}$, keyed by $\Key_D$, with a \texttt{CHECK} that
-    one of their columns is present, the foreign keys of the subtype links
-    of $D$ (to its stored supertypes), and the \emph{membership} foreign key
+    one of their columns is present, foreign keys to the tables of $D$'s
+    nearest stored supertypes (above view supertypes, none below a root
+    view type), and the \emph{membership} foreign key
     $\Key_D \to \tbl{d}$. A foreign key of $\Refs$ into $\tbl{d}$ (a role
     played by $D$) is the membership foreign key of its columns, together
     with the foreign key to $\tbl{b}$ for the supertype $B$ that $D$'s key
@@ -1177,7 +1181,10 @@ role's term is $\tau$ of the rule's term, so the column's value in the row
 of $o$ is the term's value for $o$ by the aggregate case of
 Lemma~\ref{lem:unfold}; where it is undefined (Avg, Min or Max of nothing)
 $d$ has no fact about $o$ and the column is \texttt{NULL}. A transitive
-closure is the least fixpoint of its step on both sides, and the steps
+closure, at the top or in a negation's or an aggregate's part (where its
+recursive query is a condition of that part's subquery, its ends that
+part's values or the outer query's), is the least fixpoint of its step on
+both sides, and the steps
 correspond by Lemma~\ref{lem:unfold}, so the recursive query gives
 $\lk$ of the pairs of the closure; the copies of the step that bind its ends
 hold whenever the closure does, so they change no answer. A self-reading
@@ -1315,6 +1322,125 @@ SQL: PostgreSQL accepts $\Fwd(\pop)$'s rows and refuses illegal ones, read as
 $J^*$.
 \end{remark}
 
+\subsection{Derived elements without a view}
+\label{sec:noview}
+
+The user may ask, per derived element, for no view (\texttt{asView:
+false}; the default is a view). Let $N$ be the set of elements without one:
+those asked for and, closing it, every derived element whose rule reads a
+fully derived element of $N$ (its view would have nothing to read;
+\texttt{planRelational}'s \texttt{noView}). Rmap then leaves a fully derived
+element of $N$ out of $T$ altogether and stores a semi-derived one whole, as
+if it were stored, its rule $\varrho_d$ a constraint like any other. What is
+left is the constraints over the fully derived elements of $N$, $N^\Delta$:
+$\tau$ of Definition~\ref{def:tau} has no rule for them. They are carried
+as $\tau(\delta(\chi))$, where $\delta$ unfolds their atoms into their rules
+(\texttt{unfoldDerived.js}).
+
+\begin{definition}[Unfolding]
+\label{def:delta}
+For a formula $\varphi$ over $S$, $\delta(\varphi)$ replaces, bottom up and
+with the bound variables of each copied rule renamed apart,
+\begin{itemize}
+  \item a fact atom $p(\bar a)$ of $p \in N^\Delta$ without computed roles,
+    rule $\forall \bar x\,(p(\bar x) \leftrightarrow \exists \bar z\,\varphi_p)$,
+    by $\exists \bar z\,\varphi_p[\bar x := \bar a]$, and one with computed
+    roles $\bar y$ (terms $\bar t$, its F2) by $\exists \bar z\,(\varphi_p
+    \wedge \bigwedge_i y_i \dataEq t_i)[\bar x, \bar y := \bar a, \bar b]$,
+    the equations marked as \emph{computed};
+  \item a type atom $D(a)$ of a subtype $D \in N^\Delta$, rule $\forall x\,
+    (D(x) \leftrightarrow \varphi_D)$, by $\varphi_D[x := a]$, and a variable
+    of type $D$ by one of its supertype $E$ guarded by $\varphi_D$ ($\forall
+    x{:}D\,\psi$ by $\forall x{:}E\,(\varphi_D \to \psi)$, $\exists$, counts
+    and aggregates with $\wedge$);
+  \item nothing for a type $D \in N^\Delta$ without supertypes, identified
+    by reference values $\bar v$ with rule $\forall \bar v\,(\exists e\,
+    \mathit{ident}(e, \bar v) \leftrightarrow \varphi_D)$: its variables and
+    type atoms stay, and $\tau$ guards $\bar y_x$ by $\tau(\varphi_D[\bar v :=
+    \bar y_x])$ in place of a rule's right side (\texttt{roots});
+\end{itemize}
+and then splits every quantifier over a variable $y$ of type $V$ that fills
+a computed role in its scope. Let $C_{p,i}$ be the values that $p$'s rule
+computes for role $i$, $\{t_i(\bar x, \bar z) \mid \varphi_p\}$, and $\psi$
+the quantifier's body.
+\begin{itemize}
+  \item When a computed equation $y \dataEq t$ is a conjunct of $\psi$
+    ($\exists$, a count) or of its antecedent ($\forall$), next to the
+    condition it came with, $y$ is replaced by $t$ and the quantifier goes
+    (with $t \dataEq t$, ``$t$ is defined''): $\exists y\,(y \dataEq t \wedge
+    \psi') \mapsto t \dataEq t \wedge \psi'[y := t]$, and a count is
+    $\top$, $\psi'[y:=t]$, its negation or $\bot$ by the count's bounds at
+    0 and 1.
+  \item Otherwise, with $P$ the computed roles $(p, i)$ that $y$ fills in
+    $\psi$: $\forall y\,\psi \mapsto \forall y\,\psi \wedge \bigwedge_{(p,
+    i) \in P} \forall \bar x \bar z\,(\varphi_p \to \psi[y := t_i])$, and
+    $\exists y$ with $\vee$; the first part is kept only when $y$ also occurs
+    outside computed equations. A count with bounds 0 and 1 becomes
+    $\exists$ or $\neg\exists$ of two such bindings with $t \not\dataEq t'$.
+  \item $\psi[y := t]$ writes a fact atom $g(\ldots y \ldots)$ as $\exists
+    u\,(g(\ldots u \ldots) \wedge u \dataEq t)$.
+\end{itemize}
+Where the first part is dropped, $\psi$ with its computed equations for $y$
+false must be $\top$ ($\forall$) or $\bot$ ($\exists$, counts); otherwise,
+and for counts with other bounds or aggregates over computed values,
+$\delta$ is undefined, and the constraint is not carried (the export report
+lists it as not enforced).
+\end{definition}
+
+\begin{lemma}[Unfolding derived elements]
+\label{lem:delta}
+Let $\pop = D(\pop^-)$ be a population of $S$ with its derived populations,
+and $\chi$ closed with $\delta(\chi)$ defined. Then $\pop \models \chi$ iff
+$\pop \models \delta(\chi)$; $\delta(\chi)$ names no element of $N^\Delta$
+but types without supertypes, and none of its quantifiers ranges over a
+value that only an element of $N^\Delta$ adds to its type.
+\end{lemma}
+
+\begin{proof}
+The atom cases are the rules: a derived fact type's population is what F1
+and F2 together say, $p(\bar x, \bar y) \leftrightarrow \exists \bar z\,
+(\varphi_p \wedge \bar y \dataEq \bar t)$, and a derived subtype's what its
+rule says; a variable of $D$ ranges over $\pop(D) = \{o \in \pop(E) \mid
+\pop, o \models \varphi_D\}$. For the split: evaluating $p$'s rule adds the
+values it computes to their types (FBM logic, rules of fact types), so
+$\pop(V) = \pop^-(V) \cup \bigcup_{(p, i)} C_{p, i}$. A value $v \notin
+\bigcup_P C_{p,i}$ makes every computed equation for $y$ in $\psi$ false, so
+when $y$ occurs nowhere else $\psi(v)$ is the constant the definition
+requires; the values in $C_{p,i}$ are those the conjunct for $(p, i)$
+ranges over. A count with bounds 0 and 1 over values in $\bigcup_P
+C_{p,i}$ is at least one, or not two different ones, of those. In the first
+case of the split, the condition next to $y \dataEq t$ holds, so $t$'s value
+is in $C_{p,i} \subseteq \pop(V)$ and is $y$'s only one. Renaming apart
+keeps the copies' variables from capturing each other.
+
+The variables left range over stored types, over types with a view, or, in
+a first part kept, over $V$ where a column reads $y$. $\Fwd$ carries
+$\pop^-(V)$, so in $T$ such a $y$ ranges over $\pop^-(V)$ and the conjuncts
+of the split over the rest.
+\end{proof}
+
+So for $\chi$ over $N^\Delta$, $\tau(\delta(\chi))$ is a formula over $T$,
+and Lemma~\ref{lem:unfold} (with Lemma~\ref{lem:views} for the elements
+with views, and the guards of the types without supertypes, which hold of
+$\bar y_x$ iff $\bar y_x$ is $\lk$ of an instance by their rules) gives
+$\pop \models \chi$ iff $\Fwd(\pop) \models \tau(\delta(\chi))$.
+Corollary~\ref{cor:carried} then holds with these added to $T^+$. Two kinds
+of constraint need a word.
+\begin{itemize}
+  \item A role that $D \in N^\Delta$ plays in a fact type $g$ of $T$: in $S$
+    each player is a $D$ by typing, in $T$ only $\lk$ of an object of $D$'s
+    supertype. The membership $\forall x{:}E\,\forall \bar w\,(g(\ldots x
+    \ldots) \to D(x))$ is carried as $\tau(\delta(\cdot))$ of it
+    (\texttt{membershipEntries}), which Part~\ref{main:bwd} needs for $\Bwd$
+    to give a population typed as $S$ says.
+  \item The rule of $d \in N^\Delta$ is a definition: $\delta$ of it is a
+    tautology, and so is $\delta$ of an identification of a type without
+    supertypes; they are not carried.
+\end{itemize}
+P8, with \texttt{--no-views} (by default a quarter of the seeds choose one
+or two derived elements without a view), tests this: every constraint that
+$\delta$ and $\tau$ carry holds in $T$ exactly when its source holds in $S$.
+
 \section{Surrogates}
 \label{sec:surrogates}
 
@@ -1393,8 +1519,9 @@ reduces $M^s$ to $M$ instead.
     the players' columns, and the two identifications meet only through
     the uniqueness constraint), objectified fact types in subtype links, and
     objectified value types.
-  \item \emph{C13, the rest.} Derived entity types with subtypes or
-    supertypes other than view types, derived unaries of derived types, rules
+  \item \emph{C13, the rest.} Stored subtypes of derived entity types,
+    derived entity types with a supertype that is not stored or a view
+    type, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a
     derived binary's computed role, transitive closures with negations in
     their step or $\mathsf{TC}^*$ over an entity type without a table, and
