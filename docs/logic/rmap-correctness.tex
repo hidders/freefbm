@@ -115,7 +115,7 @@ C6 & entity type without a table & proved \\
 C7 & subtype inheriting its identifier & proved \\
 C8 & subtype with an identifier of its own & proved \\
 C12 & surrogates & up to renaming (Section~\ref{sec:surrogates}) \\
-C9 & objectified fact type, identified through its link fact types or by an identifier of its own & proved (the latter in Section~\ref{sec:ownobj}) \\
+C9 & objectified fact type, identified through its link fact types or by an identifier of its own, and its subtypes when identified through its link fact types & proved (the latter in Section~\ref{sec:ownobj}) \\
 C10 & CHECKs (value ranges, or-, exclusion, subset, equality) & proved \\
 C11 & carried constraints (assertions) & proved (Section~\ref{sec:carried}) \\
 C13 & derived elements as views, constraints over them & proved for fully derived fact types and unaries, view types (root ones too), semi-derived elements and recursive views (Section~\ref{sec:derived}) \\
@@ -189,6 +189,16 @@ type and $\pop(f)$ as a fact type, so $\lk_f$ is also the leaf key of a fact of
 $f$. This is how \texttt{schemeOf} reads an objectified fact type without an
 identifier of its own, and the \texttt{<f>\_il\_<i>} atoms of the mappings
 are the $f_i$.
+
+Such an $f$ may be the supertype of subtypes $X \sqsubseteq f$ (``Passed is
+an Enrolment that \ldots''). A subtype $X$ that inherits its identifier
+from $f$ has $\kr(X) = f$ and $\IdSchemes(\kr(X)) = (f_1, \ldots, f_n)$, so
+nothing below tells it apart from a subtype of any other entity type
+with a composite identifier: its table is keyed by $f$'s key columns, with
+a foreign key to $f$'s table (C7), and its rows are named by the leaf key
+of the fact its object nests. The table of $f$ itself (C9) is unchanged.
+This is how \texttt{schemeOf} reads such a subtype (the composite scheme
+of $f$'s link fact types, when \texttt{findInheritedPI} reaches $f$).
 
 \paragraph{Leaf roles.} Each position $j$ of $\lk_T$ is a value of a value
 type $V_{T,j}$, played at the end of the identification path at a \emph{leaf
@@ -325,7 +335,8 @@ $S$ is \emph{well-formed for Rmap} when:
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
     type identified through its link fact types or by a reference mode or
     composite identifier of its own (Section~\ref{sec:ownobj}; until then,
-    only the former), and is in no subtype link.
+    only the former), and is no subtype; it is a supertype only when it
+    is identified through its link fact types.
 \end{enumerate}
 \end{definition}
 
@@ -1653,8 +1664,8 @@ reduces $M^s$ to $M$ instead.
 \label{sec:rest}
 
 \begin{itemize}
-  \item \emph{C9, the rest.} Objectified fact types in subtype links, and
-    objectified value types.
+  \item \emph{C9, the rest.} Objectified fact types as subtypes, subtypes of
+    one with an identifier of its own, and objectified value types.
   \item \emph{C13, the rest.} Derived entity types with a supertype that is not stored or a view
     type, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a
