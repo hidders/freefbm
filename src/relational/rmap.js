@@ -183,7 +183,9 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // reference mode or a composite identifier, is one too: its rule gives its
   // reference values, and its table is a view of them (the rows of a root
   // view type). Subtypes of view types may be view types again (a view of
-  // the members of a view), but no stored subtype is below a view type.
+  // the members of a view), and stored subtypes keep a table of their own,
+  // keyed like it, referring to its stored supertypes (the reference to the
+  // view, their membership, is an assertion).
   const rootView = (t) => !supersOf(t.id).length && !!t.derivationRule && ['refMode', 'composite'].includes(schemeOf(t.id, els)?.kind)
   const derivedEntity = (id) => ctx.otById.get(id)?.derivation === 'derived'
   const viewCands = new Set(ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived' && asView(t)
@@ -192,7 +194,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   for (let changed = true; changed;) {
     changed = false
     for (const id of [...viewCands]) {
-      if (supersOf(id).some(s => derivedEntity(s) && !viewCands.has(s)) || subsOf(id).some(s => !viewCands.has(s))) { viewCands.delete(id); changed = true }
+      if (supersOf(id).some(s => derivedEntity(s) && !viewCands.has(s)) || subsOf(id).some(s => derivedEntity(s) && !viewCands.has(s))) { viewCands.delete(id); changed = true }
     }
   }
   const viewTypes = viewCands
@@ -259,8 +261,13 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // A supertype of a type with a table has one too.
   for (let changed = true; changed;) {
     changed = false
-    for (const id of [...hasTable]) for (const s of supersOf(id)) if (!hasTable.has(s) && keyOf(s)) { hasTable.add(s); changed = true }
+    for (const id of [...hasTable]) for (const s of supersOf(id)) if (!hasTable.has(s) && keyOf(s) && !(derivedEntity(s) && !viewTypes.has(s))) { hasTable.add(s); changed = true }
   }
+  // The supertypes with a table, looking through derived types without one
+  // (a stored subtype of a derived type that is not a view refers to that
+  // type's own supertypes; its membership is carried as a constraint).
+  const tableSupersOf = (id, seen = new Set()) => supersOf(id).flatMap(s => (hasTable.has(s) ? [s]
+    : derivedEntity(s) && !seen.has(s) ? (seen.add(s), tableSupersOf(s, seen)) : []))
   for (const t of ctx.objectTypes) {
     if (t.kind === 'entity' && keyOf(t.id) && t.derivation !== 'derived' && !hasTable.has(t.id))
       note(`${t.name} gets no table: it is not independent, so each instance plays some role, and is kept there (mark it independent to give it a table)`)
@@ -271,10 +278,10 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const tableName = (base) => { let n = base || 'table'; for (let i = 2; used.has(n); i++) n = `${base}_${i}`; used.add(n); return n }
   const entities = new Map()   // type id → { typeId, table, natural: [col], surrogate: col | null, root, superId }
   const rootOf = (id, seen = new Set()) => {
-    const s = supersOf(id).find(x => hasTable.has(x))
+    const s = tableSupersOf(id)[0]
     return s && !seen.has(s) ? rootOf(s, seen.add(id)) : id
   }
-  for (const id of hasTable) entities.set(id, { typeId: id, table: tableName(snake(typeName(id))), root: rootOf(id), superId: supersOf(id).find(x => hasTable.has(x)) ?? null, view: viewTypes.has(id),
+  for (const id of hasTable) entities.set(id, { typeId: id, table: tableName(snake(typeName(id))), root: rootOf(id), superId: tableSupersOf(id)[0] ?? null, view: viewTypes.has(id),
     // A semi-derived subtype (step 4): its table holds the stored members,
     // its rule's added to them (d_base and the view d).
     semi: asView(ctx.otById.get(id)) && !!supersOf(id).length && ctx.otById.get(id)?.derivation === 'semiDerived' && !!ctx.otById.get(id)?.derivationRule })
@@ -397,7 +404,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   function superRootOf(id) {
     if (superRootMemo.has(id)) return superRootMemo.get(id)
     superRootMemo.set(id, null)
-    const lists = supersOf(id).filter(s => entities.has(s)).map(holdsOf)
+    const lists = tableSupersOf(id).filter(s => entities.has(s)).map(holdsOf)
     const r = lists.length ? (lists[0].find(k => lists.every(l => l.includes(k))) ?? lists[0][0]) : null
     superRootMemo.set(id, r)
     return r
@@ -406,7 +413,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // supertype of e whose table holds that key (as its primary key, or as
   // its supertypes' key column).
   const superFks = (e, rootId, cols) => {
-    for (const s of supersOf(e.typeId)) {
+    for (const s of tableSupersOf(e.typeId)) {
       const se = entities.get(s)
       if (!se) continue
       if (holdsOf(s).includes(rootId)) e.tableObj.fks.push({ cols, refTypeId: s, refRoot: rootId })
