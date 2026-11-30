@@ -698,27 +698,35 @@ function withFoundInvented(populations, factPopulations, invented, data, standIn
   // The cells of a type, and for an objectified fact type (whose instances
   // are in no population) the cells where the facts about it name them.
   const cellsOf = (typeId) => [...new Set([...(populations[typeId] ?? []), ...(data.facts ?? []).flatMap(f => f.roles.flatMap((r, i) => (r.objectTypeId === typeId ? (factPopulations[f.id] ?? []).map(t => t[i]) : [])))])]
-  for (const { typeId } of invented) {
-    const invs = cellsOf(typeId).filter(isInvented)
-    if (!invs.length) continue
-    // Any key of the type: the invented one, or another the rules gave it.
-    for (const key of altKeysOf(typeId, data)) {
-      const valsOf = new Map()   // key of a cell → { cell, vals }
-      key.forEach((p, i) => {
-        for (const t of factPopulations[p.factId] ?? []) {
-          const e = t[p.entityRi]
-          const k = JSON.stringify(e)
-          if (!valsOf.has(k)) valsOf.set(k, { cell: e, vals: [] })
-          valsOf.get(k).vals[i] = valueOf(t[p.valueRi])
+  // A stand-in may be renamed to an instance whose cell holds stand-ins
+  // itself (an objectified fact type's tuple of its players' cells).
+  const sub = (c, seen = new Set()) => (Array.isArray(c) ? c.map(x => sub(x, seen)) : rename.has(c) && !seen.has(c) ? sub(rename.get(c), new Set([...seen, c])) : c)
+  // Until nothing more is found: a stand-in found as another type's
+  // instance may give the key values that find a stand-in of a subtype.
+  for (let size = -1; size !== rename.size;) {
+    size = rename.size
+    for (const { typeId } of invented) {
+      const invs = cellsOf(typeId).filter(isInvented)
+      if (!invs.length) continue
+      // Any key of the type: the invented one, or another the rules gave it.
+      for (const key of altKeysOf(typeId, data)) {
+        const valsOf = new Map()   // key of a cell → { cell, vals }
+        key.forEach((p, i) => {
+          for (const t of factPopulations[p.factId] ?? []) {
+            const e = sub(t[p.entityRi])
+            const k = JSON.stringify(e)
+            if (!valsOf.has(k)) valsOf.set(k, { cell: e, vals: [] })
+            valsOf.get(k).vals[i] = valueOf(t[p.valueRi])
+          }
+        })
+        const real = new Map()
+        for (const { cell, vals } of valsOf.values())
+          if (!isInvented(cell) && vals.length === key.length && vals.every(v => v != null)) real.set(JSON.stringify(vals), cell)
+        for (const inv of invs) {
+          if (rename.has(inv)) continue
+          const x = valsOf.get(JSON.stringify(inv)) ?? valsOf.get(JSON.stringify(sub(inv)))
+          if (x && x.vals.length === key.length && x.vals.every(v => v != null) && real.has(JSON.stringify(x.vals))) rename.set(inv, real.get(JSON.stringify(x.vals)))
         }
-      })
-      const real = new Map()
-      for (const { cell, vals } of valsOf.values())
-        if (!isInvented(cell) && vals.length === key.length && vals.every(v => v != null)) real.set(JSON.stringify(vals), cell)
-      for (const inv of invs) {
-        if (rename.has(inv)) continue
-        const x = valsOf.get(JSON.stringify(inv))
-        if (x && x.vals.length === key.length && x.vals.every(v => v != null) && real.has(JSON.stringify(x.vals))) rename.set(inv, real.get(JSON.stringify(x.vals)))
       }
     }
   }
@@ -727,10 +735,9 @@ function withFoundInvented(populations, factPopulations, invented, data, standIn
   for (const typeId of standIns ?? []) for (const c of cellsOf(typeId)) if (isInvented(c) && !rename.has(c)) gone.add(c)
   if (!rename.size && !gone.size) return invented
   const has = (c) => (Array.isArray(c) ? c.some(has) : gone.has(c))
-  const sub = (c) => (Array.isArray(c) ? c.map(sub) : rename.has(c) ? rename.get(c) : c)
   const uniq = (cells) => [...new Map(cells.map(c => [JSON.stringify(c), c])).values()]
-  for (const [id, cs] of Object.entries(populations)) populations[id] = uniq(cs.filter(c => !has(c)).map(sub))
-  for (const [id, ts] of Object.entries(factPopulations)) factPopulations[id] = uniq(ts.filter(t => !has(t)).map(sub))
+  for (const [id, cs] of Object.entries(populations)) populations[id] = uniq(cs.filter(c => !has(c)).map(c => sub(c)))
+  for (const [id, ts] of Object.entries(factPopulations)) factPopulations[id] = uniq(ts.filter(t => !has(t)).map(t => sub(t)))
   return invented.filter(({ typeId }) => !standIns?.has(typeId) && (populations[typeId] ?? []).some(isInvented))
 }
 
