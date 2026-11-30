@@ -104,7 +104,10 @@ export function outOfScope(state, S) {
     if (!o.derivation || o.derivation === 'none') continue
     const links = sc.subtypes.filter(l => l.subId === o.id)
     if (!viewTypeOf(sc, o.id) && !semiTypeOf(sc, o.id)) return 'derived elements other than fully and semi-derived binaries and view types'
-    if (sc.subtypes.some(l => l.superId === o.id && !viewTypeOf(sc, l.subId)) || (!links.length && !viewTypeOf(sc, o.id))) return 'derived subtypes with subtypes'
+    // Stored subtypes of view types are in scope (tables of their own).
+    const storedSub = (id) => !sc.ot.get(id)?.derivation || sc.ot.get(id).derivation === 'none'
+    if (sc.subtypes.some(l => l.superId === o.id && !viewTypeOf(sc, l.subId) && !(viewTypeOf(sc, o.id) && storedSub(l.subId)))) return 'derived subtypes with subtypes'
+    if (!links.length && !viewTypeOf(sc, o.id)) return 'derived subtypes with subtypes'
   }
   return null
 }
@@ -145,12 +148,12 @@ function viewTypeOf(sc, id) {
       // A view type: it inherits its identifier from each supertype.
       return !links.some(l => l.inheritsPreferredIdentifier === false) && !scheme(o)
     }).map(o => o.id))
-    // Its supertypes stored or view types, its subtypes view types (no
-    // stored subtype below a view).
+    // Its supertypes stored or view types, its derived subtypes view types
+    // (a stored subtype below a view has a table of its own).
     for (let changed = true; changed;) {
       changed = false
       for (const x of [...cands]) {
-        const bad = sc.subtypes.some(l => (l.subId === x && sc.ot.get(l.superId)?.derivation === 'derived' && !cands.has(l.superId)) || (l.superId === x && !cands.has(l.subId)))
+        const bad = sc.subtypes.some(l => (l.subId === x && sc.ot.get(l.superId)?.derivation === 'derived' && !cands.has(l.superId)) || (l.superId === x && sc.ot.get(l.subId)?.derivation === 'derived' && !cands.has(l.subId)))
         if (bad) { cands.delete(x); changed = true }
       }
     }
@@ -348,7 +351,12 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   let curT = null
   const superFk = (D, B, R, from) => {
     if (!Tab.has(B)) return
-    if (R === kr(B)) curT.fks.push({ from, to: tid(B), toCols: pkOf(B) })
+    if (R === kr(B)) {
+      // To a view type (a stored subtype of one): to the view (its
+      // membership, an assertion) and to the stored tables holding its members.
+      for (const P of [B, ...(viewTypes.has(B) ? storedSupers(B) : [])])
+        if (!curT.fks.some(k => k.to === tid(P) && k.from.join() === from.join())) curT.fks.push({ from, to: tid(P), toCols: pkOf(P) })
+    }
     else if (ownKey(B) && sr(B) === R) curT.fks.push({ from, to: tid(B), toCols: H(R).map((_, j) => `s${j}`) })
     else if (!supersOf(D).some(o => o !== B && ancestors(o).has(B))) throw new Error(`not well-formed: ${B}'s table holds no key of ${D}`)
   }

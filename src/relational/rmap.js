@@ -100,6 +100,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // An element whose rule reads a fully derived element that is not a view
   // is not one either (its view would have nothing to read).
   const derivedEls = [...ctx.objectTypes, ...ctx.facts].filter(x => (x.derivation === 'derived' || x.derivation === 'semiDerived') && x.derivationRule)
+  const forced = new Map()   // element → the element without a view its rule reads
   const noView = new Set(views ? derivedEls.filter(x => x.asView === false).map(x => x.id) : derivedEls.map(x => x.id))
   for (let changed = views; changed;) {
     changed = false
@@ -107,8 +108,9 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     for (const x of derivedEls) {
       if (noView.has(x.id)) continue
       const text = JSON.stringify(x.derivationRule)
-      const by = gone.find(y => text.includes(`"${y.id}"`))
-      if (by) { noView.add(x.id); changed = true; log.push({ level: 'note', text: `${x.name ?? factLabel(x, (id) => ctx.otById.get(id)?.name ?? id)} reads ${by.name ?? factLabel(by, (id) => ctx.otById.get(id)?.name ?? id)}, which is not written as a view, so it is not one either` }) }
+      // (Or, for a subtype, a supertype without a view: no view of it to restrict.)
+      const by = gone.find(y => text.includes(`"${y.id}"`) || ctx.subtypes.some(l => l.subId === x.id && l.superId === y.id))
+      if (by) { noView.add(x.id); forced.set(x.id, by.id); changed = true; log.push({ level: 'note', text: `${x.name ?? factLabel(x, (id) => ctx.otById.get(id)?.name ?? id)} ${ctx.subtypes.some(l => l.subId === x.id && l.superId === by.id) ? 'is a subtype of' : 'reads'} ${by.name ?? factLabel(by, (id) => ctx.otById.get(id)?.name ?? id)}, which is not written as a view, so it is not one either` }) }
     }
   }
   const asView = (el) => !!el && !noView.has(el.id)
@@ -181,7 +183,9 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // reference mode or a composite identifier, is one too: its rule gives its
   // reference values, and its table is a view of them (the rows of a root
   // view type). Subtypes of view types may be view types again (a view of
-  // the members of a view), but no stored subtype is below a view type.
+  // the members of a view), and stored subtypes keep a table of their own,
+  // keyed like it, referring to its stored supertypes (the reference to the
+  // view, their membership, is an assertion).
   const rootView = (t) => !supersOf(t.id).length && !!t.derivationRule && ['refMode', 'composite'].includes(schemeOf(t.id, els)?.kind)
   const derivedEntity = (id) => ctx.otById.get(id)?.derivation === 'derived'
   const viewCands = new Set(ctx.objectTypes.filter(t => t.kind === 'entity' && t.derivation === 'derived' && asView(t)
@@ -190,7 +194,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   for (let changed = true; changed;) {
     changed = false
     for (const id of [...viewCands]) {
-      if (supersOf(id).some(s => derivedEntity(s) && !viewCands.has(s)) || subsOf(id).some(s => !viewCands.has(s))) { viewCands.delete(id); changed = true }
+      if (supersOf(id).some(s => derivedEntity(s) && !viewCands.has(s)) || subsOf(id).some(s => derivedEntity(s) && !viewCands.has(s))) { viewCands.delete(id); changed = true }
     }
   }
   const viewTypes = viewCands
@@ -257,8 +261,13 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // A supertype of a type with a table has one too.
   for (let changed = true; changed;) {
     changed = false
-    for (const id of [...hasTable]) for (const s of supersOf(id)) if (!hasTable.has(s) && keyOf(s)) { hasTable.add(s); changed = true }
+    for (const id of [...hasTable]) for (const s of supersOf(id)) if (!hasTable.has(s) && keyOf(s) && !(derivedEntity(s) && !viewTypes.has(s))) { hasTable.add(s); changed = true }
   }
+  // The supertypes with a table, looking through derived types without one
+  // (a stored subtype of a derived type that is not a view refers to that
+  // type's own supertypes; its membership is carried as a constraint).
+  const tableSupersOf = (id, seen = new Set()) => supersOf(id).flatMap(s => (hasTable.has(s) ? [s]
+    : derivedEntity(s) && !seen.has(s) ? (seen.add(s), tableSupersOf(s, seen)) : []))
   for (const t of ctx.objectTypes) {
     if (t.kind === 'entity' && keyOf(t.id) && t.derivation !== 'derived' && !hasTable.has(t.id))
       note(`${t.name} gets no table: it is not independent, so each instance plays some role, and is kept there (mark it independent to give it a table)`)
@@ -269,10 +278,10 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const tableName = (base) => { let n = base || 'table'; for (let i = 2; used.has(n); i++) n = `${base}_${i}`; used.add(n); return n }
   const entities = new Map()   // type id → { typeId, table, natural: [col], surrogate: col | null, root, superId }
   const rootOf = (id, seen = new Set()) => {
-    const s = supersOf(id).find(x => hasTable.has(x))
+    const s = tableSupersOf(id)[0]
     return s && !seen.has(s) ? rootOf(s, seen.add(id)) : id
   }
-  for (const id of hasTable) entities.set(id, { typeId: id, table: tableName(snake(typeName(id))), root: rootOf(id), superId: supersOf(id).find(x => hasTable.has(x)) ?? null, view: viewTypes.has(id),
+  for (const id of hasTable) entities.set(id, { typeId: id, table: tableName(snake(typeName(id))), root: rootOf(id), superId: tableSupersOf(id)[0] ?? null, view: viewTypes.has(id),
     // A semi-derived subtype (step 4): its table holds the stored members,
     // its rule's added to them (d_base and the view d).
     semi: asView(ctx.otById.get(id)) && !!supersOf(id).length && ctx.otById.get(id)?.derivation === 'semiDerived' && !!ctx.otById.get(id)?.derivationRule })
@@ -395,7 +404,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   function superRootOf(id) {
     if (superRootMemo.has(id)) return superRootMemo.get(id)
     superRootMemo.set(id, null)
-    const lists = supersOf(id).filter(s => entities.has(s)).map(holdsOf)
+    const lists = tableSupersOf(id).filter(s => entities.has(s)).map(holdsOf)
     const r = lists.length ? (lists[0].find(k => lists.every(l => l.includes(k))) ?? lists[0][0]) : null
     superRootMemo.set(id, r)
     return r
@@ -404,7 +413,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   // supertype of e whose table holds that key (as its primary key, or as
   // its supertypes' key column).
   const superFks = (e, rootId, cols) => {
-    for (const s of supersOf(e.typeId)) {
+    for (const s of tableSupersOf(e.typeId)) {
       const se = entities.get(s)
       if (!se) continue
       if (holdsOf(s).includes(rootId)) e.tableObj.fks.push({ cols, refTypeId: s, refRoot: rootId })
@@ -637,7 +646,8 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const written = new Set([...viewTypes, ...[...absorbed.values()].flat().filter(a => a.derived || a.semi).map(a => a.fact.id),
     ...tables.filter(t => t.factId && (t.derived || t.semi)).map(t => t.factId), ...[...entities.values()].filter(e => e.semi).map(e => e.typeId)])
   const notViews = new Set(derivedEls.map(x => x.id).filter(id => !written.has(id)))
-  return { tables, entities, keyOf, heldOf, refCols, ctx, els, log, skipped, viewTypes, notViews }
+  return { tables, entities, keyOf, heldOf, refCols, ctx, els, log, skipped, viewTypes, notViews,
+    derivedEls: derivedEls.map(x => ({ id: x.id, label: x.name ?? factLabel(x, typeName), kind: x.derivation, fact: !ctx.otById.has(x.id), asView: x.asView !== false, forcedBy: forced.get(x.id) ?? null })) }
 }
 
 const CHECK_KINDS = { inclusiveOr: 'An inclusive-or', exclusiveOr: 'An exclusive-or', exclusion: 'An exclusion', equality: 'An equality', subset: 'A subset constraint' }
@@ -694,6 +704,14 @@ function constraintCheck(c, tables) {
   else if (type === 'subset') { if (plays.length !== 2) return null; cond = ors([plays[0].no, / AND /.test(plays[1].yes) ? par(plays[1].yes) : plays[1].yes]) }
   if (!cond) return null
   return { t: table, cond, cols: parts.flatMap(p => p.cols.map(x => x.name)), names: parts.map(p => p.cols[0].name) }
+}
+
+// The state with the user's choices of views per derived element (Generate
+// tables' dialog: { [elementId]: true | false }) put on the elements.
+export function withViewChoices(state, choices) {
+  if (!choices || !Object.keys(choices).length) return state
+  const put = (x) => (x.id in choices ? (choices[x.id] ? (({ asView, ...rest }) => rest)(x) : { ...x, asView: false }) : x)
+  return { ...state, objectTypes: state.objectTypes.map(put), facts: state.facts.map(put) }
 }
 
 function factLabel(f, typeName) {

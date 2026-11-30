@@ -306,7 +306,8 @@ $S$ is \emph{well-formed for Rmap} when:
   \item \label{wf:lim} \emph{Limits.} Derived elements only of the kinds
     of Section~\ref{sec:derived}: fully derived fact types of two or more
     roles, derived unaries of stored entity types, view types (root
-    ones identified by a reference mode or a composite identifier) and
+    ones identified by a reference mode or a composite identifier) with
+    stored subtypes or not, and
     semi-derived binaries, fact types and subtypes, whose rules are
     stratified, read no element they derive (except a semi-derived fact
     type with a table of its own, whose rule may read it positively), and
@@ -1023,8 +1024,10 @@ In scope (item~\ref{wf:lim} below) are:
     rule $\varphi_D(\bar v)$ has the reference values $\bar v$ (the value of
     $V$, or one instance per part) as its free variables (FreeFBM's
     derivation through the reference scheme: $\pop(D) = \{ o \mid \pop,
-    r_D(o) \models \varphi_D \}$); every subtype of a view type or a root
-    view type is a view type (no stored subtype is below a derived one);
+    r_D(o) \models \varphi_D \}$); every derived subtype of a view type or
+    a root view type is a view type, and a \emph{stored} subtype $W$ of one
+    inherits its identifier from it (a \emph{stored subtype of a view
+    type});
   \item semi-derived binaries, fact types with a table of their own and
     subtypes, whose rule does not read the element itself, and semi-derived
     fact types with a table of their own whose rule reads the element
@@ -1036,7 +1039,14 @@ In scope (item~\ref{wf:lim} below) are:
 Let $S^-$ be $S$ without the fully derived elements and the constraints that
 name them, with the semi-derived elements kept as stored fact types and
 subtypes and $\varrho_d$ kept among their constraints, and $\Delta$ the set
-of fully derived elements. The rules are \emph{stratified}: the graph with an
+of fully derived elements. A stored subtype $W$ of a view type $D$ stays in
+$S^-$ as a subtype of $D$'s nearest stored supertypes (those reached
+through derived types), inheriting its identifier from them as $D$ does;
+below a root view type it is identified by $D$'s reference scheme $r_D$
+(restricted to $W$). Its link $W \sqsubseteq D$ names $D$, so it is not in
+$S^-$; by Lemma~\ref{lem:derived} it is the constraint $\mu_W = \forall
+x\,(W(x) \to \varphi_D(x))$ of $S^-$ (for a root view type,
+$\varphi_D(r_D(x))$), its \emph{membership}. The rules are \emph{stratified}: the graph with an
 edge $d \to d'$ when $\varphi_d$ names $d' \in \Delta$ is acyclic (FreeFBM's
 validation refuses an element derived from itself).
 
@@ -1108,6 +1118,13 @@ $S^-$ unchanged.
     to the columns holding that role, which are no key (an assertion). The rules are
     $\mathrm{R}_D$, marked derived, and the rules of $D$'s absorbed fact
     types over $\tbl{d}\_\mathit{base}$.
+  \item A stored subtype $W$ of a view type $D$ gets the table $\tbl{w}$
+    that Definition~\ref{def:rmap} gives the subtype of $S^-$: keyed by
+    $\Key_D$, with foreign keys to the tables of $D$'s nearest stored
+    supertypes (none below a root view type), and the membership foreign
+    key $\tbl{w}(\Key_D) \to \tbl{d}$, which is $\tau(\mu_W)$ (into a
+    view, so an assertion). A reference to $W$ is an ordinary foreign key
+    into $\tbl{w}$ (\texttt{tableSupersOf} in \texttt{rmap.js}).
   \item A semi-derived element is stored as Definition~\ref{def:rmap}
     places it, with rule $\mathrm{R}_d$ unmarked, and its table or columns
     get a semi-derived table rule with body $\tau(\varphi_d)$: $T$ holds
@@ -1201,8 +1218,9 @@ Let $S$ be well-formed with the derived elements in scope, $(T, M) =
 \mathrm{Rmap}(S)$ without surrogates, and populations canonical. Let
 $S^{\mathsf{nat}}$ hold the derivation rules, the $\varrho_d$ and $\Nat$ of
 $S^-$, together with the constraints of (N2) and (N3) over derived fact
-types placed as absorbed binaries or fact tables, and the mandatory roles of
-view types in the fact types of their stored part. Then $\Fwd$ and $\Bwd$ are
+types placed as absorbed binaries or fact tables, the mandatory roles of
+view types in the fact types of their stored part, and the links of stored
+subtypes of view types (their memberships $\mu_W$). Then $\Fwd$ and $\Bwd$ are
 inverse bijections between $\Inst(S^{\mathsf{nat}})$ and $\Inst(T)$, and
 $\sem{M^{\mathsf{nat}}}$ is the graph of $\Fwd$. For every closed $\chi$ over
 $S$, $\pop \models \chi$ iff $\Fwd(\pop) \models \tau(\chi)$, where $\tau$
@@ -1233,7 +1251,12 @@ a row in $\tbl{d}\_\mathit{base}$ with that role's columns present, iff
 the foreign key $\tbl{d} \to \tbl{d}\_\mathit{base}$ and the columns'
 \texttt{NOT NULL} hold in $\Fwd(\pop)$ (by Lemma~\ref{lem:views} for
 $\tbl{d}$); one elsewhere iff every member's $\lk_D$ is in the columns
-holding the role, which is the foreign key from $\tbl{d}$ to them. A flag column is never \texttt{NULL}, so the \texttt{NOT NULL}
+holding the role, which is the foreign key from $\tbl{d}$ to them. A
+stored subtype $W$ of a view type is a subtype of $S^-$ like any other, so
+Parts~\ref{main:fwd} and~\ref{main:bwd} give its table; its link to $D$,
+$\mu_W$, holds in $\pop$ iff every member of $W$ is in $\pop(D)$, iff
+every key of $\tbl{w}$ is $\lk_D$ of a member of $D$, a row of $\tbl{d}$
+by Lemma~\ref{lem:views}, which is the membership foreign key. A flag column is never \texttt{NULL}, so the \texttt{NOT NULL}
 and the one value per row that it shares with a stored unary's column hold by
 its rule.
 
@@ -1335,7 +1358,11 @@ if it were stored, its rule $\varrho_d$ a constraint like any other. What is
 left is the constraints over the fully derived elements of $N$, $N^\Delta$:
 $\tau$ of Definition~\ref{def:tau} has no rule for them. They are carried
 as $\tau(\delta(\chi))$, where $\delta$ unfolds their atoms into their rules
-(\texttt{unfoldDerived.js}).
+(\texttt{unfoldDerived.js}). A derived subtype of a fully derived type in
+$N$ is in $N$ too; a stored subtype $W$ of one is in $S^-$ a subtype of the
+nearest stored supertypes, as in Section~\ref{sec:derived}, and its link,
+the membership $\mu_W$, is one of these constraints, carried as
+$\tau(\delta(\mu_W))$ (\texttt{membershipEntries}).
 
 \begin{definition}[Unfolding]
 \label{def:delta}

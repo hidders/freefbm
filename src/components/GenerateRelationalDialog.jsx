@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { useOrmStore } from '../store/ormStore'
 import { layoutOrmDiagram } from '../layout/ormLayout'
 import { plainDiagramsOf } from '../mapping/carryDiagrams.js'
-import { planRelational } from '../relational/rmap.js'
+import { planRelational, withViewChoices } from '../relational/rmap.js'
 
 const FONT = 'var(--font-ui)'
 
@@ -27,17 +27,20 @@ function Dialog({ ormSchemaId }) {
   const schema = useOrmStore(s => s.schemas.find(x => x.id === ormSchemaId))
   const [mode, setMode] = useState('never')
   const [overrides, setOverrides] = useState({})
+  // Views per derived element ({ id: true | false }), over the elements'
+  // own choices (Inspector › Derivation); put on the elements on Generate.
+  const [views, setViews] = useState({})
   const { plan, error } = useMemo(() => {
-    try { return { plan: planRelational(useOrmStore.getState(), ormSchemaId, { surrogates: mode, overrides }) }
+    try { return { plan: planRelational(withViewChoices(useOrmStore.getState(), views), ormSchemaId, { surrogates: mode, overrides }) }
     } catch (err) { return { error: `The tables could not be planned: ${err?.message ?? err}` } }
-  }, [ormSchemaId, mode, overrides])
+  }, [ormSchemaId, mode, overrides, views])
   const diagramNames = useOrmStore(s => plainDiagramsOf(s, ormSchemaId).map(d => d.name).join('\u0000'))
   const nDiagrams = diagramNames ? diagramNames.split('\u0000').length : 0
   const [keepDiagrams, setKeepDiagrams] = useState(true)
   const [assertions, setAssertions] = useState(true)
   const go = () => {
     close()
-    useOrmStore.getState().generateRelationalFromOrm(ormSchemaId, { surrogates: mode, overrides, diagrams: keepDiagrams, assertions, layout: layoutOrmDiagram })
+    useOrmStore.getState().generateRelationalFromOrm(ormSchemaId, { surrogates: mode, overrides, diagrams: keepDiagrams, assertions, views, layout: layoutOrmDiagram })
   }
   const typeName = (id) => plan?.ctx.otById.get(id)?.name ?? plan?.ctx.factById.get(id)?.objectifiedName ?? '?'
   const entityOf = (t) => (t.typeId ? plan.entities.get(t.typeId) : null)
@@ -118,6 +121,38 @@ function Dialog({ ormSchemaId }) {
                 })}
               </tbody>
             </table>
+            {plan.derivedEls?.length > 0 && <>
+              <div style={{ fontWeight: 600, color: 'var(--ink-1)', margin: '10px 0 4px' }}>Derived elements</div>
+              <div style={{ color: 'var(--ink-3)', fontSize: 11, marginBottom: 4 }}>
+                Ticked: written as a view (or a computed column), so the tables show it. Unticked: a fully derived element is left out and
+                constraints over it are carried with its rule unfolded; a semi-derived one is stored whole and its rule kept as a constraint.
+                The choice is kept on the element (Inspector › Derivation).
+              </div>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <tbody>
+                  {plan.derivedEls.map(x => {
+                    const on = x.asView
+                    const written = !plan.notViews.has(x.id)
+                    const by = x.forcedBy && plan.derivedEls.find(y => y.id === x.forcedBy)
+                    const semi = x.kind === 'semiDerived'
+                    const status = by ? `no view, since ${by.label} has none (see the notes)`
+                      : on && written ? (semi ? 'stored, with a view that adds what its rule derives' : 'written as a view')
+                      : on ? (semi ? 'stored without its rule (see the notes)' : 'can\'t be written as a view (see the notes)')
+                      : semi ? 'stored whole; its rule kept as a constraint' : 'left out; constraints over it carried with its rule unfolded'
+                    return (
+                      <tr key={x.id} style={{ borderTop: '1px solid var(--border-soft)', verticalAlign: 'top' }}>
+                        <td style={{ padding: '3px 6px 3px 0', width: 18 }}>
+                          <input type="checkbox" title={by ? `Not a view while ${by.label} has none` : 'Write as a view'} checked={on && !by} disabled={!!by}
+                            style={{ width: 'auto', margin: 0 }} onChange={() => setViews(v => ({ ...v, [x.id]: !on }))}/>
+                        </td>
+                        <td style={{ padding: '3px 6px 3px 0', color: 'var(--ink-1)' }}>{x.label}</td>
+                        <td style={{ padding: '3px 0', color: 'var(--ink-2)' }}>{semi ? 'semi-derived' : 'derived'} {x.fact ? 'fact type' : 'type'}: {status}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </>}
             {notes.length > 0 && <>
               <div style={{ fontWeight: 600, color: 'var(--ink-1)', margin: '10px 0 4px' }}>Notes</div>
               <ul className="copyable" style={{ margin: 0, paddingLeft: 18, color: 'var(--ink-2)', lineHeight: 1.45 }}>
