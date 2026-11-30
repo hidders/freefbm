@@ -225,7 +225,8 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   // as a view: its fact table a view, or its column a derived column.
   const placed = facts.filter(f => !ident.has(f.id) && !f.objectified && !f._link && (f.derivation !== 'derived' || f.roles.length === 2 || derivedUnary(sc, f)))
   // (A derived binary whose rule has a reflexive closure TC* over an entity
-  // type without a table stays stored: the view can't list its instances.)
+  // type without a table stays stored: the view can't list its instances;
+  // so does one whose closure's step holds a negation and has such an end.)
   const noView = new Set()
   const isView = (f) => f.derivation === 'derived' && !noView.has(f.id)
   const isSemi = (f) => f.derivation === 'semiDerived'
@@ -271,7 +272,10 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       if (Array.isArray(n)) { n.forEach(walk); return }
       if (n.t === 'exists' && n.v) types.set(n.v.id, n.v.typeId)
       if (n.t === 'agg') for (const v of n.vars ?? []) types.set(v.id, v.typeId)
-      if (n.t === 'tc' && n.star && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)))) noView.add(f.id)
+      // (Nor one over such a type whose step holds a negation: its end
+      // would be bound by a copy of the step, a negation outside the closure.)
+      const stepNeg = n.t === 'tc' && JSON.stringify(n.body ?? null).includes('"t":"not"')
+      if (n.t === 'tc' && (n.star || stepNeg) && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)))) noView.add(f.id)
       Object.values(n).forEach(walk)
     }
     walk(f.derivationRule?.body)

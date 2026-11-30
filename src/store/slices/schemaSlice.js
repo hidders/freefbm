@@ -293,8 +293,9 @@ export const createSchemaSlice = (set, get) => ({
         // carried with their rules unfolded; what can't be is kept for the
         // export report.
         const unfold = new Set([...(g.plan.notViews ?? [])].filter(id => [...st.objectTypes, ...st.facts].find(x => x.id === id)?.derivation === 'derived'))
+        const semi = new Set([...(g.plan.notViews ?? [])].filter(id => [...st.objectTypes, ...st.facts].find(x => x.id === id)?.derivation === 'semiDerived'))
         const uncarried = []
-        try { added = carryLost(get, get().mappings.find(m => m.id === g.mapping.id), ormSchemaId, null, { to: unique, unfold, uncarried }) }
+        try { added = carryLost(get, get().mappings.find(m => m.id === g.mapping.id), ormSchemaId, null, { to: unique, unfold, uncarried, semi }) }
         catch (err) { added = [`Constraints the tables don't keep were not added: ${err?.message ?? err}`] }
         if (uncarried.length) set(s => ({ schemas: s.schemas.map(x => (x.id === schema.id ? { ...x, uncarried } : x)) }))
       }
