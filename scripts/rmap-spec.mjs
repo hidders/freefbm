@@ -62,7 +62,9 @@ function schemaOf(state, S) {
     for (const x of derivedEls) {
       if (no.has(x.id)) continue
       const text = JSON.stringify(x.derivationRule)
-      if (derivedEls.some(y => no.has(y.id) && y.derivation === 'derived' && text.includes(`"${y.id}"`))) { no.add(x.id); changed = true }
+      // (Or, for a subtype, a supertype without a view: no view of it to
+      // restrict.)
+      if (derivedEls.some(y => no.has(y.id) && y.derivation === 'derived' && (text.includes(`"${y.id}"`) || state.subtypes.some(l => l.subId === x.id && l.superId === y.id)))) { no.add(x.id); changed = true }
     }
   }
   const plain = (x) => ({ ...x, derivation: 'none', derivationRule: null })
@@ -109,10 +111,13 @@ export function outOfScope(state, S) {
   for (const o of sc.objectTypes) {
     if (!o.derivation || o.derivation === 'none') continue
     const links = sc.subtypes.filter(l => l.subId === o.id)
-    if (!viewTypeOf(sc, o.id) && !semiTypeOf(sc, o.id)) return 'derived elements other than fully and semi-derived binaries and view types'
+    if (!viewTypeOf(sc, o.id) && !semiTypeOf(sc, o.id) && !o.noView) return 'derived elements other than fully and semi-derived binaries and view types'
+    // A fully derived type without a view (and the types below it, which
+    // have none either) is in scope: it has no table.
+    if (o.noView) continue
     // Stored subtypes of view types are in scope (tables of their own).
     const storedSub = (id) => !sc.ot.get(id)?.derivation || sc.ot.get(id).derivation === 'none'
-    if (sc.subtypes.some(l => l.superId === o.id && !viewTypeOf(sc, l.subId) && !(viewTypeOf(sc, o.id) && storedSub(l.subId)))) return 'derived subtypes with subtypes'
+    if (sc.subtypes.some(l => l.superId === o.id && !viewTypeOf(sc, l.subId) && !sc.ot.get(l.subId)?.noView && !(viewTypeOf(sc, o.id) && storedSub(l.subId)))) return 'derived subtypes with subtypes'
     if (!links.length && !viewTypeOf(sc, o.id)) return 'derived subtypes with subtypes'
   }
   return null
@@ -126,10 +131,11 @@ function derivedUnary(sc, f) {
 }
 
 // A semi-derived subtype (step 4) in scope: one inheriting its identifier
-// from stored supertypes, not independent (its table d_base plus the view d).
+// from stored supertypes, independent or not (its table d_base plus the view
+// d).
 function semiTypeOf(sc, id) {
   const o = sc.ot.get(id)
-  if (o?.kind !== 'entity' || o.derivation !== 'semiDerived' || !o.derivationRule || o.isIndependent) return false
+  if (o?.kind !== 'entity' || o.derivation !== 'semiDerived' || !o.derivationRule) return false
   const links = sc.subtypes.filter(l => l.subId === id)
   if (!links.length || links.some(l => l.inheritsPreferredIdentifier === false || sc.ot.get(l.superId)?.derivation === 'derived')) return false
   return !(findRefMode(o, sc.facts, sc.objectTypes) || findCompositePI(o, sc.facts, sc.objectTypes, sc.constraints))
@@ -155,11 +161,12 @@ function viewTypeOf(sc, id) {
       return !links.some(l => l.inheritsPreferredIdentifier === false) && !scheme(o)
     }).map(o => o.id))
     // Its supertypes stored or view types, its derived subtypes view types
-    // (a stored subtype below a view has a table of its own).
+    // (a stored subtype below a view has a table of its own, and a derived
+    // one without a view is in none).
     for (let changed = true; changed;) {
       changed = false
       for (const x of [...cands]) {
-        const bad = sc.subtypes.some(l => (l.subId === x && sc.ot.get(l.superId)?.derivation === 'derived' && !cands.has(l.superId)) || (l.superId === x && sc.ot.get(l.subId)?.derivation === 'derived' && !cands.has(l.subId)))
+        const bad = sc.subtypes.some(l => (l.subId === x && sc.ot.get(l.superId)?.derivation === 'derived' && !cands.has(l.superId)) || (l.superId === x && sc.ot.get(l.subId)?.derivation === 'derived' && !cands.has(l.subId) && !sc.ot.get(l.subId).noView))
         if (bad) { cands.delete(x); changed = true }
       }
     }
@@ -243,7 +250,8 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     if (f.roles.length === 1) to = { own: 0, other: null }
     else if (f.roles.length === 2) {
       // (A derived fact type is not absorbed into a view type.)
-      const cands = [0, 1].filter(i => simpleUc(f, i) && isEntity(players[i]) && !((isView(f) || isSemi(f)) && viewTypes.has(players[i])))
+      // (Nor into a derived type without a view: it has no table.)
+      const cands = [0, 1].filter(i => simpleUc(f, i) && isEntity(players[i]) && !(ot.get(players[i])?.derivation === 'derived' && !viewTypes.has(players[i])) && !((isView(f) || isSemi(f)) && viewTypes.has(players[i])))
       if (cands.length === 2) to = { own: f.roles[1].mandatory && !f.roles[0].mandatory ? 1 : 0 }
       else if (cands.length === 1) to = { own: cands[0] }
       if (to && f.roles.length === 2) to.other = 1 - to.own
@@ -261,6 +269,11 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   // (The roles of an objectified fact type with an identifier of its own are
   // columns of its table.)
   for (const X of ownNested) for (const r of nested.get(X).roles) playsIn.add(r.objectTypeId)
+  // The supertypes that may have a table, looking through fully derived
+  // types without a view (a stored subtype of one refers to that type's
+  // own supertypes; its membership is a carried constraint).
+  const noTable = (id) => ot.get(id)?.derivation === 'derived' && !viewTypes.has(id)
+  const tableSupersOf = (id, seen = new Set()) => supersOf(id).flatMap(s => (!noTable(s) ? [s] : seen.has(s) ? [] : (seen.add(s), tableSupersOf(s, seen))))
   // An objectified fact type always has a table: its rows are its facts.
   const Tab = new Set(nested.keys())
   for (const o of sc.objectTypes) {
@@ -270,7 +283,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   }
   for (let changed = true; changed;) {
     changed = false
-    for (const id of [...Tab]) for (const s of supersOf(id)) if (!Tab.has(s)) { Tab.add(s); changed = true }
+    for (const id of [...Tab]) for (const s of tableSupersOf(id)) if (!Tab.has(s)) { Tab.add(s); changed = true }
   }
   for (const f of placed) {
     if (f.derivation !== 'derived') continue
@@ -321,7 +334,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   function sr(D) {
     if (srMemo.has(D)) return srMemo.get(D)
     srMemo.set(D, null)
-    const lists = supersOf(D).filter(s => Tab.has(s)).map(holds)
+    const lists = tableSupersOf(D).filter(s => Tab.has(s)).map(holds)
     const r = lists.length ? lists[0].find(k => lists.every(l => l.includes(k))) ?? null : null
     if (!r) throw new Error(`not well-formed: the supertypes of ${D} hold no common key`)
     srMemo.set(D, r)
@@ -344,6 +357,9 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     // A reference to a view type: to the view (an assertion) and to the
     // stored tables holding its members.
     if (Tab.has(Q)) return [Q, ...(viewTypes.has(Q) ? storedSupers(Q) : [])].map(P => ({ from: cols.map(c => c.m), to: tid(P), toCols: pkOf(P) }))
+    // A reference to a fully derived type without a table that inherits its
+    // identifier: to its nearest supertypes with a table.
+    if (noTable(Q) && !hasOwn(Q)) { const to = tableSupersOf(Q).filter(P => Tab.has(P)); if (to.length) return to.map(P => ({ from: cols.map(c => c.m), to: tid(P), toCols: pkOf(P) })) }
     const out = []
     let from = 0
     const its = cols.map(c => c.item)
@@ -434,7 +450,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
         const R = sr(E)
         const sup = add(colsOfItems('s', H(R), R), true)
         t.uniques.push(sup.map(c => c.m))
-        for (const B of supersOf(E)) superFk(E, B, R, sup.map(c => c.m))
+        for (const B of tableSupersOf(E)) superFk(E, B, R, sup.map(c => c.m))
       }
     } else {
       // An inheriting subtype (C7): its key root's key.
@@ -442,7 +458,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       t.pk = key.map(c => c.m)
       // A view type's table is a view of its members: no foreign keys.
       if (viewTypes.has(E)) t.view = true
-      else for (const B of supersOf(E)) superFk(E, B, X, t.pk)
+      else for (const B of tableSupersOf(E)) superFk(E, B, X, t.pk)
       if (ownNested.has(E)) roleColumns(nested.get(E))
     }
     // A view type's stored fact types: in B:<type>, keyed like it, with
@@ -585,7 +601,7 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       partsOf(E).forEach((p, i) => H(p.player).forEach(it => args.push(itemArg(it, pathsOf(p.player, `r${i}`)))))
       rules.push(`fact:${E} ⟺ ${row(tid(E), [...args.map((a, j) => [`k${j}`, a]), ...supArgs])}`)
     }
-    const main = subsOf(E).length || supersOf(E).length ? (supersOf(E).length ? `type:${E}` : 'none') : 'none'
+    const main = tableSupersOf(E).length ? `type:${E}` : 'none'
     const args = keyArgs(E, 'x')
     if (ownKey(E)) {
       // The supertypes' key of x: its leaves through R's identifier.
@@ -1088,7 +1104,9 @@ export function image(sp, code, state, T) {
 export function canonS(sp, state) {
   const out = new Set()
   const pops = state.populations ?? {}, fpops = state.factPopulations ?? {}
-  for (const o of sp.objectTypes) if (o.kind === 'entity')
+  // (A fully derived type without a view is not in T: its population is
+  // derived from the rest on either side, so it is left out.)
+  for (const o of sp.objectTypes) if (o.kind === 'entity' && !(o.noView && o.derivation === 'derived'))
     for (const c of pops[o.id] ?? []) out.add(`E:${o.id}:${key(leafValsOf(sp, o.id, c))}`)
   for (const [D, f] of sp.nested) (fpops[D] ?? []).forEach((t, i) => {
     const tu = key(f.roles.map((r, j) => leafValsOf(sp, r.objectTypeId, t[j])))
@@ -1214,6 +1232,10 @@ export function G(sp, rows) {
     const i = x.indexOf(':', 2), l = sp.subtypes.find(s => s.id === x.slice(2, i)), [, b] = JSON.parse(x.slice(i + 1))
     out.add(`E:${l.superId}:${key(b)}`)
   }
+  // (A fully derived type without a view is left out, as in canonS: the
+  // players of its roles are its members, but which are is its rule's.)
+  for (const o of sp.objectTypes) if (o.noView && o.derivation === 'derived')
+    for (const x of [...out]) if (x.startsWith(`E:${o.id}:`)) out.delete(x)
   return out
 }
 
