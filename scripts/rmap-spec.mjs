@@ -299,23 +299,54 @@ function specOnce(state, S, { surrogates = 'never', overrides = {} } = {}) {
     changed = false
     for (const id of [...Tab]) for (const s of tableSupersOf(id)) if (!Tab.has(s)) { Tab.add(s); changed = true }
   }
+  // Whether a variable occurs in a fact atom of a stored fact type outside
+  // the closures of a rule.
+  const boundOutside = (body, v) => {
+    let found = false
+    const w = (n) => {
+      if (found || !n || typeof n !== 'object') return
+      if (Array.isArray(n)) { n.forEach(w); return }
+      if (n.t === 'tc') return
+      if (n.t === 'fact' && (n.args ?? []).includes(v) && fact.get(n.factId) && fact.get(n.factId).derivation !== 'derived') { found = true; return }
+      Object.values(n).forEach(w)
+    }
+    w(body)
+    return found
+  }
+  // Whether a view can list the instances of an entity type without a table
+  // for a TC* end: they play stored roles besides their identification (the
+  // type is not independent), each with a rule of its own (not in another
+  // type's identifier, unless that type has a table); through a mandatory one, the only one, or, at the
+  // top of the rule (not in a negation or an aggregate), a union of them.
+  const instancesListed = (E, top) => {
+    const X = kr(E), own = new Set(X === E ? (partsOf(E) ?? []).map(p => `${p.factId}#${p.entityRi}`) : [])
+    const roles = []
+    for (const g of sc.facts) if (!g._link && g.derivation !== 'derived') g.roles.forEach((r, i) => { if (r.objectTypeId === E && !own.has(`${g.id}#${i}`)) roles.push({ g, r }) })
+    // (A role in another type's identifier: that type's rows, when it has a table.)
+    if (!roles.length || roles.some(x => ident.has(x.g.id) && !(x.g.roles.length === 2 && Tab.has(x.g.roles.find(r => r !== x.r)?.objectTypeId)))) return false
+    return roles.length === 1 || roles.some(x => x.r.mandatory) || top
+  }
   for (const f of placed) {
     if (f.derivation !== 'derived') continue
     const types = new Map(f.roles.map(r => [`role:${r.id}`, r.objectTypeId]))
     for (const v of f.derivationRule?.extraVars ?? []) types.set(v.id, v.typeId)
-    const walk = (n) => {
+    const walk = (n, deep = false) => {
       if (!n || typeof n !== 'object') return
-      if (Array.isArray(n)) { n.forEach(walk); return }
+      if (Array.isArray(n)) { n.forEach(x => walk(x, deep)); return }
       if (n.t === 'exists' && n.v) types.set(n.v.id, n.v.typeId)
       if (n.t === 'agg') for (const v of n.vars ?? []) types.set(v.id, v.typeId)
       // (Nor one over such a type whose step holds a negation: its end
       // would be bound by a copy of the step, a negation outside the closure.)
       const stepNeg = n.t === 'tc' && JSON.stringify(n.body ?? null).includes('"t":"not"')
-      if (n.t === 'tc' && (n.star || stepNeg) && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)))) noView.add(f.id)
+      if (n.t === 'tc' && stepNeg && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)))) noView.add(f.id)
+      // (A TC* end over such a type needs its instances: a view lists them
+      // when the rule binds the end in a fact atom outside the closure, else
+      // through the roles its instances play, instancesListed; else no view.)
+      if (n.t === 'tc' && n.star && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)) && !boundOutside(f.derivationRule?.body, a) && !instancesListed(types.get(a), !deep))) noView.add(f.id)
       // (Nor one over a type with a composite identifier and no table: the
       // view's closure ranges over the rows of the type's table.)
       if (n.t === 'tc' && (n.vars ?? []).some(v => isEntity(v.typeId) && (leaves(v.typeId)?.length ?? 1) > 1 && !Tab.has(v.typeId))) noView.add(f.id)
-      Object.values(n).forEach(walk)
+      Object.values(n).forEach(x => walk(x, deep || n.t === 'not' || n.t === 'agg'))
     }
     walk(f.derivationRule?.body)
     walk(f.derivationRule?.terms)

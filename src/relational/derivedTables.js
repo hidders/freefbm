@@ -194,7 +194,10 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
   const varType = new Map()
   const scanTypes = (vars, atoms) => {
     for (const v of vars ?? []) varType.set(v.id, v.typeId)
-    for (const a of atoms ?? []) if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') scanTypes(a.vars, a.atoms)
+    for (const a of atoms ?? []) {
+      if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') scanTypes(a.vars, a.atoms)
+      if (a.t === 'or') for (const p of a.parts ?? []) scanTypes(p.vars, p.atoms)
+    }
   }
   scanTypes(ex.vars, ex.atoms)
   // Where each $y is bound: at the top, and the optional part it guards.
@@ -202,6 +205,14 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
   for (const a of ex.atoms) {
     if (a.t === 'bind' && a.v && a.y) { if (!topBinds.has(a.y)) topBinds.set(a.y, []); topBinds.get(a.y).push(a.v) }
     if (a.t === 'opt' && a.y) guards.set(a.y, a)
+    // (A union binds $y when every part does.)
+    if (a.t === 'or') {
+      const per = (a.parts ?? []).map(p => (p.atoms ?? []).filter(x => x.t === 'bind' && x.v && x.y))
+      for (const b of per[0] ?? []) if (per.every(q => q.some(x => x.y === b.y))) {
+        if (!topBinds.has(b.y)) topBinds.set(b.y, [])
+        topBinds.get(b.y).push(...per.flatMap(q => q.filter(x => x.y === b.y).map(x => x.v)))
+      }
+    }
   }
   const keyArgs = pk.map(c => ({ col: c, y: head[c.fact.id]?.y }))
   for (const k of keyArgs) if (!k.y || !topBinds.has(k.y)) return { error: `the key column ${k.col.name} is not given by the query` }
@@ -222,6 +233,7 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
     const visit = (atoms, nested) => {
       for (const a of atoms ?? []) if (a.t === 'bind' && a.v && a.y) bindOne(a)
       for (const a of atoms ?? []) if (a.t === 'not' || a.t === 'tc' || (a.t === 'opt' && (a === inline || nested))) visit(a.atoms, true)
+      for (const a of atoms ?? []) if (a.t === 'or') for (const p of a.parts ?? []) visit(p.atoms, true)
     }
     visit(ex.atoms, false)
     const s = (id) => (id && subst.has(id) ? subst.get(id) : id)
@@ -318,6 +330,7 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
         case 'const': parts.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: s(a.v) }, right: { t: 'const', text: a.text } }); break
         case 'bind': if (u.eqAt.has(a) && s(a.v) !== s(u.eqAt.get(a))) parts.push(valueEq(s(a.v), s(u.eqAt.get(a)))); break
         case 'not': parts.push({ t: 'not', arg: tree(a.vars, a.atoms, u) }); break
+        case 'or': parts.push({ t: 'or', args: (a.parts ?? []).map(p => tree(p.vars, p.atoms, u)) }); break
         case 'tc': {
           if (Array.isArray(a.self?.[0])) { compositeClosure(a, u, parts, extra); break }
           // [TC_{v,w} step](s, t) over the values its step binds to $v, $w.
@@ -528,6 +541,7 @@ function renameSide(side, pre) {
       case 'type': return { ...a, arg: r(a.arg) }
       case 'bind': case 'const': return { ...a, v: r(a.v) }
       case 'not': case 'opt': case 'tc': return { ...a, vars: (a.vars ?? []).map(v => ({ ...v, id: r(v.id) })), atoms: (a.atoms ?? []).map(atom) }
+      case 'or': return { ...a, parts: (a.parts ?? []).map(p => ({ ...p, vars: (p.vars ?? []).map(v => ({ ...v, id: r(v.id) })), atoms: (p.atoms ?? []).map(atom) })) }
       default: return a
     }
   }

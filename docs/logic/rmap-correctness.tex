@@ -1316,8 +1316,20 @@ $S^-$ unchanged.
     that cycles stop ($\mathsf{TC}^*$ also holds when $\bar y_s = \bar
     y_t$). An end whose type $E$ has no table is bound by a copy of the
     step ($\exists w'\,\psi(s, w')$ for $s$, $\exists v'\,\psi(v', t)$ for
-    $t$), which $[\mathsf{TC}\,\psi](s, t)$ implies; for $\mathsf{TC}^*$
-    that does not hold, hence the condition $E \in \Tab$, and a step with
+    $t$), which $[\mathsf{TC}\,\psi](s, t)$ implies. For $\mathsf{TC}^*$
+    that does not hold, since $\mathsf{TC}^*$ holds for every object of
+    $E$: an end the rule binds in a fact atom outside the closure needs
+    nothing more; else, as $E \notin \Tab$, $E$ is not independent and
+    each of its objects plays one of its roles $\rho_1, \dots, \rho_k$ in
+    stored fact types besides its identification (implicit participation), so the end is bound
+    by $\exists \bar o\,F_{\rho}(\dots s \dots)$ for a mandatory role
+    $\rho$ or the only one, else by the union $\bigvee_i \exists \bar
+    o\,F_{\rho_i}(\dots s \dots)$ at the top of the rule (in the view a
+    lateral \texttt{UNION} subquery of the rows holding those roles); each
+    $F_{\rho_i}$ must have a rule of its own or be part of the identifier
+    of a type with a table (then the part is $\exists e\,(Q(e) \wedge
+    F_{\rho_i}(e, s))$, a row of $\tbl{t}_Q$ holding $s$ in its key), and inside a negation or an aggregate's part the union is
+    not written, so such an element has no view. A step with
     a negation would put that negation outside the closure, so its ends
     must have tables too. A negation in the step is \texttt{NOT EXISTS} in
     both parts of the recursive query (the start and the step from what is

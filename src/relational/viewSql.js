@@ -80,6 +80,22 @@ function compile(side, model, outer, counter) {
       else { ys.set(a.y, vals.get(a.v)); newYs.push(a.y) }
     }
   }
+  // A union (or of parts): the $y every part binds come from a subquery of
+  // the parts' rows (UNION), joined laterally; without new $y it is a
+  // condition, one of the parts EXISTS.
+  for (const a of atoms) {
+    if (a.t !== 'or') continue
+    const parts = (a.parts ?? []).map(p => compile(p, model, { rows, vals, ys }, counter))
+    const got = parts[0]?.newYs.filter(y => parts.every(p => p.newYs.includes(y))) ?? []
+    if (!got.length) {
+      where.push(`(${parts.map(p => (p.from.length || p.laterals.length ? `EXISTS (${selectText('1', p)})` : `(${p.where.join(' AND ') || 'TRUE'})`)).join(' OR ')})`)
+      continue
+    }
+    const alias = `u${++counter.n}`
+    const body = parts.map(p => selectText(got.map(y => `${p.ys.get(y)} AS ${q(y)}`).join(', '), p)).join(' UNION ')
+    laterals.push(sqlDialect() === 'postgresql' || !sqlDialect() ? `CROSS JOIN LATERAL (${body}) ${alias}` : `CROSS APPLY (${body}) ${alias}`)
+    for (const y of got) { ys.set(y, `${alias}.${q(y)}`); newYs.push(y) }
+  }
   for (const a of atoms) {
     if (a.t === 'opt') {
       const inner = compile(a, model, { rows, vals, ys }, counter)
@@ -99,7 +115,7 @@ function compile(side, model, outer, counter) {
       const inner = compile(a, model, { rows, vals, ys }, counter)
       where.push(inner.from.length || inner.laterals.length ? `NOT EXISTS (${selectText('1', inner)})` : `NOT (${inner.where.join(' AND ') || 'TRUE'})`)
     } else if (a.t === 'tc') where.push(closureSql(a, model, { rows, vals, ys }, counter))
-    else if (!['fact', 'const', 'bind', 'type'].includes(a.t)) no(`${a.t} in a pattern`)
+    else if (!['fact', 'const', 'bind', 'type', 'or'].includes(a.t)) no(`${a.t} in a pattern`)
   }
   return { from, where, laterals, ys, newYs, rows, vals }
 }
