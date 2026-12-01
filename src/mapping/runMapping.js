@@ -901,7 +901,7 @@ export function roundTrip(state, mapping, direction = 'forward') {
 // for it from the same key, ⟨…⟩, wherever it occurs: as the entity, as the
 // reference mode's value, and inside composite identifiers. Null when there
 // is nothing to rename.
-function surrogateRenaming(data, ev, invented) {
+export function surrogateRenaming(data, ev, invented) {
   if (!invented.length) return null
   const byVt = new Map()   // vtId → Map(original → invented)
   // The key values, each with the value type it is of: a value that is

@@ -27,7 +27,8 @@
 //   accounting, ms }, see summarise.
 
 import { worldOf, genericPopulation, genericInstance, contains, accountingSteps, isIdentifyingLink, restrictToNulls } from './accounting.js'
-import { prepareRun, executeRun } from './runMapping.js'
+import { prepareRun, executeRun, surrogateRenaming } from './runMapping.js'
+import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
 import { finiteCases } from './fold.js'
 import { expandSide, asSide, readingName, SIDES } from './mapping.js'
 import { uncoveredElements, valuesText } from './mappingIssues.js'
@@ -60,6 +61,15 @@ function namedBy(w, ruleSide) {
   }
 }
 
+// The surrogates of the starting population pops renamed to the values a run
+// back invents from their natural keys (as roundTrip compares them), so that
+// what comes back is compared up to that renaming only.
+function renamingOf(wX, pops, back) {
+  if (!back.invented?.length) return null
+  const ev = makePopulationEvaluator({ ...wX.els, ...pops, nestedEntityMappings: {}, subtypeMappings: {} })
+  return surrogateRenaming(wX.els, ev, back.invented)
+}
+
 // Whether what one rule's pattern on side X names comes back after a run
 // there and back: { ok: true } | { ok: false, reason } | { ok: null, reason }
 // (not checked).
@@ -70,7 +80,7 @@ function ruleComesBack(wX, rule, X, preps) {
   const named = namedBy(wX, rule[X])
   // A labelled null of a type with a few values (a boolean, a list): each
   // of them in turn.
-  let start, back
+  let start, back, rename
   for (const pops of finiteCases(wX, g.pops)) {
     start = { populations: {}, factPopulations: {} }
     // (A fully derived type's instances follow from what its rule reads,
@@ -83,7 +93,8 @@ function ruleComesBack(wX, rule, X, preps) {
     if (g.exceeded) start = restrictToNulls(start, g.seed)
     const there = executeRun(preps.there, pops)
     back = executeRun(preps.back, there)
-    if (!contains(wX, back, start, back.invented)) break
+    rename = renamingOf(wX, pops, back)
+    if (!contains(wX, back, start, back.invented, rename)) break
     start = null
   }
   if (!start) return { ok: true }
@@ -91,11 +102,11 @@ function ruleComesBack(wX, rule, X, preps) {
   const missing = []
   for (const id of named.factIds) {
     const part = { populations: {}, factPopulations: { [id]: start.factPopulations[id] ?? [] } }
-    if (!contains(wX, back, part, back.invented)) missing.push(readingName(wX.ctx.factById.get(id), wX.ctx))
+    if (!contains(wX, back, part, back.invented, rename)) missing.push(readingName(wX.ctx.factById.get(id), wX.ctx))
   }
   for (const id of named.typeIds) {
     const part = { populations: { [id]: start.populations[id] ?? [] }, factPopulations: {} }
-    if (!contains(wX, back, part, back.invented)) missing.push(wX.ctx.otById.get(id)?.name ?? 'an entity type')
+    if (!contains(wX, back, part, back.invented, rename)) missing.push(wX.ctx.otById.get(id)?.name ?? 'an entity type')
   }
   return { ok: false, reason: missing.length ? `${missing.slice(0, 4).join(', ')}${missing.length > 4 ? ', …' : ''} do${missing.length === 1 ? 'es' : ''} not come back` : 'what it matches does not come back' }
 }
@@ -112,7 +123,7 @@ function instanceComesBack(wX, typeId, preps) {
     if (g.exceeded) start = restrictToNulls(start, g.seed)
     const there = executeRun(preps.there, pops)
     const back = executeRun(preps.back, there)
-    if (!contains(wX, back, start, back.invented)) return { ok: false, reason: 'an instance that plays no other mapped role does not come back' }
+    if (!contains(wX, back, start, back.invented, renamingOf(wX, pops, back))) return { ok: false, reason: 'an instance that plays no other mapped role does not come back' }
   }
   return { ok: true }
 }
