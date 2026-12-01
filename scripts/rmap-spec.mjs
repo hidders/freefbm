@@ -336,9 +336,10 @@ function specOnce(state, S, { surrogates = 'never', overrides = {} } = {}) {
       if (n.t === 'exists' && n.v) types.set(n.v.id, n.v.typeId)
       if (n.t === 'agg') for (const v of n.vars ?? []) types.set(v.id, v.typeId)
       // (Nor one over such a type whose step holds a negation: its end
-      // would be bound by a copy of the step, a negation outside the closure.)
+      // would be bound by a copy of the step, a negation outside the closure;
+      // a TC* end is bound by the roles its instances play instead.)
       const stepNeg = n.t === 'tc' && JSON.stringify(n.body ?? null).includes('"t":"not"')
-      if (n.t === 'tc' && stepNeg && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)))) noView.add(f.id)
+      if (n.t === 'tc' && !n.star && stepNeg && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)))) noView.add(f.id)
       // (A TC* end over such a type needs its instances: a view lists them
       // when the rule binds the end in a fact atom outside the closure, else
       // through the roles its instances play, instancesListed; else no view.)

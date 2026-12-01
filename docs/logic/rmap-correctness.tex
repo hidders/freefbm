@@ -1159,7 +1159,11 @@ formula only when constraint accounting says it keeps $\chi$; its formula is
 then $\tau(\chi)$ up to these rewrites. A constraint $\tau$ cannot write
 (aggregates, terms not carried over yet, counts of entities with a composite
 identifier with other bounds than 0 and 1) is not carried, and the log says
-so. Property P8 of \texttt{scripts/rmap-property-check.mjs} tests
+so. Constraint accounting decides which constraints are native; one it cannot
+decide (the other side's chase does not end) is carried all the same: if it
+is native, $\tau(\chi)$ holds in every population of $T$ that is the image
+of one of $S$, so adding it changes nothing, and if not, it is needed for the
+corollary. Property P8 of \texttt{scripts/rmap-property-check.mjs} tests
 Lemma~\ref{lem:unfold} on the code: on each generated pair $(\pop_S,
 \Fwd(\pop_S))$, on mutations of either side that break only carried
 constraints, and on the pairs the runs relate, each carried constraint holds
