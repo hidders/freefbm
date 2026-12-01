@@ -32,12 +32,15 @@
 //        [TC_{$v,$w} P]($from, $to) (TC* when star): $to is reached from
 //        $from in one or more steps P from $v to $w (table rules of views;
 //        $v and $w are the step's own)
+//   { t: 'or', args: [P, …] }  P₁ ∨ P₂ ∨ …: one of the parts holds (table
+//        rules of views: the instances of a type without a table, one part
+//        per role they play, each binding the same $y)
 //
 // The checks work on the flat form of a pattern (treeToSide):
 //   side: { vars: [{ id, typeId }], atoms: [atom] }
 // with atoms fact, type, rel as above, { t: 'bind', v, y }, { t: 'const', v,
-// text }, { t: 'opt', y, vars, atoms }, { t: 'not', vars, atoms } and { t: 'tc',
-// star, from, to, self, vars, atoms }.
+// text }, { t: 'opt', y, vars, atoms }, { t: 'not', vars, atoms }, { t: 'tc',
+// star, from, to, self, vars, atoms } and { t: 'or', parts: [{ vars, atoms }] }.
 //
 // Frontier variables are named by the user (y is the name without the hat).
 // A relational atom abbreviates the encoding-B formula (Definition "relational
@@ -83,6 +86,7 @@ export function treeToSide(tree) {
       case 'opt': { const p = part(n.body); atoms.push({ t: 'opt', y: n.y ?? '', ...p }); return }
       case 'not': { const p = part(n.arg); atoms.push({ t: 'not', ...p }); return }
       case 'tc': { const p = part(n.body); atoms.push({ t: 'tc', star: !!n.star, from: n.from ?? '', to: n.to ?? '', self: n.self ?? [], ...p }); return }
+      case 'or': atoms.push({ t: 'or', parts: (n.args ?? []).map(part) }); return
       default: problems.push(`${n.t} is not allowed in a pattern`)
     }
   }
@@ -180,6 +184,10 @@ export function expandSide(side, ctx) {
         const b = { ...a, vars: inner.vars, atoms: inner.atoms }
         origin.set(b, a)
         outAtoms.push(b)
+      } else if (a.t === 'or') {
+        const b = { ...a, parts: (a.parts ?? []).map(p => expandList(p.vars, p.atoms)) }
+        origin.set(b, a)
+        outAtoms.push(b)
       } else outAtoms.push(a)
     }
     return { vars: outVars, atoms: outAtoms }
@@ -221,6 +229,7 @@ function rowsIn(node, ctx) {
   if (node.t === 'opt') return { ...node, body: rowsIn(node.body, ctx) }
   if (node.t === 'not') return { ...node, arg: rowsIn(node.arg, ctx) }
   if (node.t === 'tc') return { ...node, body: rowsIn(node.body, ctx) }
+  if (node.t === 'or') return { ...node, args: (node.args ?? []).map(a => rowsIn(a, ctx)) }
   if (node.t !== 'exists' && node.t !== 'and') return node
   const { vars, parts: raw } = scopeOf(node)
   let parts = raw.map(p => rowsIn(p, ctx))
@@ -289,6 +298,14 @@ export function frontierUse(side) {
       }
       if (a.t === 'opt') { if (a.y) get(a.y).guards++; walk(a.atoms, 'inner') }
       if (a.t === 'not') walk(a.atoms, 'negated')
+      // A union binds $y where it is when every part binds it.
+      if (a.t === 'or') {
+        const bound = (a.parts ?? []).map(p => new Set([...frontierUse({ vars: p.vars, atoms: p.atoms })].filter(([, x]) => x.top).map(([y]) => y)))
+        for (const y of new Set(bound.flatMap(b => [...b]))) {
+          if (bound.every(b => b.has(y))) get(y)[where]++
+          else get(y).inner++
+        }
+      }
     }
   }
   walk(side.atoms, 'top')
@@ -440,6 +457,9 @@ export function checkRule(rule, mapping, state, ctxs = null) {
         else if (a.t === 'tc') {
           if (!a.from || !a.to || a.self?.length !== 2) err('a transitive closure needs its two ends and its step\'s two values')
           scan(a.vars, a.atoms)
+        } else if (a.t === 'or') {
+          if ((a.parts ?? []).length < 2) err('a union needs two parts or more')
+          for (const p of a.parts ?? []) scan(p.vars, p.atoms)
         }
       }
     }
@@ -500,7 +520,10 @@ export function variableNames(side, ctx) {
   const all = []
   const collect = (vars, atoms) => {
     for (const v of vars ?? []) all.push(v)
-    for (const a of atoms ?? []) if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') collect(a.vars, a.atoms)
+    for (const a of atoms ?? []) {
+      if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') collect(a.vars, a.atoms)
+      if (a.t === 'or') for (const p of a.parts ?? []) collect(p.vars, p.atoms)
+    }
   }
   collect(side.vars, side.atoms)
   const base = (v) => compactName(ctx.otById.get(v.typeId)?.name ?? ctx.factById?.get(v.typeId)?.objectifiedName ?? '') || 'x'
@@ -579,6 +602,15 @@ export function sideTokens(side, ctx) {
       list(a.atoms)
       push(')')
       if (a.t === 'tc') { push(']', 'op'); push(`(${fvs(a.from)}, ${fvs(a.to)})`, 'fv') }
+    } else if (a.t === 'or') {
+      push('(')
+      ;(a.parts ?? []).forEach((p, i) => {
+        if (i) push(' ∨ ', 'op')
+        if (p.vars?.length) { push('∃', 'op'); push(p.vars.map(v => vname(v.id)).join(', '), 'var'); push(' (') }
+        list(p.atoms)
+        if (p.vars?.length) push(')')
+      })
+      push(')')
     }
   }
   const list = (atoms) => (atoms ?? []).forEach((a, i) => { if (i) push(' ∧ ', 'op'); atom(a) })
@@ -648,6 +680,7 @@ export function patternElements(tree) {
       case 'opt': walk(n.body); return
       case 'not': walk(n.arg); return
       case 'tc': walk(n.body); return
+      case 'or': for (const a of n.args ?? []) walk(a); return
       default:
         // A flat side (older form) lists its atoms.
         if (Array.isArray(n.atoms)) for (const a of n.atoms) walk(a)

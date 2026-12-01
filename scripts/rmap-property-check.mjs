@@ -1795,7 +1795,7 @@ function viewRowsCheck(st, T, db) {
     if (/_rec\]?\(/.test(ms.view)) pgStats.rec++; else pgStats.tsql++
     const body = ms.view.replace(/^--.*\n/, '').replace(/^CREATE VIEW \S+ AS\n/, '').replace(/;\s*$/, '')
       .replace(/NVARCHAR\(MAX\)/g, 'text').replace(/^(\s*)WITH /, '$1WITH RECURSIVE ').replace(/CAST\(1 AS BIT\)/g, 'TRUE').replace(/CAST\(0 AS BIT\)/g, 'FALSE')
-      .replace(/\[([^\]]+)\]/g, '"$1"')
+      .replace(/\[([^\]]+)\]/g, '"$1"').replace(/CROSS APPLY \(/g, 'CROSS JOIN LATERAL (')
     const r2 = psqlQuery(db, `CREATE OR REPLACE FUNCTION charindex(a text, b text) RETURNS int AS $$ SELECT strpos(b, a) $$ LANGUAGE sql;\nSELECT ${cols.map(c => `"${c}"`).join(', ')} FROM (${body}) v;`)
     if (!r2.ok) { out.push({ prop: 'P5', text: `SQL Server's view ${t.name} can't be read (in PostgreSQL): ${r2.err}` }); continue }
     const got2 = new Set(r2.rows.map(r => JSON.stringify(r.map(norm))))

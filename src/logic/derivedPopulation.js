@@ -606,6 +606,22 @@ export function makePopulationEvaluator(rawData) {
           }
           return
         }
+        // A union every part of which binds an open variable: the values
+        // its parts give it (each part solved on its own).
+        for (const w of open) {
+          const u = conjuncts.find(c => c.t === 'or' && c.args.every(p => JSON.stringify(p).includes(`"${w.id}"`)))
+          if (!u) continue
+          const cells = new Map()
+          for (const p of u.args) {
+            let body = p
+            const pvs = [w]
+            while (body.t === 'exists') { pvs.push({ id: body.v.id, typeIds: [body.v.typeId] }); body = body.body }
+            for (const e of solve(body, pvs, env, 0, [w.id])) if (e.has(w.id)) cells.set(e.get(w.id).key, e.get(w.id).cell)
+            if (state.failure) return
+          }
+          for (const [key, cell] of cells) go(new Map(env).set(w.id, { cell, key, typeIds: w.typeIds }))
+          return
+        }
         if (openTypes) {
           for (const w of open) {
             if (!openTypes.has(w.typeIds[0])) continue

@@ -569,24 +569,45 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   // An end of a closure whose type has no table of its own is bound by a
   // step out of it (or into it), which the closure implies: ∃w' step(s, w'),
   // ∃v' step(v', t). TC* holds for every instance as well: an end the rule
-  // binds elsewhere needs nothing more, else it is bound by the one role
-  // every instance plays (a mandatory role, or the only role the type plays
-  // besides its identification: it is not independent, as it has no table);
-  // without one the instances are those of several roles, a union no view
-  // pattern writes.
+  // binds elsewhere needs nothing more, else it is bound by the roles the
+  // type's instances play (it has no table, so it is not independent and
+  // each instance plays one of its roles besides its identification): a
+  // mandatory role, else the only one, else one of them, a union (an or of
+  // one part per role, at the top of the rule).
   let endN = 0
   const ends = []   // { atom, grp }
+  const unions = []   // [atom per role], each binding an end
   const boundBy = (g) => (g == null ? frag.atoms : typeof g === 'number' ? negs[g]?.atoms : String(g).startsWith('a') ? aggs[Number(String(g).slice(1))]?.atoms : null) ?? []
   const boundElsewhere = (arg, g) => [...boundBy(null), ...(g == null ? [] : boundBy(g))]
     .some(a => a.t === 'fact' && a.args.includes(arg) && atomics.facts.get(a.factId)?.length)
-  const everyInstancePlays = (typeId) => {
-    const own = new Set((schemeParts(typeId, ctxX, els) ?? []).map(p => `${p.factId}#${p.entityRoleIndex}`))
+  // The roles an instance of a type without a table may play: those of
+  // stored fact types, besides its own identification (a fully derived fact
+  // type's rows come from the stored ones), each with a rule of its own or
+  // in the identifier of a type with one (a part of its key).
+  const instanceRoles = (t) => {
+    const own = new Set((schemeParts(t.id, ctxX, els) ?? []).map(p => `${p.factId}#${p.entityRoleIndex}`))
     const roles = []
     for (const f of ctxX.factById.values()) f.roles.forEach((r, i) => {
-      if (r.objectTypeId === typeId && !own.has(`${f.id}#${i}`) && !f._link) roles.push({ f, i, r })
+      if (r.objectTypeId === t.id && !own.has(`${f.id}#${i}`) && !f._link && f.derivation !== 'derived') roles.push({ f, i, r })
     })
-    const pick = roles.find(x => x.r.mandatory) ?? (roles.length === 1 ? roles[0] : null)
-    return pick && pick.f.derivation !== 'derived' && atomics.facts.get(pick.f.id)?.length ? pick : null
+    const partOf = (x) => { const d = x.f.roles.length === 2 && ident(x.f.id, x.i); return d && atomics.types.get(x.f.roles[d.e].objectTypeId)?.length ? d : null }
+    for (const x of roles) if (!atomics.facts.get(x.f.id)?.length && !partOf(x)) throw new FoldError(`its reflexive closure (TC*) is over ${t.name}, which has no table of its own, and no mapping rule maps ${readingName(x.f, ctxX)} on its own`)
+    if (!roles.length) throw new FoldError(`its reflexive closure (TC*) is over ${t.name}, which has no table of its own and plays no role`)
+    for (const x of roles) x.part = atomics.facts.get(x.f.id)?.length ? null : partOf(x)
+    const m = roles.find(x => x.r.mandatory)
+    return m ? [m] : roles
+  }
+  // The atoms saying that arg plays the role (a part of a key: the row of
+  // the type it identifies).
+  const playing = (arg, { f, i, part }) => {
+    const args = f.roles.map((r, k) => {
+      if (k === i) return arg
+      const id = `${arg}~p${++endN}`
+      varType.set(id, r.objectTypeId)
+      innerVars.add(id)
+      return id
+    })
+    return [{ t: 'fact', factId: f.id, args }, ...(part ? [{ t: 'type', typeId: f.roles[part.e].objectTypeId, arg: args[part.e] }] : [])]
   }
   for (const c of tcs) c.args.forEach((arg, k) => {
     const t = ctxX.otById.get(varType.get(arg))
@@ -594,15 +615,10 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     if (slotsOf(arg).length !== 1) throw new FoldError(`its transitive closure is over ${t.name}, which has a composite identifier and no table of its own`)
     if (c.star) {
       if (boundElsewhere(arg, c.parent)) return
-      const pl = everyInstancePlays(t.id)
-      if (!pl) throw new FoldError(`its reflexive closure (TC*) is over ${t.name}, which has no table of its own and no role every instance plays`)
-      const args = pl.f.roles.map((r, i) => {
-        if (i === pl.i) return arg
-        const id = `${arg}~p${++endN}`
-        varType.set(id, r.objectTypeId)
-        return id
-      })
-      ends.push({ atom: { t: 'fact', factId: pl.f.id, args }, grp: c.parent })
+      const roles = instanceRoles(t)
+      if (roles.length === 1) { for (const atom of playing(arg, roles[0])) ends.push({ atom, grp: c.parent }); return }
+      if (c.parent != null) throw new FoldError(`its reflexive closure (TC*) is over ${t.name}, which has no table of its own, inside a negation or an aggregate`)
+      unions.push(roles.map(x => playing(arg, x)))
       return
     }
     const ren = new Map(c.vars.map(v => [v.id, `${v.id}~e${++endN}`]))
@@ -621,6 +637,13 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   })
   const endsOf = (g) => ends.filter(e => e.grp === g).map(e => e.atom)
   for (const a of [...frag.atoms, ...endsOf(null)]) if (a.t !== 'not' && a.t !== 'tc') doAtom(a)
+  // The unions (at the top): each part a group u<k>:<j> of its own; the end
+  // it binds is then not named by its type's own rule.
+  unions.forEach((alts, k) => alts.forEach((atoms, j) => {
+    grp = `u${k}:${j}`
+    atoms.forEach(doAtom)
+    grp = null
+  }))
   named([...frag.roots, ...frag.vars])
   negs.forEach((n, i) => {
     grp = i
@@ -910,6 +933,9 @@ function finishOther(parts, S, frontier, ctx, forView = false, wanted = []) {
   // it; a closure's step (c<i>) is its atom's.
   const aggGroups = all.filter(g => typeof g === 'string' && g.startsWith('a'))
   const tcGroups = all.filter(g => typeof g === 'string' && /^c\d+$/.test(g))
+  // A union (groups u<k>:<j>): an or of one part per group.
+  const unionGroups = all.filter(g => typeof g === 'string' && /^u\d+:\d+$/.test(g))
+  const unionsOf = [...new Set(unionGroups.map(g => g.split(':')[0]))]
   const strip = ({ grp, ...a }) => a
   // A closure's step with the negations in it (c<i>n<j>): a variable is
   // the step's when only the step and its negations use it, and not one
@@ -922,7 +948,8 @@ function finishOther(parts, S, frontier, ctx, forView = false, wanted = []) {
   })
   return {
     vars: vars.filter(v => !all.some(g => local(v, g)) && !tcGroups.some(g => inFamily(v, g))),
-    atoms: [...atoms.filter(a => a.grp == null), ...groups.map(g => ({ t: 'not', _g: g, vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }))],
+    atoms: [...atoms.filter(a => a.grp == null), ...groups.map(g => ({ t: 'not', _g: g, vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) })),
+      ...unionsOf.map(u => ({ t: 'or', parts: unionGroups.filter(g => g.startsWith(`${u}:`)).map(g => ({ vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) })) }))],
     ...(aggGroups.length ? { aggs: Object.fromEntries(aggGroups.map(g => [g, { vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }])) } : {}),
     ...(tcGroups.length ? { tcs: Object.fromEntries(tcGroups.map(g => [g, stepOf(g)])) } : {}),
   }
@@ -1051,6 +1078,7 @@ export function sideToTree(side) {
     if (a.t === 'const') return { t: 'vcmp', op: '≈', left: { t: 'var', id: a.v }, right: { t: 'const', text: a.text } }
     if (a.t === 'not') return { t: 'not', arg: sideToTree(a) }
     if (a.t === 'tc') return { t: 'tc', star: !!a.star, from: a.from, to: a.to, self: a.self, body: sideToTree(a) }
+    if (a.t === 'or') return { t: 'or', args: a.parts.map(sideToTree) }
     return a
   }
   const body = side.atoms.length === 1 ? node(side.atoms[0]) : { t: 'and', args: side.atoms.map(node) }
