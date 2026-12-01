@@ -104,12 +104,17 @@ function compile(side, model, outer, counter) {
   return { from, where, laterals, ys, newYs, rows, vals }
 }
 
+// SQL Server: the recursive queries of the view being written, put in a
+// WITH at its top (T-SQL has no WITH inside a subquery).
+let tsqlCtes = null
+
 // A closure [TC_{$v,$w} step]($from, $to) as a condition: $to is reached
 // from $from, by a recursive query of what $from reaches (UNION stops on
 // cycles), started at $from (PostgreSQL); Oracle cannot correlate a WITH
 // with the outer query, so its closure starts at every row, keeps where it
-// started, and stops on cycles with CYCLE. TC* also holds when the ends are
-// the same.
+// started, and stops on cycles with CYCLE; SQL Server's does the same at the
+// top of the view and keeps the path it took instead (it has no CYCLE). TC*
+// also holds when the ends are the same.
 function closureSql(a, model, outer, counter) {
   // (Over objects with a composite identifier each end and value is a list
   // of $y, one per part: the recursion carries one column per part.)
@@ -118,9 +123,11 @@ function closureSql(a, model, outer, counter) {
   const ss = froms.map(y => outer.ys.get(y)), ts = tos.map(y => outer.ys.get(y))
   if (ss.some(x => !x) || ts.some(x => !x)) no(`the ends of a transitive closure (${froms.map(y => `$${y}`).join(', ')}; ${tos.map(y => `$${y}`).join(', ')}) are not given by the query`)
   const [yvs, yws] = (a.self ?? []).map(list)
-  const name = `tc${++counter.n}`
-  const ora = sqlDialect() === 'oracle'
-  if (sqlDialect() === 'sqlserver') no('a transitive closure in a SQL Server view')
+  const tsql = sqlDialect() === 'sqlserver'
+  if (tsql && !tsqlCtes) no('a transitive closure here in a SQL Server query')
+  const name = tsql ? `tc${tsqlCtes.length + 1}` : `tc${++counter.n}`
+  // (Both start at every row and keep where they started.)
+  const ora = sqlDialect() === 'oracle' || tsql
   const n = yvs.length
   const rs = yvs.map((_, i) => (n === 1 ? 'r' : `r${i + 1}`))
   const sc = yvs.map((_, i) => (n === 1 ? 's' : `s${i + 1}`))
@@ -138,7 +145,23 @@ function closureSql(a, model, outer, counter) {
   const base = step(false), rec = step(true)
   const eq = (xs, cols) => xs.map((x, i) => `${name}.${cols[i]} = ${x}`).join(' AND ')
   let reach
-  if (ora) {
+  if (tsql) {
+    for (const m of `${base.sql} ${rec.sql}`.matchAll(/\b([a-z]+\d+)\./g)) if (![...base.inner.from, ...rec.inner.from].some(f => f === m[1] || f.endsWith(` ${m[1]}`))) no('SQL Server cannot use a parameter of a transitive closure from outside it')
+    if (rec.inner.laterals.length) no('an optional part in the step of a transitive closure in SQL Server')
+    // The path: the values reached so far, so a step never goes back to one.
+    const key = (xs) => xs.map(x => `CAST(${x} AS NVARCHAR(MAX))`).join(", '/', ")
+    const wsOf = (st) => yws.map(y => st.inner.ys.get(y))
+    const path = `${name}_path`
+    const withPath = (st, fromTc) => {
+      const ws = wsOf(st)
+      const p = fromTc ? `CAST(CONCAT(${name}.${path}, ${key(ws)}, '|') AS NVARCHAR(MAX))` : `CAST(CONCAT('|', ${key(ws)}, '|') AS NVARCHAR(MAX))`
+      const inner = fromTc ? { ...st.inner, where: [...st.inner.where, `CHARINDEX(CONCAT('|', ${key(ws)}, '|'), ${name}.${path}) = 0`] } : st.inner
+      const what = [...(fromTc ? sc.map(c => `${name}.${c}`) : yvs.map(y => st.inner.ys.get(y))), ...ws, `${p} AS ${path}`]
+      return selectText(what.join(', '), inner)
+    }
+    tsqlCtes.push(`${name}(${[...sc, ...rs, path].join(', ')}) AS (${withPath(base, false)} UNION ALL ${withPath(rec, true)})`)
+    reach = `EXISTS (SELECT 1 FROM ${name} WHERE ${eq(ss, sc)} AND ${eq(ts, rs)})`
+  } else if (ora) {
     for (const m of `${base.sql} ${rec.sql}`.matchAll(/\b([a-z]+\d+)\./g)) if (![...base.inner.from, ...rec.inner.from].some(f => f === m[1] || f.endsWith(` ${m[1]}`))) no('Oracle cannot use a parameter of a transitive closure from outside it')
     reach = `EXISTS (WITH ${name}(${[...sc, ...rs].join(', ')}) AS (${base.sql} UNION ALL ${rec.sql}) CYCLE ${[...sc, ...rs].join(', ')} SET ${name}_cycle TO 1 DEFAULT 0 SELECT 1 FROM ${name} WHERE ${eq(ss, sc)} AND ${eq(ts, rs)})`
   } else reach = `EXISTS (WITH RECURSIVE ${name}(${rs.join(', ')}) AS (${base.sql} UNION ${rec.sql}) SELECT 1 FROM ${name} WHERE ${eq(ts, rs)})`
@@ -267,6 +290,7 @@ function viewsWith(state, model, typeSql, bases) {
       if (key.has(id)) continue
       if (r.mode === 'derived') derivedCols.add(id); else semiCols.set(id, r)
     }
+    tsqlCtes = sqlDialect() === 'sqlserver' ? [] : null
     const res = { kind: 'base', baseName: `${t.name}_base`, view: null, derivedCols, semiCols: new Set(semiCols.keys()), uses: new Set(), baseUses: new Set(), agreement: [], error: null }
     try {
       if (!t.pk?.length) no(`${t.name} has no primary key`)
@@ -367,6 +391,13 @@ function viewsWith(state, model, typeSql, bases) {
         const list = t.columns.map(c => `${sel.get(c.fact.id) ?? typed(c)} AS ${q(c.name)}`)
         res.view = `CREATE VIEW ${q(t.name)} AS\n  SELECT ${list.join(', ')}\n  FROM ${fromB}${joins.map(j => `\n  ${j}`).join('')};`
       }
+      // SQL Server: its recursive queries at the top of the view. A query
+      // of a view can't say OPTION (MAXRECURSION 0): one that reads it says
+      // so when a path is over 100 steps.
+      if (tsqlCtes?.length) {
+        if (res.agreement.length) no('a semi-derived column with a transitive closure in SQL Server')
+        res.view = res.view.replace(/^CREATE VIEW (\S+) AS\n  /, (m, nm) => `-- Recursive: query it with OPTION (MAXRECURSION 0) when a path may be longer than 100 steps.\nCREATE VIEW ${nm} AS\n  WITH ${tsqlCtes.join(',\n  ')}\n  `)
+      }
       if (sqlDialect() === 'sqlserver') res.view = tsqlBooleans(res.view)
       res.uses.delete(t.id)
       res.baseUses.delete(t.id)
@@ -374,7 +405,7 @@ function viewsWith(state, model, typeSql, bases) {
       if (!(err instanceof Unsupported)) throw err
       res.error = err.message
       res.kind = 'table'
-    }
+    } finally { tsqlCtes = null }
     out.set(t.id, res)
   }
   return out

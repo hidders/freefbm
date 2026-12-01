@@ -88,6 +88,7 @@ const { exportPostgresDdl } = await load('/src/relational/ddlExport.js')
 const { populationSql } = await load('/src/relational/populationSql.js')
 const { relationalModel } = await load('/src/relational/relationalModel.js')
 const { tableViews } = await load('/src/relational/viewSql.js')
+const { withDialect } = await load('/src/relational/sqlNames.js')
 const { tableShape, tableRecords } = await load('/src/relational/records.js')
 const { identifiedRoles } = await load('/src/utils/independence.js')
 const spec = await load('/scripts/rmap-spec.mjs')
@@ -1699,6 +1700,7 @@ function viewRowsCheck(st, T, db) {
   const out = []
   const model = relationalModel(st, T)
   const views = tableViews(st, model, () => 'text')
+  const tsqlViews = withDialect('sqlserver', () => tableViews(st, model, () => 'text'))
   const norm = (v) => {
     if (v == null || v === '') return ''
     const s = String(v)
@@ -1718,9 +1720,23 @@ function viewRowsCheck(st, T, db) {
     const got = new Set(res.rows.map(r => JSON.stringify(r.map(norm))))
     const missing = [...want].filter(x => !got.has(x)), extra = [...got].filter(x => !want.has(x))
     if (missing.length || extra.length) out.push({ prop: 'P5', text: `the view ${t.name} gives other rows than FreeFBM derives (${cols.join(', ')}): ${missing.length ? `missing ${missing.slice(0, 2).join(' ')}` : ''}${extra.length ? ` extra ${extra.slice(0, 2).join(' ')}` : ''}` })
+    // SQL Server's view of a transitive closure (a recursive WITH at its top
+    // that keeps the path it took), read by PostgreSQL: the same rows.
+    const ms = tsqlViews.get(id)
+    if (!ms?.view || !/WITH tc\d+\(/.test(ms.view) || /OUTER APPLY|TOP 1/.test(ms.view)) continue
+    pgStats.tsql++
+    const body = ms.view.replace(/^--.*\n/, '').replace(/^CREATE VIEW \S+ AS\n/, '').replace(/;\s*$/, '')
+      .replace(/NVARCHAR\(MAX\)/g, 'text').replace(/^(\s*)WITH tc/, '$1WITH RECURSIVE tc').replace(/CAST\(1 AS BIT\)/g, 'TRUE').replace(/CAST\(0 AS BIT\)/g, 'FALSE')
+      .replace(/\[([^\]]+)\]/g, '"$1"')
+    const r2 = psqlQuery(db, `CREATE OR REPLACE FUNCTION charindex(a text, b text) RETURNS int AS $$ SELECT strpos(b, a) $$ LANGUAGE sql;\nSELECT ${cols.map(c => `"${c}"`).join(', ')} FROM (${body}) v;`)
+    if (!r2.ok) { out.push({ prop: 'P5', text: `SQL Server's view ${t.name} can't be read (in PostgreSQL): ${r2.err}` }); continue }
+    const got2 = new Set(r2.rows.map(r => JSON.stringify(r.map(norm))))
+    const missing2 = [...want].filter(x => !got2.has(x)), extra2 = [...got2].filter(x => !want.has(x))
+    if (missing2.length || extra2.length) out.push({ prop: 'P5', text: `SQL Server's view ${t.name} gives other rows than FreeFBM derives (${cols.join(', ')}): ${missing2.length ? `missing ${missing2.slice(0, 2).join(' ')}` : ''}${extra2.length ? ` extra ${extra2.slice(0, 2).join(' ')}` : ''}` })
   }
   return out
 }
+const pgStats = { tsql: 0 }
 const NUMERIC = /^[+-]?(\d+\.?\d*|\.\d+)$/
 function psqlQuery(db, sql) {
   const p = pgStart()
@@ -1869,6 +1885,7 @@ for (let run = 0; run < RUNS; run++) {
 console.log(`\n${RUNS} schemas (seeds ${SEED}–${SEED + RUNS - 1}), ${MUTATIONS} mutations each side, ${((Date.now() - t0) / 1000).toFixed(1)} s${gaps ? `; ${gaps} left out (generated population not legal)` : ''}`)
 if (scopeStats.viewTypes || Object.keys(scopeStats.out).length) console.log(`P6/P7 (shrinking included): ${scopeStats.viewTypes} checks with view types (${scopeStats.viewSubs ?? 0} with view types of view types, ${scopeStats.storedSubs ?? 0} with stored subtypes of view types), ${scopeStats.semi} with semi-derived fact types, ${scopeStats.semiTypes} with semi-derived subtypes, ${scopeStats.overDerived} with a mandatory role or two uniqueness constraints on a derived fact type, ${scopeStats.aggs} with aggregates (${scopeStats.aggViews} as computed columns), ${scopeStats.tcs} with closures (${scopeStats.tcViews} as recursive views; ${scopeStats.tcNegs ?? 0} with a negation in a step, ${scopeStats.tcNegViews ?? 0} as views; ${scopeStats.tcComp ?? 0} over composite identifiers, ${scopeStats.tcCompViews ?? 0} as views), ${scopeStats.recs} with self-reading semi-derived rules (${scopeStats.recViews} as recursive views), ${scopeStats.ownNested ?? 0} with objectified fact types with an identifier of their own, ${scopeStats.objSubs ?? 0} with subtypes of objectified fact types (${scopeStats.objSubsRest ?? 0} of ones with an identifier of their own or that are subtypes), ${scopeStats.objAsSub ?? 0} with objectified fact types as subtypes; out of scope: ${Object.entries(scopeStats.out).map(([k, n]) => `${n} (${k})`).join(', ') || 'none'}`)
 if (p8Stats.pairs) console.log(`P8: ${p8Stats.pairs} pairs, ${p8Stats.skipped} left out (breaking a constraint that is not carried), ${p8Stats.compared} carried constraints compared, ${p8Stats.broken} of them broken in S${p8Stats.noViews ? `; ${p8Stats.noViews} schemas with derived elements without a view: ${p8Stats.unfolded} constraints carried unfolded, ${p8Stats.uncarried} not` : ''}`)
+if (pgStats.tsql) console.log(`P5: ${pgStats.tsql} SQL Server closure views run (rewritten for PostgreSQL)`)
 if (!firsts.size) console.log('No failures.')
 for (const [prop, f] of firsts) {
   const small = prop === 'crash' || !SHRINK ? { d: f.d, pop: f.pop } : shrink(f.d, f.pop, f.seed, prop)
