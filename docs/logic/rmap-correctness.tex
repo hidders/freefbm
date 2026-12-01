@@ -1712,7 +1712,10 @@ the columns $s_X$.
 The row exists by the foreign key, and is unique because $s_X$ is the primary
 key; ``innermost first'' terminates by acyclic identification (a part's
 surrogate occurs in $\Key_X$ only for a part below $X$). This is what the
-property tests' round-based renaming of invented surrogates does.
+property tests' round-based renaming of invented surrogates does, and the
+equivalence summary compares what comes back after a run there and back up
+to it (\texttt{surrogateRenaming}), not with surrogates as wildcards, which
+would let a row come back with another row's surrogate.
 
 \begin{theorem}[Surrogates]
 \label{thm:surrogates}

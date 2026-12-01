@@ -1337,8 +1337,10 @@ function rangeViolations(key, w, fresh, match) {
 const IDENTIFIED = 'It holds by how instances are identified (reference schemes), so no population can break it.'
 
 // Whether population b has every instance and fact of a. Instances of types
-// whose surrogates b invented (and their reference values) match any.
-export function contains(w, b, a, invented = []) {
+// whose surrogates b invented (and their reference values) are compared up to
+// the renaming `rename` gives, else match any.
+const WILD = '\u0000*\u0000'   // a wild part of a key (contains)
+export function contains(w, b, a, invented = [], rename = null) {
   const wild = new Set()
   for (const { typeId } of invented) {
     wild.add(typeId)
@@ -1346,28 +1348,47 @@ export function contains(w, b, a, invented = []) {
     if (sch?.kind === 'refMode') wild.add(sch.rm.vtId)
     for (const [sub, sups] of w.supers) if (sups.includes(typeId)) wild.add(sub)
   }
-  // A cell's key with the wild parts (also inside composite identifiers) as *.
-  const kw = (c, typeId, depth = 0) => {
-    if (wild.has(typeId)) return '*'
-    // (A table keyed by another table's invented surrogate, a subtype's.)
+  // A cell's key with the wild parts (also inside composite identifiers) as
+  // *. With `rename` (surrogateRenaming of a's population), a surrogate of a
+  // whose natural key is known is the value the run invents from that key,
+  // compared exactly, and b's cells are taken as they are: the comparison is
+  // up to the renaming of surrogates that the natural keys give, so a row
+  // that comes back with another row's surrogate does not count (in every
+  // column holding it, a subtype's table too). Without a natural key the
+  // part stays *.
+  const kw = (c, typeId, side, depth = 0) => {
     const own = schemeOf(typeId, w.els)
-    if (own?.kind === 'refMode' && wild.has(own.rm.vtId)) return '*'
-    const sch = depth < 4 && Array.isArray(c) ? schemeOf(typeId, w.els) : null
-    if (sch?.kind === 'composite') return `[${c.map((x, i) => kw(x, playerOf(w, sch.parts[i]?.factId, sch.parts[i]?.roleIndex), depth + 1)).join(',')}]`
+    if (wild.has(typeId) || (own?.kind === 'refMode' && wild.has(own.rm.vtId))) {
+      if (!rename) return WILD
+      if (side === 'b') return keyOf(c)
+      const r = typeof c === 'string' ? rename(c, typeId) : c
+      return r !== c ? keyOf(r) : WILD
+    }
+    const sch = depth < 4 && Array.isArray(c) ? own : null
+    if (sch?.kind === 'composite') return `[${c.map((x, i) => kw(x, playerOf(w, sch.parts[i]?.factId, sch.parts[i]?.roleIndex), side, depth + 1)).join(',')}]`
     return keyOf(c)
   }
+  // Whether some key of b matches a's key ks (a list of parts, * any).
+  const matcher = (bKeys) => {
+    const exact = new Set(bKeys.map(k => JSON.stringify(k)))
+    return (ks) => {
+      if (!ks.some(k => k.includes(WILD))) return exact.has(JSON.stringify(ks))
+      const re = ks.map(k => (k.includes(WILD) ? new RegExp(`^${k.split(WILD).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's') : null))
+      return bKeys.some(bk => bk.length === ks.length && bk.every((x, i) => (re[i] ? re[i].test(x) : x === ks[i])))
+    }
+  }
   for (const [id, cells] of Object.entries(a.populations)) {
-    if (wild.has(id)) continue
+    if (wild.has(id) && !rename) continue
     const sch = schemeOf(id, w.els)
-    if (sch?.kind === 'refMode' && wild.has(sch.rm.vtId)) { if (cells.length && !(b.populations[id] ?? []).length) return false; continue }
-    const have = new Set((b.populations[id] ?? []).map(c => kw(c, id)))
-    if (cells.some(c => !have.has(kw(c, id)))) return false
+    if (!rename && sch?.kind === 'refMode' && wild.has(sch.rm.vtId)) { if (cells.length && !(b.populations[id] ?? []).length) return false; continue }
+    const has = matcher((b.populations[id] ?? []).map(c => [kw(c, id, 'b')]))
+    if (cells.some(c => !has([kw(c, id, 'a')]))) return false
   }
   for (const [id, tuples] of Object.entries(a.factPopulations)) {
     const f = w.ctx.factById.get(id)
-    const k = (t) => JSON.stringify(t.map((c, i) => kw(c, f?.roles[i]?.objectTypeId)))
-    const have = new Set((b.factPopulations[id] ?? []).map(k))
-    if (tuples.some(t => !have.has(k(t)))) return false
+    const k = (t, side) => t.map((c, i) => kw(c, f?.roles[i]?.objectTypeId, side))
+    const has = matcher((b.factPopulations[id] ?? []).map(t => k(t, 'b')))
+    if (tuples.some(t => !has(k(t, 'a')))) return false
   }
   return true
 }
