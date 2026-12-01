@@ -317,8 +317,10 @@ export function withInheritedIdentifiers(state, schemaIds) {
   // pops: { populations, factPopulations } of the copy, for the elements of
   // one schema (a run's result). Gives them in the own cells, with the
   // subtypeMappings of the links made inheriting.
-  const back = (pops) => {
-    const P = pops.populations ?? {}, F = pops.factPopulations ?? {}
+  // The own cells of the copy's cells, given the copy's identifying facts
+  // (F): { backOf(typeId, cell) → [own cells], ownOf, ownsOf }.
+  const cellsBack = (pops) => {
+    const F = pops.factPopulations ?? {}
     const toOwn = new Map()   // holder → Map(key of canon → own cell)
     for (const [id, o] of own) {
       const m = new Map()
@@ -370,6 +372,11 @@ export function withInheritedIdentifiers(state, schemaIds) {
         m.set(k, [...(m.get(k) ?? []), ...parts])
       })
     }
+    return { backOf, ownOf, ownsOf }
+  }
+  const back = (pops) => {
+    const P = pops.populations ?? {}, F = pops.factPopulations ?? {}
+    const { backOf, ownOf, ownsOf } = cellsBack(pops)
     const identifying = new Set([...own.values()].flatMap(o => o.parts.map(p => p.factId)))
     const populations = {}, factPopulations = {}, subtypeMappings = {}, nestedEntityMappings = {}
     let dropped = 0
@@ -463,5 +470,5 @@ export function withInheritedIdentifiers(state, schemaIds) {
     return { populations, factPopulations, subtypeMappings, nestedEntityMappings, dropped }
   }
 
-  return { state: newState, back, own }
+  return { state: newState, back, cellsBack, own }
 }

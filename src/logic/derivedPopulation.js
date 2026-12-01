@@ -29,6 +29,20 @@ import { makeTermEvaluator, valueText } from './dataOperators.js'
 import { SUBJECT, directSupertypes, checkRule, upgradeRule, typeGraph, atomFact, referenceParts } from './derivationRule.js'
 import { checkFactRule, factRuleParts } from './factDerivation.js'
 import { isFormulaConstraint, checkFormulaConstraint } from './formulaConstraint.js'
+import { withInheritedIdentifiers } from '../mapping/inheritedIdentifiers.js'
+
+// A subtype with a preferred identifier of its own holds its instances as
+// cells of that identifier, and subtypeMappings say which supertype instance
+// each is; a rule that reads such a subtype's variable at a role of its
+// supertype (or the other way round) compares cells of two identifiers. The
+// rules are evaluated, as runs and accounting do, on the copy in which the
+// subtype inherits its supertype's identifier (mapping/inheritedIdentifiers.js),
+// and what they derive is turned back into the own cells. Null when no
+// subtype link has an identifier of its own below it.
+function ownIdentified(data) {
+  if (!(data.subtypes ?? []).some(s => s.inheritsPreferredIdentifier === false)) return null
+  return withInheritedIdentifiers(data, [...new Set((data.objectTypes ?? []).map(o => o.schemaId))])
+}
 
 // The ids of the variables a transitive closure's body refers to, other than
 // its own two: the parameters its steps depend on.
@@ -1025,6 +1039,25 @@ export function makePopulationEvaluator(rawData) {
   return { data, population, derived, derivedFact, factTuples, storedTuples, keyOf, ctx, queryResult, closedFormula }
 }
 
+// The population a derived type's or fact type's rule gives (as ev.derived
+// and ev.derivedFact do), in the cells of the data: evaluated on the copy
+// when a subtype with an identifier of its own is about (ownIdentified),
+// and turned back into its own cells.
+export function derivedInOwnCells(data, id) {
+  const T = ownIdentified(data)
+  const ev = makePopulationEvaluator(T ? T.state : data)
+  const fact = (data.facts ?? []).find(f => f.id === id)
+  const r = fact ? ev.derivedFact(id) : ev.derived(id)
+  if (!T || r.error) return r
+  const { backOf } = T.cellsBack(T.state)
+  if (!fact) {
+    const instances = r.instances.flatMap(c => backOf(id, c))
+    return { ...r, instances, keys: new Set(instances.map(keyOf)) }
+  }
+  const tuples = r.tuples.flatMap(t => t.reduce((acc, c, i) => acc.flatMap(a => backOf(fact.roles[i].objectTypeId, c).map(x => [...a, x])), [[]]))
+  return { ...r, tuples, keys: new Set(tuples.map(t => JSON.stringify(t.map(keyOf)))) }
+}
+
 // The data with the populations of derived types and fact types replaced by
 // their computed ones (left as stored when a rule can't be evaluated), and the
 // objects that derived fact types compute added to the populations of their
@@ -1035,6 +1068,22 @@ export function withDerivedPopulations(data, report = null) {
   const derivedTypes = (data.objectTypes ?? []).filter(o => o.derivation === 'derived')
   const derivedFacts = (data.facts ?? []).filter(f => f.derivation === 'derived')
   if (!derivedTypes.length && !derivedFacts.length) return data
+  const T = ownIdentified(data)
+  if (T) {
+    // On the copy, then back: the derived elements' populations (and the
+    // value types computed values join) in the own cells.
+    const r = withDerivedPopulations(T.state, report)
+    const b = T.back(r)
+    const base = canonicalizePopulationData(data)
+    const values = new Set((data.objectTypes ?? []).filter(o => o.kind === 'value').map(o => o.id))
+    const populations = { ...(base.populations ?? {}) }, factPopulations = { ...(base.factPopulations ?? {}) }
+    for (const o of derivedTypes) { if (b.populations[o.id]?.length) populations[o.id] = b.populations[o.id]; else delete populations[o.id] }
+    for (const id of values) if (b.populations[id]) populations[id] = b.populations[id]
+    for (const f of derivedFacts) { if (b.factPopulations[f.id]?.length) factPopulations[f.id] = b.factPopulations[f.id]; else delete factPopulations[f.id] }
+    const subtypeMappings = { ...(base.subtypeMappings ?? {}) }
+    for (const st of data.subtypes ?? []) if (derivedTypes.some(o => o.id === st.subId) && b.subtypeMappings[st.id]) subtypeMappings[st.id] = b.subtypeMappings[st.id]
+    return { ...base, populations, factPopulations, subtypeMappings }
+  }
   const ev = makePopulationEvaluator(data)
   const populations = { ...(ev.data.populations ?? {}) }
   const factPopulations = { ...(ev.data.factPopulations ?? {}) }
@@ -1066,6 +1115,8 @@ export function withDerivedPopulations(data, report = null) {
 // Population issues of semi-derived types: instances the rule derives that
 // the stored population lacks.
 export function semiDerivedPopulationIssues(data) {
+  const T = ownIdentified(data)
+  if (T) data = T.state
   const semi = (data.objectTypes ?? []).filter(o => o.derivation === 'semiDerived' && o.derivationRule)
   if (!semi.length) return []
   const ev = makePopulationEvaluator(data)
@@ -1089,6 +1140,8 @@ export function semiDerivedPopulationIssues(data) {
 // which a term has no value, and, for semi-derived ones, derived facts that
 // the stored population lacks.
 export function derivedFactPopulationIssues(data) {
+  const T = ownIdentified(data)
+  if (T) data = T.state
   const ruled = (data.facts ?? []).filter(f => (f.derivation === 'derived' || f.derivation === 'semiDerived') && f.derivationRule)
   if (!ruled.length) return []
   const ev = makePopulationEvaluator(data)
@@ -1120,6 +1173,8 @@ export function derivedFactPopulationIssues(data) {
 // constraints), only those are checked; data.constraints still serves the
 // evaluator (preferred identifiers give the tuples of identifying facts).
 export function formulaConstraintPopulationIssues(data, only) {
+  const T = ownIdentified(data)
+  if (T) { only = only?.map(c => T.state.constraints.find(x => x.id === c.id) ?? c); data = T.state }
   const fcs = (only ?? data.constraints ?? []).filter(c => isFormulaConstraint(c) && c.rule)
   if (!fcs.length) return []
   const ev = makePopulationEvaluator(data)

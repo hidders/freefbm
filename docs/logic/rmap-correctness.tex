@@ -1147,7 +1147,13 @@ a role of another value type gets a variable of its own equal by $\dataEq$
 (typing of $T$); a subtype with an identifier of its own is named by it, and a
 variable named by another identifier is converted through the subtype rules
 that name both (\texttt{asKeyOf}, an equality by $\rho$ of
-Section~\ref{sec:constructions}). \texttt{proposeTranslation} then keeps a
+Section~\ref{sec:constructions}). The views of Section~\ref{sec:derived} are written by
+\texttt{fold.js}'s unfolding, which does the same: a variable $x$ of a
+subtype $D$ at a role of its supertype $A$ keeps the guard $\gamma_D$ that
+$\tau$ puts on $x$ (\texttt{named}), and when $D$ has an identifier of its
+own, $\lk_A(x)$ is found from $\lk_D(x)$ through a chain of type rules
+of the hierarchy whose rows each name two of its identifiers ($D$'s own key
+and the root key, the root key and $A$'s own key; \texttt{slotsAs}). \texttt{proposeTranslation} then keeps a
 graphical constraint that \texttt{asGraphical} recognises in place of the
 formula only when constraint accounting says it keeps $\chi$; its formula is
 then $\tau(\chi)$ up to these rewrites. A constraint $\tau$ cannot write

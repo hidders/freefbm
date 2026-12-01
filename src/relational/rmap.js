@@ -313,7 +313,10 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     e.natural = natural
     if (e.keyRoot !== e.typeId) continue
     // (A view has no generated values: a root view type keeps its natural key.)
-    const want = !nestedOf(e.typeId) && !e.view && (overrides[e.typeId] ?? (surrogates === 'always' || (surrogates === 'composite' && natural.length > 1)))
+    // (Nor does a table keyed by the reference values of a derived supertype
+    // without a table: its key is that type's, as a view's would be.)
+    const borrowed = e.root === e.typeId && ctx.subtypes.some(l => l.subId === e.typeId && l.inheritsPreferredIdentifier !== false)
+    const want = !nestedOf(e.typeId) && !e.view && !borrowed && (overrides[e.typeId] ?? (surrogates === 'always' || (surrogates === 'composite' && natural.length > 1)))
     if (want) {
       let n = `${e.table}_id`
       if (natural.some(c => c.name === n)) n = `${e.table}_sid`
