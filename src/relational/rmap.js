@@ -88,7 +88,7 @@ function sqlTypeOf(vt) {
   }
 }
 
-export function planRelational(state, ormSchemaId, { surrogates = 'never', overrides = {}, views = true } = {}) {
+export function planRelational(state, ormSchemaId, { surrogates = 'never', overrides = {}, views = true, cant = new Map() } = {}) {
   const log = []
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
@@ -102,6 +102,13 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const derivedEls = [...ctx.objectTypes, ...ctx.facts].filter(x => (x.derivation === 'derived' || x.derivation === 'semiDerived') && x.derivationRule)
   const forced = new Map()   // element → the element without a view its rule reads
   const noView = new Set(views ? derivedEls.filter(x => x.asView === false).map(x => x.id) : derivedEls.map(x => x.id))
+  // (Elements whose rule a first try could not write as a view, `cant`, with
+  // why: treated as if not written as one, so nothing is stored that S
+  // derives, and the rule is carried.)
+  for (const x of derivedEls) if (cant.has(x.id) && !noView.has(x.id)) {
+    noView.add(x.id)
+    log.push({ level: 'note', text: `${x.name ?? factLabel(x, (id) => ctx.otById.get(id)?.name ?? id)} can't be written as a view (${cant.get(x.id)}), so it is ${x.derivation === 'semiDerived' ? 'stored whole and its rule kept as a constraint' : 'left out of the tables and constraints over it are carried with its rule unfolded'}` })
+  }
   for (let changed = views; changed;) {
     changed = false
     const gone = derivedEls.filter(x => noView.has(x.id) && x.derivation === 'derived')
@@ -698,7 +705,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
     ...tables.filter(t => t.factId && (t.derived || t.semi)).map(t => t.factId), ...[...entities.values()].filter(e => e.semi).map(e => e.typeId)])
   const notViews = new Set(derivedEls.map(x => x.id).filter(id => !written.has(id)))
   return { tables, entities, keyOf, heldOf, refCols, refAlias, ctx, els, log, skipped, viewTypes, notViews,
-    derivedEls: derivedEls.map(x => ({ id: x.id, label: x.name ?? factLabel(x, typeName), kind: x.derivation, fact: !ctx.otById.has(x.id), asView: x.asView !== false, forcedBy: forced.get(x.id) ?? null })) }
+    derivedEls: derivedEls.map(x => ({ id: x.id, label: x.name ?? factLabel(x, typeName), kind: x.derivation, fact: !ctx.otById.has(x.id), asView: x.asView !== false, forcedBy: forced.get(x.id) ?? null, cant: cant.get(x.id) ?? null })) }
 }
 
 const CHECK_KINDS = { inclusiveOr: 'An inclusive-or', exclusiveOr: 'An exclusive-or', exclusion: 'An exclusion', equality: 'An equality', subset: 'A subset constraint' }
@@ -1007,8 +1014,22 @@ function buildRules(plan, rel) {
   return { rules, derived }
 }
 
-export function generateRelational(state, ormSchemaId, { schemaId = null, surrogates = 'never', overrides = {}, mappingName = null, schemaName = 'ORM2' } = {}) {
-  const plan = planRelational(state, ormSchemaId, { surrogates, overrides })
+export function generateRelational(state, ormSchemaId, opts = {}) {
+  // A derived element whose rule can't be written as a view is generated
+  // again as one without a view (a fully derived one left out, a
+  // semi-derived one stored whole), rather than stored with what S derives:
+  // so T holds only what S stores, and its rule is carried as constraints.
+  let cant = new Map()
+  for (let round = 0; ; round++) {
+    const g = generateOnce(state, ormSchemaId, { ...opts, cant })
+    const fresh = [...g.failed].filter(([id]) => !cant.has(id))
+    if (!fresh.length || round >= 4) return g
+    cant = new Map([...cant, ...fresh])
+  }
+}
+
+function generateOnce(state, ormSchemaId, { schemaId = null, surrogates = 'never', overrides = {}, mappingName = null, schemaName = 'ORM2', cant = new Map() } = {}) {
+  const plan = planRelational(state, ormSchemaId, { surrogates, overrides, cant })
   const sql = planDdl(plan, schemaName)
   const built = importPostgresDdl(sql, { schemaId, diagramName: 'Tables' })
   const rm = relationalModel({ objectTypes: built.objectTypes, facts: built.facts, constraints: built.constraints }, null)
@@ -1021,8 +1042,9 @@ export function generateRelational(state, ormSchemaId, { schemaId = null, surrog
   const { rules, derived } = buildRules(plan, rel)
   const mapping = { id: uid(), name: mappingName ?? 'ORM2 to tables', sourceSchemaId: ormSchemaId, targetSchemaId: schemaId, rules }
   const log = [...plan.log, ...built.log.filter(l => l.level === 'warn')]
-  if (derived.size) Object.assign(built, withViews(state, plan, built, mapping, derived, byName, log))
-  return { sql, built, mapping, plan, log }
+  const failed = new Map()   // element → why its rule can't be a view
+  if (derived.size) Object.assign(built, withViews(state, plan, built, mapping, derived, byName, log, failed))
+  return { sql, built, mapping, plan, log, failed }
 }
 
 // ── Views of derived elements ────────────────────────────────────────────────
@@ -1035,7 +1057,7 @@ export function generateRelational(state, ormSchemaId, { schemaId = null, surrog
 // done in the order their rules use each other, so a view may read another.
 // An element whose rule can't be unfolded keeps its place as stored, with
 // a warning. Returns { objectTypes, facts } of the built schema.
-function withViews(state, plan, built, mapping, derived, byName, log) {
+function withViews(state, plan, built, mapping, derived, byName, log, failed = new Map()) {
   const T = mapping.targetSchemaId ?? '__rmap_target__'
   const tag = (xs) => xs.map(x => (x.schemaId ? x : { ...x, schemaId: T }))
   let st = {
@@ -1065,6 +1087,7 @@ function withViews(state, plan, built, mapping, derived, byName, log) {
     // over what is there so far); not yet as a column of another table.
     if (d.semi && JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(elId)) && !(d.factId && d.kind === 'table')) {
       log.push({ level: 'warn', text: `${label} is semi-derived and its rule reads itself, so ${stays} (a recursive view is written only for a fact table)` })
+      failed.set(elId, 'its rule reads itself, and a recursive view is written only for a fact table')
       continue
     }
     // The other rules, with those of derived elements not yet done left
@@ -1075,6 +1098,7 @@ function withViews(state, plan, built, mapping, derived, byName, log) {
     const head = u.error ? null : viewRule(own, d, u, tb)
     if (!head) {
       log.push({ level: 'warn', text: `${label} is ${what}, but its rule can't be written over the tables (${u.error ?? 'its key is not in its rule'}), so ${stays}` })
+      failed.set(elId, u.error ?? 'its key is not in its rule')
       stored(rid)
       continue
     }
@@ -1084,6 +1108,7 @@ function withViews(state, plan, built, mapping, derived, byName, log) {
     const problems = checkTableRule(st, st.objectTypes.find(o => o.id === tb.id), rule).filter(i => i.severity === 'error')
     if (problems.length) {
       log.push({ level: 'warn', text: `${label} is ${what}, but its view over ${d.table} has problems (${problems[0].text}), so ${stays}` })
+      failed.set(elId, `its view over ${d.table} has problems: ${problems[0].text}`)
       st = { ...st, objectTypes: st.objectTypes.map(o => (o.id === tb.id ? { ...o, tableRules: (o.tableRules ?? []).filter(r => r.id !== rule.id) } : o)) }
       stored(rid)
       continue

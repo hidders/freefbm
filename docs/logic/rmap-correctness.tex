@@ -1333,7 +1333,7 @@ $S^-$ unchanged.
     (also when $E$ has a surrogate: the natural key is \texttt{UNIQUE NOT
     NULL}), so this is the closure over $E$'s objects carried by that
     bijection. With no table there is no such row to range over, and the
-    element stays stored.
+    element has no view (Section~\ref{sec:noview}).
 \end{itemize}
 In FreeFBM $T$'s table rules are derivation rules of $T$
 (\texttt{compileTableRule}), so Lemma~\ref{lem:derived} applies to $T$ as
@@ -1530,8 +1530,10 @@ through the mapping's rules as Fold does (\texttt{unfoldDerived} with
 \texttt{forView}), up to the rewrites of the remark after
 Corollary~\ref{cor:carried}; a constant may stand in the frontier, and a
 value read at columns of different value types is bound once per type. A rule
-it cannot write leaves its element stored, with a warning; such a schema is
-out of scope. Runs skip the rules marked derived (\texttt{prepareRun}),
+it cannot write gives its element no view: Generate tables plans the schema
+again as if the user had asked for none (a fully derived element left out,
+a semi-derived one stored whole, its rule carried), so Section~\ref{sec:noview}
+covers it and $T$ never stores what $S$ derives. Runs skip the rules marked derived (\texttt{prepareRun}),
 which is $\Fwd = D_T \circ \Fwd^-$ and $\Bwd = D \circ \Bwd^-$: only the
 stored part is carried, and both sides compute the rest. P6 checks the
 placement, the base tables, the membership foreign keys and the table rules'
@@ -1765,8 +1767,11 @@ reduces $M^s$ to $M$ instead.
     derived binary's computed role, transitive closures over an entity type
     without a table whose step has a negation, that are $\mathsf{TC}^*$, or
     whose type has a composite identifier, and
-    self-reading semi-derived rules of absorbed columns and subtypes (Rmap
-    leaves them stored or out; SQL Server gets no views of self-reading rules). The proof of Section~\ref{sec:derived}
+    self-reading semi-derived rules of absorbed columns and subtypes have no
+    view (Rmap reads them as elements without a view,
+    Section~\ref{sec:noview}, so the theorem holds for them as written there;
+    what is left is to write more of them as views; SQL Server gets no views
+    of self-reading rules). The proof of Section~\ref{sec:derived}
     is about the logic of $T$; that a DBMS evaluates the views as their table
     rules say is what P5 tests for PostgreSQL.
   \item \emph{The code.} The proof is about Definition~\ref{def:rmap}.
