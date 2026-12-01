@@ -26,7 +26,7 @@ import { tok, linearise, phraseKit } from './engine.js'
 import { englishPopulation } from './languages/english.js'
 import { findRefMode, findCompositePI, findInheritedPI, findRolePlayer, identifyingFactIds } from '../utils/refMode.js'
 import { datatypeAssignmentToKind } from '../utils/datatypeMapping.js'
-import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
+import { makePopulationEvaluator, derivedInOwnCells } from '../logic/derivedPopulation.js'
 
 const UNQUOTED = new Set(['integer', 'decimal', 'boolean'])
 // Composite identifiers nested deeper than this are written as tuples.
@@ -265,7 +265,7 @@ export function populationSentences(data, ctx, language, elementId, issues = [])
       })
     }
     if (fact.derivation === 'derived' || fact.derivation === 'semiDerived') {
-      const r = ev.derivedFact(fact.id)
+      const r = derivedInOwnCells(data, fact.id)
       if (r.error) return { rows, keyLines: writer.keyLines(), derivedLabel: w.derived, error: String(r.error?.message ?? r.error) }
       const stored = fact.derivation === 'semiDerived' ? ev.storedTuples(fact).keys : new Set()
       for (const t of r.tuples) {
@@ -294,7 +294,7 @@ export function populationSentences(data, ctx, language, elementId, issues = [])
       })
     }
     if (ot.derivation === 'derived' || ot.derivation === 'semiDerived') {
-      const r = ev.derived(ot.id)
+      const r = derivedInOwnCells(data, ot.id)
       if (r.error) return { rows, keyLines: writer.keyLines(), derivedLabel: w.derived, error: String(r.error?.message ?? r.error) }
       const stored = ot.derivation === 'semiDerived' ? ev.population(ot.id).keys : new Set()
       for (const cell of r.instances) {

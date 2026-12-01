@@ -7,7 +7,7 @@ import { BOTTOM_PANEL_TAB_STRIP_H } from '../constants.js'
 import ConstraintsTab, { Segmented, useChoice } from './ConstraintsTab.jsx'
 import PopulationSentences from './PopulationSentences.jsx'
 import MappingsTab from './MappingsTab.jsx'
-import { makePopulationEvaluator, formatCell } from '../logic/derivedPopulation.js'
+import { makePopulationEvaluator, derivedInOwnCells, formatCell } from '../logic/derivedPopulation.js'
 import RelationalPopulation from './RecordGrid'
 import { removeBtnStyle, removeBtnHandlers, addBtnStyle } from './populationStyles'
 import OptionList from './OptionList'
@@ -1778,7 +1778,7 @@ function ObjectTypePopulation({ ot }) {
 function DerivedSubtypePopulation({ ot, semi = false }) {
   const store = useScopedStore()
   const ev = makePopulationEvaluator(store)
-  const result = ev.derived(ot.id)
+  const result = derivedInOwnCells(store, ot.id)
   const stored = semi ? ev.population(ot.id) : null
   const missing = semi && !result.error ? result.instances.filter(c => !stored.keys.has(ev.keyOf(c))) : []
   const inh = findInheritedPI(ot, store.facts, store.objectTypes, store.subtypes, store.constraints)
@@ -1840,7 +1840,7 @@ function DerivedSubtypePopulation({ ot, semi = false }) {
 function DerivedFactPopulation({ fact, semi = false }) {
   const store = useScopedStore()
   const ev = makePopulationEvaluator(store)
-  const result = ev.derivedFact(fact.id)
+  const result = derivedInOwnCells(store, fact.id)
   const stored = semi ? ev.storedTuples(fact) : null
   const tupleKey = (t) => JSON.stringify(t.map(ev.keyOf))
   const missing = semi && !result.error ? result.tuples.filter(t => !stored.keys.has(tupleKey(t))) : []

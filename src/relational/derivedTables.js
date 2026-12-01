@@ -329,9 +329,16 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
           // Rows merged by their key may make $v and $w one variable (a
           // step from each value to itself): the binder needs two, equal.
           const [v0, w0] = own.map(x => ({ id: s(x.id), typeId: x.typeId }))
+          // A step between columns of two value types (e10 → e11 of one
+          // fact table) needs ends of one type: $w is met by a value of
+          // $v's type, equal to it.
           const same = v0.id === w0.id
-          const w1 = same ? { id: `${w0.id}~w`, typeId: w0.typeId } : w0
-          const body = same ? conj([inner, { t: 'vcmp', op: '≈', left: { t: 'var', id: v0.id }, right: { t: 'var', id: w1.id } }]) : inner
+          const apart = !same && v0.typeId && w0.typeId && v0.typeId !== w0.typeId
+          const w1 = same || apart ? { id: `${w0.id}~w`, typeId: v0.typeId ?? w0.typeId } : w0
+          const eq = (a, b) => ({ t: 'vcmp', op: '≈', left: { t: 'var', id: a }, right: { t: 'var', id: b } })
+          const body = same ? conj([inner, eq(v0.id, w1.id)])
+            : apart ? { t: 'exists', v: w0, body: conj([inner, eq(w0.id, w1.id)]) }
+            : inner
           // An end of another column type (the view's own key column) is
           // met by a value of the step's type, equal to it.
           const args = ends.map((x, i) => {

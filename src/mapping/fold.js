@@ -36,7 +36,8 @@ import { formulaToRule } from '../logic/formulaToRule.js'
 import { formulaToString } from '../logic/renderFormula.js'
 import { upgradeRule, directSupertypes, referenceParts, SUBJECT } from '../logic/derivationRule.js'
 import { factRuleParts, isDerivedFact } from '../logic/factDerivation.js'
-import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
+import { makePopulationEvaluator, derivedInOwnCells } from '../logic/derivedPopulation.js'
+import { withInheritedIdentifiers } from './inheritedIdentifiers.js'
 import { projCellKey } from '../utils/populationValidation.js'
 import { uid, mkConstraint } from '../store/storeHelpers.js'
 import { valueKindName } from '../utils/datatypeValues.js'
@@ -413,7 +414,7 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     slotsMemo.set(id, out)
     return out
   }
-  const nameOfType = (id) => ctxX.otById.get(id)?.name ?? ctxX.factById.get(id) ? readingName(ctxX.factById.get(id), ctxX) : '?'
+  const nameOfType = (id) => ctxX.otById.get(id)?.name ?? (ctxX.factById.get(id) ? readingName(ctxX.factById.get(id), ctxX) : '?')
   let n = 0
   const fresh = () => `f${++n}`
   const parts = []   // instantiated other sides
@@ -459,6 +460,57 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     }
     return null
   }
+  // The slots of variable id's instance in the identifier of typeId, a
+  // supertype or subtype of its own type: its own slots when both have one
+  // identifier; else (a subtype with an identifier of its own) fresh slots,
+  // joined to its own through a rule of the subtype that names both (an
+  // Rmap row of its table keeps its supertypes' key), which also says that
+  // the instance is one of the subtype.
+  const sameKey = (a, b) => a === b || JSON.stringify(schemeParts(a, ctxX, els)) === JSON.stringify(schemeParts(b, ctxX, els))
+  const convMemo = new Map()
+  const slotsAs = (id, typeId) => {
+    const V = varType.get(id)
+    if (!typeId || !V || sameKey(V, typeId)) return slotsOf(id)
+    const sub = supertypesOf(V, els).has(typeId) ? V : supertypesOf(typeId, els).has(V) ? typeId : null
+    if (!sub) return slotsOf(id)
+    const k = `${grp}|${id}|${typeId}`
+    if (convMemo.has(k)) return convMemo.get(k)
+    // A chain of type rules from V's identifier to typeId's: each names two
+    // identifiers of the hierarchy (a subtype's own key and its supertypes'
+    // root key, a supertype's own key and that root key, …).
+    const steps = []
+    for (const t of [sub, ...supertypesOf(sub, els)]) for (const e of atomics.types.get(t) ?? []) {
+      const keys = [{ typeId: e.atomic.typeId, key: e.atomic.key }, ...(e.atomic.alt ?? [])]
+      for (const a of keys) for (const b of keys) if (a !== b && !sameKey(a.typeId, b.typeId)) steps.push({ e, from: a, to: b })
+    }
+    const seen = [V], queue = [{ at: V, path: [] }]
+    let path = null
+    while (queue.length && !path) {
+      const { at, path: p } = queue.shift()
+      for (const st of steps) {
+        if (!sameKey(st.from.typeId, at) || seen.some(x => sameKey(x, st.to.typeId))) continue
+        if (sameKey(st.to.typeId, typeId)) { path = [...p, st]; break }
+        seen.push(st.to.typeId); queue.push({ at: st.to.typeId, path: [...p, st] })
+      }
+    }
+    if (!path) throw new FoldError(`no mapping rule names both the identifier of ${nameOfType(V)} and that of ${nameOfType(typeId)}`)
+    const fresh = (t) => {
+      const leaves = keyLeaves(t, ctxX, els)
+      if (!leaves) throw new FoldError(`${nameOfType(t)} has no reference scheme to join on`)
+      const xs = leaves.map(vt => S.make(vt))
+      if (grp != null) xs.forEach(x => innerSlots.add(x))
+      return xs
+    }
+    let cur = slotsOf(id), out = null
+    for (const st of path) {
+      const next = fresh(st.to.typeId)
+      use(st.e, [[st.from.key, cur], [st.to.key, next]])
+      cur = out = next
+    }
+    convMemo.set(k, out)
+    if (grp == null && sub === V) asserted.add(id)
+    return out
+  }
   const doAtom = (a) => {
     if (a.t === 'const') { slotsOf(a.v).forEach(s => constant(s, String(a.text ?? '').trim().replace(/^'(.*)'$/s, '$1'))); return }
     if (a.t === 'veq') {
@@ -490,11 +542,17 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     const entry = atomics.facts.get(f.id)?.[0]
     if (!entry) throw new FoldError(`no mapping rule maps ${readingName(f, ctxX)} on its own`)
     use(entry, a.args.map((id, i) => {
-      const leaves = entry.atomic.roles[i], slots = slotsOf(id)
+      const leaves = entry.atomic.roles[i], slots = slotsAs(id, f.roles[i].objectTypeId)
       if (leaves.length !== slots.length) throw new FoldError(`the rule for ${readingName(f, ctxX)} gives role ${i + 1} another identifier`)
       return [leaves, slots]
     }))
-    a.args.forEach(id => asserted.add(id))
+    // An instance at a role of its type's supertype is not yet one of its
+    // type: its type's own rule says so (named), unless slotsAs did (a
+    // derived subtype's subject is what its rule defines).
+    a.args.forEach((id, i) => {
+      const V = varType.get(id), P = f.roles[i].objectTypeId
+      if (!V || V === P || supertypesOf(P, els).has(V) || !supertypesOf(V, els).has(P) || (kind === 'type' && id === SUBJECT)) asserted.add(id)
+    })
   }
   // Entities the rule only names by their identifier exist through their
   // type's own rule.
@@ -1076,16 +1134,17 @@ export function planFold(state, mapping, { side = null, check = true } = {}) {
 function promoted(state, ids) {
   const set = new Set(ids)
   if (!set.size) return state
-  const ev = makePopulationEvaluator(state)
   const populations = { ...(state.populations ?? {}) }, factPopulations = { ...(state.factPopulations ?? {}) }
   for (const o of state.objectTypes ?? []) {
     if (!set.has(o.id)) continue
-    const p = ev.population(o.id)
+    if (o.derivation !== 'derived') continue
+    const p = derivedInOwnCells(state, o.id)
     if (!p.error) populations[o.id] = p.instances
   }
   for (const f of state.facts ?? []) {
     if (!set.has(f.id)) continue
-    const r = ev.factTuples(f.id)
+    if (f.derivation !== 'derived') continue
+    const r = derivedInOwnCells(state, f.id)
     if (!r.error) factPopulations[f.id] = r.tuples
   }
   return {
@@ -1127,6 +1186,9 @@ function removalCandidates(state, before, mapping, X, items) {
 // other side built from those rules. { recoverable, reason }.
 export function recoverable(state, mapping, X, factIds) {
   mapping = withImplicitRules(state, mapping)
+  // Subtypes with an identifier of their own are run as inheriting their
+  // supertype's, as runs and accounting do (inheritedIdentifiers.js).
+  state = withInheritedIdentifiers(state, [mapping.sourceSchemaId, mapping.targetSchemaId])?.state ?? state
   const Y = other(X)
   const ctxX = sideContext(state, sideSchemaId(mapping, X))
   const ids = new Set(factIds)
