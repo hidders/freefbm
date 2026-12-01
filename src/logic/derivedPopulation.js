@@ -419,11 +419,17 @@ export function makePopulationEvaluator(rawData) {
     // binding per combination of the values the projection and those
     // conditions read, and the parts' bindings are then combined, instead
     // of solving one part again for every binding of the other.
-    const solveApart = (formula, vs, env0, project) => {
+    // The parts of a formula for the open variables ids (null when they do
+    // not fall apart), cached per formula and set of open variables.
+    const plans = new WeakMap()
+    const planApart = (formula, ids, project) => {
+      if (!plans.has(formula)) plans.set(formula, new Map())
+      const cache = plans.get(formula)
+      const key = ids.join(',') + '|' + project.join(',')
+      if (cache.has(key)) return cache.get(key)
+      let plan = null
       const conjuncts = formula.t === 'and' ? formula.args : [formula]
-      const ids = vs.filter(v => !env0.has(v.id)).map(v => v.id)
-      if (ids.length < 2) return null
-      const mentions = conjuncts.map(c => {
+      const mentions = ids.length < 2 ? [] : conjuncts.map(c => {
         const text = JSON.stringify(c)
         return ids.filter(id => text.includes(`"${id}"`))
       })
@@ -431,22 +437,37 @@ export function makePopulationEvaluator(rawData) {
       const find = (id) => { while (up.get(id) !== id) id = up.get(id); return id }
       const joins = (c) => c.t !== 'not' && c.t !== 'tc'
       conjuncts.forEach((c, k) => {
-        if (!joins(c)) return
+        if (!joins(c) || !mentions[k]) return
         for (const id of mentions[k].slice(1)) up.set(find(id), find(mentions[k][0]))
       })
-      const roots = [...new Set(ids.map(find))]
-      if (roots.length < 2) return null
-      const cross = conjuncts.filter((c, k) => new Set(mentions[k].map(find)).size !== 1)
-      const crossText = JSON.stringify(cross)
+      const roots = ids.length < 2 ? [] : [...new Set(ids.map(find))]
+      if (roots.length >= 2) {
+        const cross = conjuncts.filter((c, k) => new Set(mentions[k].map(find)).size !== 1)
+        const crossText = JSON.stringify(cross)
+        plan = {
+          cross,
+          parts: roots.map(r => {
+            const own = conjuncts.filter((c, k) => mentions[k].length && mentions[k].every(id => find(id) === r))
+            const pids = ids.filter(id => find(id) === r)
+            const iface = pids.filter(id => project.includes(id) || crossText.includes(`"${id}"`))
+            return { ids: pids, iface, body: own.length === 1 ? own[0] : { t: 'and', args: own } }
+          }),
+        }
+      }
+      cache.set(key, plan)
+      return plan
+    }
+    const solveApart = (formula, vs, env0, project) => {
+      const plan = planApart(formula, vs.filter(v => !env0.has(v.id)).map(v => v.id), project)
+      if (!plan) return null
+      const { cross } = plan
       const parts = []
-      for (const r of roots) {
-        const own = conjuncts.filter((c, k) => mentions[k].length && mentions[k].every(id => find(id) === r))
-        const pvs = vs.filter(v => ids.includes(v.id) && find(v.id) === r)
-        const iface = pvs.map(v => v.id).filter(id => project.includes(id) || crossText.includes(`"${id}"`))
-        const body = own.length === 1 ? own[0] : { t: 'and', args: own }
-        const envs = solve(body, pvs, env0, iface.length ? 0 : 1, iface.length ? iface : null)
+      for (const part of plan.parts) {
+        const pvs = vs.filter(v => part.ids.includes(v.id))
+        const { iface } = part
+        const envs = solve(part.body, pvs, env0, iface.length ? 0 : 1, iface.length ? iface : null)
         if (state.failure || !envs.length) return []
-        parts.push({ ids: pvs.map(v => v.id), envs })
+        parts.push({ ids: part.ids, envs })
       }
       const out = []
       const seen = new Set()
@@ -483,9 +504,47 @@ export function makePopulationEvaluator(rawData) {
       const out = []
       const typeIdsOf = new Map(vs.map(v => [v.id, v.typeIds]))
       const seen = project ? new Set() : null
+      // When only some answers count (a projection, or a limit), a partial
+      // binding that agrees with one tried before on every variable still
+      // needed (by an atom not yet joined, the projection, or a condition
+      // other than a fact or type atom) leads to nothing new: a join through
+      // shared values then follows each value once rather than every chain
+      // of rows to it. Type atoms are checked as their variable is bound.
+      const tried = project || limit ? new Set() : null
+      const typeAtoms = new Map()
+      const sticky = new Set()
+      if (tried) {
+        for (const c of conjuncts) {
+          if (c.t === 'type' && typeIdsOf.has(c.arg)) { if (!typeAtoms.has(c.arg)) typeAtoms.set(c.arg, []); typeAtoms.get(c.arg).push(c); continue }
+          if (c.t === 'fact' && atomFact(ctx, c.factId)) continue
+          const text = JSON.stringify(c)
+          for (const v of vs) if (text.includes(`"${v.id}"`)) sticky.add(v.id)
+        }
+        for (const id of project ?? []) sticky.add(id)
+      }
       const go = (env) => {
         if (state.failure || (limit && out.length >= limit)) return
         const open = vs.filter(v => !env.has(v.id))
+        if (tried && open.length) {
+          for (const [id, cs] of typeAtoms) if (env.has(id) && !cs.every(c => holds(c, env))) return
+          const still = new Set(sticky)
+          for (const a of atoms) if (a.args.some(id => typeIdsOf.has(id) && !env.has(id))) for (const id of a.args) still.add(id)
+          const live = vs.filter(v => env.has(v.id) && still.has(v.id))
+          const k = open.map(v => v.id).join(',') + '|' + JSON.stringify(live.map(v => env.get(v.id).key))
+          if (tried.has(k)) return
+          tried.add(k)
+        }
+        // A binding may split what is left into separate parts.
+        if (project && !limit && env !== env0 && open.length > 1) {
+          const apart = solveApart(formula, open, env, project)
+          if (apart) {
+            for (const e of apart) {
+              const k = JSON.stringify(project.map(id => e.get(id).key))
+              if (!seen.has(k)) { seen.add(k); out.push(e) }
+            }
+            return
+          }
+        }
         if (project && project.every(id => env.has(id))) {
           const k = JSON.stringify(project.map(id => env.get(id).key))
           if (seen.has(k)) return
@@ -520,6 +579,7 @@ export function makePopulationEvaluator(rawData) {
               // another type in its hierarchy.
               if (typeIds[0] !== fact.roles[i].objectTypeId && !population(typeIds[0]).keys?.has(key)) { ok = false; return }
               inner.set(id, { cell: t[i], key, typeIds })
+              if (tried && typeAtoms.has(id) && !typeAtoms.get(id).every(c => holds(c, inner))) ok = false
             })
             if (ok) go(inner)
           }
