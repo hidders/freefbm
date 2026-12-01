@@ -39,7 +39,7 @@
 
 import { schemeOf } from '/src/mapping/runMapping.js'
 import { findRefMode, findCompositePI, identifyingFactIds } from '/src/utils/refMode.js'
-import { planRelational } from '/src/relational/rmap.js'
+import { generateRelational } from '/src/relational/rmap.js'
 import { relationalModel } from '/src/relational/relationalModel.js'
 import { tableShape, tableRecords } from '/src/relational/records.js'
 import { checkToRange } from '/src/relational/ddlImport.js'
@@ -177,7 +177,20 @@ function viewTypeOf(sc, id) {
 
 // ── Definition 3 ────────────────────────────────────────────────────────────
 
-export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}) {
+// A derived element whose view can't list what it ranges over (noView below)
+// is read as one the user asked not to write as a view: a fully derived one
+// is not in the tables, a semi-derived one is stored whole.
+export function specRmap(state, S, opts = {}) {
+  let st = state, sp
+  for (let round = 0; round < 5; round++) {
+    sp = specOnce(st, S, opts)
+    if (!sp.noView.size) return sp
+    st = { ...st, facts: st.facts.map(f => (sp.noView.has(f.id) ? { ...f, asView: false } : f)) }
+  }
+  return sp
+}
+
+function specOnce(state, S, { surrogates = 'never', overrides = {} } = {}) {
   const sc = schemaOf(state, S)
   const { ot, fact, ident, facts, subtypes, nested, ownNested, inhNested } = sc
   const isValue = (id) => ot.get(id)?.kind === 'value'
@@ -238,8 +251,9 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
   // as a view: its fact table a view, or its column a derived column.
   const placed = facts.filter(f => !ident.has(f.id) && !f.objectified && !f._link && (f.derivation !== 'derived' || f.roles.length === 2 || derivedUnary(sc, f)))
   // (A derived binary whose rule has a reflexive closure TC* over an entity
-  // type without a table stays stored: the view can't list its instances;
-  // so does one whose closure's step holds a negation and has such an end.)
+  // type without a table has no view: the view can't list its instances;
+  // nor does one whose closure's step holds a negation and has such an end.
+  // specRmap then reads it as one without a view.)
   const noView = new Set()
   const isView = (f) => f.derivation === 'derived' && !noView.has(f.id)
   const isSemi = (f) => f.derivation === 'semiDerived'
@@ -644,7 +658,9 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
 // ── What rmap.js generated, in the same form ────────────────────────────────
 
 export function codeRmap(state, S, T, mapping, { surrogates = 'never', overrides = {} } = {}) {
-  const plan = planRelational(state, S, { surrogates, overrides })
+  // (The plan Generate tables ends with: derived elements whose rules it
+  // could not write as views are planned again as ones without a view.)
+  const plan = generateRelational(state, S, { surrogates, overrides }).plan
   // Column names of the plan → meanings.
   const meaning = new Map()   // `${table}\u0000${col}` → { tid, m }
   const tableId = new Map()   // table name → tid
