@@ -298,6 +298,9 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       // would be bound by a copy of the step, a negation outside the closure.)
       const stepNeg = n.t === 'tc' && JSON.stringify(n.body ?? null).includes('"t":"not"')
       if (n.t === 'tc' && (n.star || stepNeg) && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)))) noView.add(f.id)
+      // (Nor one over a type with a composite identifier and no table: the
+      // view's closure ranges over the rows of the type's table.)
+      if (n.t === 'tc' && (n.vars ?? []).some(v => isEntity(v.typeId) && (leaves(v.typeId)?.length ?? 1) > 1 && !Tab.has(v.typeId))) noView.add(f.id)
       Object.values(n).forEach(walk)
     }
     walk(f.derivationRule?.body)
@@ -359,7 +362,9 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
     if (Tab.has(Q)) return [Q, ...(viewTypes.has(Q) ? storedSupers(Q) : [])].map(P => ({ from: cols.map(c => c.m), to: tid(P), toCols: pkOf(P) }))
     // A reference to a fully derived type without a table that inherits its
     // identifier: to its nearest supertypes with a table.
-    if (noTable(Q) && !hasOwn(Q)) { const to = tableSupersOf(Q).filter(P => Tab.has(P)); if (to.length) return to.map(P => ({ from: cols.map(c => c.m), to: tid(P), toCols: pkOf(P) })) }
+    // (A view type among them brings its stored supertypes, as a reference
+    // to it does.)
+    if (noTable(Q) && !hasOwn(Q)) { const to = [...new Set(tableSupersOf(Q).filter(P => Tab.has(P)).flatMap(P => [P, ...(viewTypes.has(P) ? storedSupers(P) : [])]))]; if (to.length) return to.map(P => ({ from: cols.map(c => c.m), to: tid(P), toCols: pkOf(P) })) }
     const out = []
     let from = 0
     const its = cols.map(c => c.item)
@@ -459,6 +464,17 @@ export function specRmap(state, S, { surrogates = 'never', overrides = {} } = {}
       // A view type's table is a view of its members: no foreign keys.
       if (viewTypes.has(E)) t.view = true
       else for (const B of tableSupersOf(E)) superFk(E, B, X, t.pk)
+      // (Below a key root without a table and no supertype with one, it is
+      // keyed by that root's key, whose parts' tables it refers to.)
+      if (!viewTypes.has(E) && !tableSupersOf(E).length) {
+        let from = 0
+        for (const p of partsOf(X)) {
+          const k = n(p.player)
+          const sub = key.filter(c => c.item.from >= from && c.item.from < from + k).map(c => ({ ...c, item: { ...c.item, from: c.item.from - from, to: c.item.to - from } }))
+          t.fks.push(...refs(p.player, sub))
+          from += k
+        }
+      }
       if (ownNested.has(E)) roleColumns(nested.get(E))
     }
     // A view type's stored fact types: in B:<type>, keyed like it, with

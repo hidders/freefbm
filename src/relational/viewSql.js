@@ -111,30 +111,40 @@ function compile(side, model, outer, counter) {
 // started, and stops on cycles with CYCLE. TC* also holds when the ends are
 // the same.
 function closureSql(a, model, outer, counter) {
-  const s = outer.ys.get(a.from), t = outer.ys.get(a.to)
-  if (!s || !t) no(`the ends of a transitive closure ($${a.from}, $${a.to}) are not given by the query`)
-  const [yv, yw] = a.self ?? []
+  // (Over objects with a composite identifier each end and value is a list
+  // of $y, one per part: the recursion carries one column per part.)
+  const list = (x) => (Array.isArray(x) ? x : [x])
+  const froms = list(a.from), tos = list(a.to)
+  const ss = froms.map(y => outer.ys.get(y)), ts = tos.map(y => outer.ys.get(y))
+  if (ss.some(x => !x) || ts.some(x => !x)) no(`the ends of a transitive closure (${froms.map(y => `$${y}`).join(', ')}; ${tos.map(y => `$${y}`).join(', ')}) are not given by the query`)
+  const [yvs, yws] = (a.self ?? []).map(list)
   const name = `tc${++counter.n}`
   const ora = sqlDialect() === 'oracle'
   if (sqlDialect() === 'sqlserver') no('a transitive closure in a SQL Server view')
+  const n = yvs.length
+  const rs = yvs.map((_, i) => (n === 1 ? 'r' : `r${i + 1}`))
+  const sc = yvs.map((_, i) => (n === 1 ? 's' : `s${i + 1}`))
   const step = (fromTc) => {
-    const start = fromTc ? `${name}.r` : ora ? null : s
     const ys = new Map(outer.ys)
-    ys.delete(yv); ys.delete(yw)
-    if (start) ys.set(yv, start)
+    for (const y of [...yvs, ...yws]) ys.delete(y)
+    if (fromTc) yvs.forEach((y, i) => ys.set(y, `${name}.${rs[i]}`))
+    else if (!ora) yvs.forEach((y, i) => ys.set(y, ss[i]))
     const inner = compile(a, model, { rows: outer.rows, vals: outer.vals, ys }, counter)
-    if (!inner.ys.has(yv) || !inner.ys.has(yw)) no('a closure whose step does not give both its values')
+    if ([...yvs, ...yws].some(y => !inner.ys.has(y))) no('a closure whose step does not give both its values')
     if (fromTc) inner.from.unshift(name)
-    const what = ora ? [fromTc ? `${name}.s` : inner.ys.get(yv), inner.ys.get(yw)] : [inner.ys.get(yw)]
+    const what = ora ? [...(fromTc ? sc.map(c => `${name}.${c}`) : yvs.map(y => inner.ys.get(y))), ...yws.map(y => inner.ys.get(y))] : yws.map(y => inner.ys.get(y))
     return { sql: selectText(what.join(', '), inner), inner }
   }
   const base = step(false), rec = step(true)
+  const eq = (xs, cols) => xs.map((x, i) => `${name}.${cols[i]} = ${x}`).join(' AND ')
   let reach
   if (ora) {
     for (const m of `${base.sql} ${rec.sql}`.matchAll(/\b([a-z]+\d+)\./g)) if (![...base.inner.from, ...rec.inner.from].some(f => f === m[1] || f.endsWith(` ${m[1]}`))) no('Oracle cannot use a parameter of a transitive closure from outside it')
-    reach = `EXISTS (WITH ${name}(s, r) AS (${base.sql} UNION ALL ${rec.sql}) CYCLE s, r SET ${name}_cycle TO 1 DEFAULT 0 SELECT 1 FROM ${name} WHERE ${name}.s = ${s} AND ${name}.r = ${t})`
-  } else reach = `EXISTS (WITH RECURSIVE ${name}(r) AS (${base.sql} UNION ${rec.sql}) SELECT 1 FROM ${name} WHERE ${name}.r = ${t})`
-  return a.star ? `(${s} = ${t} OR ${reach})` : reach
+    reach = `EXISTS (WITH ${name}(${[...sc, ...rs].join(', ')}) AS (${base.sql} UNION ALL ${rec.sql}) CYCLE ${[...sc, ...rs].join(', ')} SET ${name}_cycle TO 1 DEFAULT 0 SELECT 1 FROM ${name} WHERE ${eq(ss, sc)} AND ${eq(ts, rs)})`
+  } else reach = `EXISTS (WITH RECURSIVE ${name}(${rs.join(', ')}) AS (${base.sql} UNION ${rec.sql}) SELECT 1 FROM ${name} WHERE ${eq(ts, rs)})`
+  if (!a.star) return reach
+  const same = ss.map((x, i) => `${x} = ${ts[i]}`).join(' AND ')
+  return `(${n === 1 ? same : `(${same})`} OR ${reach})`
 }
 
 // A computed column's term in the scope of its query (c, from compile): a

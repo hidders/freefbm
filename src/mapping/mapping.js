@@ -572,16 +572,18 @@ export function sideTokens(side, ctx) {
       push(')')
     } else if (a.t === 'opt' || a.t === 'not' || a.t === 'tc') {
       if (a.t === 'opt') { push(`[$${a.y || '□'}]`, 'fv'); push(' ') }
-      else if (a.t === 'tc') { push(a.star ? '[TC* ' : '[TC ', 'op'); push(`$${a.self?.[0] ?? '□'}, $${a.self?.[1] ?? '□'} `, 'fv') }
+      else if (a.t === 'tc') { push(a.star ? '[TC* ' : '[TC ', 'op'); push(`${fvs(a.self?.[0])}, ${fvs(a.self?.[1])} `, 'fv') }
       else push('¬', 'op')
       if (a.vars?.length) { push('∃', 'op'); push(a.vars.map(v => vname(v.id)).join(', '), 'var'); push(' ') }
       push('(')
       list(a.atoms)
       push(')')
-      if (a.t === 'tc') { push(']', 'op'); push(`($${a.from || '□'}, $${a.to || '□'})`, 'fv') }
+      if (a.t === 'tc') { push(']', 'op'); push(`(${fvs(a.from)}, ${fvs(a.to)})`, 'fv') }
     }
   }
   const list = (atoms) => (atoms ?? []).forEach((a, i) => { if (i) push(' ∧ ', 'op'); atom(a) })
+  // A closure's end or value: $y, or ⟨$y1, $y2⟩ over a composite identifier.
+  const fvs = (x) => (Array.isArray(x) ? `⟨${x.map(y => `$${y || '□'}`).join(', ')}⟩` : `$${x || '□'}`)
   const top = (side.vars ?? [])
   if (!side.atoms?.length) { push('⊤', 'op'); return out }
   if (top.length) { push('∃', 'op'); push(top.map(v => vname(v.id)).join(', '), 'var'); push(' (') }

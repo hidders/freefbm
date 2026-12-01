@@ -328,7 +328,8 @@ $S$ is \emph{well-formed for Rmap} when:
     are in that fragment without negations, not nested; a transitive
     closure $[\mathsf{TC}_{v,w}\,\psi](s, t)$ with $\psi$ in that fragment
     without closures (negations of one level included), $v$ and $w$ of one
-    entity type $E$ with a leaf key, and $\mathsf{TC}^*$, or a step with a
+    entity type $E$ with a leaf key, or with a composite identifier when
+    $E \in \Tab$, and $\mathsf{TC}^*$, or a step with a
     negation, only when $E \in \Tab$, at the top of
     the rule, in a negation or in an aggregate's part; names bound twice
     are renamed apart); every role is
@@ -1317,6 +1318,16 @@ $S^-$ unchanged.
     reached so far); it reads only the step's own values and stored or
     lower-stratum elements, never the closure, so the closure is still the
     least fixpoint of a fixed relation.
+    When $E$ has a composite identifier the closure ranges over the rows
+    of $\tbl{t}_E$: its binders are rows $r_v, r_w$ of $\tbl{t}_E$ whose
+    key columns hold $\bar y_v, \bar y_w$, its ends rows holding $\bar
+    y_s, \bar y_t$, and the recursive query carries all of the key's
+    columns (one per leaf), equating them part by part. Rows of
+    $\tbl{t}_E$ and objects of $E$ correspond one to one through $\Key_E$
+    (also when $E$ has a surrogate: the natural key is \texttt{UNIQUE NOT
+    NULL}), so this is the closure over $E$'s objects carried by that
+    bijection. With no table there is no such row to range over, and the
+    element stays stored.
 \end{itemize}
 In FreeFBM $T$'s table rules are derivation rules of $T$
 (\texttt{compileTableRule}), so Lemma~\ref{lem:derived} applies to $T$ as
@@ -1381,7 +1392,11 @@ correspond by Lemma~\ref{lem:unfold} (a negation in the step by its
 connective case: the step is a formula of the fragment, evaluated for each
 pair $v, w$ before any closing), so the recursive query gives
 $\lk$ of the pairs of the closure; the copies of the step that bind its ends
-hold whenever the closure does, so they change no answer. A self-reading
+hold whenever the closure does, so they change no answer. Over a type with
+a composite identifier the closure ranges over the rows of its table, which
+correspond one to one to its objects by $\Key_E$; a relation and its image
+under a bijection have images of each other as transitive closures, so the
+recursive query again gives $\lk$ of the pairs. A self-reading
 semi-derived $d$ is stored, in $S^-$, with $\varrho_d$ among its
 constraints; $\Fwd^-(\pop^-)$ satisfies $\tau(\varrho_d)$ by
 Lemma~\ref{lem:unfold}, so the least fixpoint that the view computes from
@@ -1547,7 +1562,9 @@ table, so no fact type is absorbed into it (one with a simple uniqueness
 constraint on its role only is a fact table), and the columns holding its
 key refer to its nearest supertypes with a table when it inherits their
 identifier (through a surrogate when their key root has one; that the
-referenced object is a member is carried, \texttt{membershipEntries}), and otherwise to
+referenced object is a member is carried, \texttt{membershipEntries}; when
+such a supertype is a view type, also to that view type's nearest stored
+supertypes, as every reference to a view type does), and otherwise to
 the tables of its key's parts, as for any type without a table. A type of
 $N$ below a view type does not keep that type from being one: it is in no
 table. Its population is derived from $S^-$ on both sides, so $\Fwd$ and
@@ -1737,7 +1754,8 @@ reduces $M^s$ to $M$ instead.
     type, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a
     derived binary's computed role, transitive closures over an entity type
-    without a table whose step has a negation or that are $\mathsf{TC}^*$, and
+    without a table whose step has a negation, that are $\mathsf{TC}^*$, or
+    whose type has a composite identifier, and
     self-reading semi-derived rules of absorbed columns and subtypes (Rmap
     leaves them stored or out; SQL Server gets no recursive views). The proof of Section~\ref{sec:derived}
     is about the logic of $T$; that a DBMS evaluates the views as their table

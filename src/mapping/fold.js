@@ -518,6 +518,7 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     const t = ctxX.otById.get(varType.get(arg))
     if (t?.kind !== 'entity' || atomics.types.get(t.id)?.length) return
     if (c.star) throw new FoldError(`its reflexive closure (TC*) is over ${t.name}, which has no table of its own`)
+    if (slotsOf(arg).length !== 1) throw new FoldError(`its transitive closure is over ${t.name}, which has a composite identifier and no table of its own`)
     const ren = new Map(c.vars.map(v => [v.id, `${v.id}~e${++endN}`]))
     ren.set(c.own[k].id, arg)
     for (const v of c.vars) if (ren.get(v.id) !== arg) varType.set(ren.get(v.id), v.typeId)
@@ -548,12 +549,15 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
     grp = null
   })
   // A closure's step (group c<i>): over the values that identify its two
-  // variables, one each.
+  // variables. Over objects with a composite identifier the step also names
+  // the rows of their type's table, which the closure in T ranges over.
   tcs.forEach((c, i) => {
-    for (const id of [...c.own.map(v => v.id), ...c.args]) if (slotsOf(id).length !== 1) throw new FoldError('its transitive closure is over objects with a composite identifier')
+    const composite = [...c.own.map(v => v.id), ...c.args].some(id => slotsOf(id).length !== 1)
+    if (composite && !c.own.every(v => atomics.types.get(v.typeId)?.length)) throw new FoldError('its transitive closure is over objects with a composite identifier and no table of their own')
     grp = `c${i}`
     c.atoms.filter(a => a.t !== 'not').forEach(doAtom)
     named(c.vars.filter(v => !c.own.some(o => o.id === v.id)))
+    if (composite) for (const v of c.own) { const e = atomics.types.get(v.typeId)[0]; use(e, [[e.atomic.key, slotsOf(v.id)]]) }
     stepNegs(c).forEach((ng, j) => {
       grp = `c${i}n${j}`
       ng.atoms.forEach(doAtom)
@@ -602,7 +606,7 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   for (const x of frag.terms ?? []) termVars(x.term).forEach(id => addFrontier(valueSlot(id)))
   for (const g of aggs) for (const v of g.own) slotsOf(v.id).forEach(s => addFrontier(S.find(s)))
   // A closure's ends, and its own two values (in its step), are named too.
-  for (const c of tcs) for (const id of [...c.args, ...c.own.map(v => v.id)]) addFrontier(S.find(slotsOf(id)[0]))
+  for (const c of tcs) for (const id of [...c.args, ...c.own.map(v => v.id)]) slotsOf(id).forEach(x => addFrontier(S.find(x)))
   if (!forView) for (const s of frontier.keys()) if (S.const.has(s)) throw new FoldError('its own values are fixed by a constant')
 
   // The other side: joined through the slots.
@@ -610,9 +614,13 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   // Each closure as an atom of the pattern: { t: 'tc', star, from, to, self:
   // [$v, $w], vars, atoms }, its step binding $v and $w.
   if (tcs.length) {
-    const nm = (id) => frontier.get(S.find(slotsOf(id)[0]))
+    // (Over objects with a composite identifier, each end and value is the
+    // list of the names of its parts.)
+    const nms = (id) => slotsOf(id).map(x => frontier.get(S.find(x)))
     tcs.forEach((c, i) => {
       const part = ySide.tcs?.[`c${i}`] ?? { vars: [], atoms: [] }
+      const composite = [...c.args, ...c.own.map(v => v.id)].some(id => slotsOf(id).length !== 1)
+      const nm = (id) => (composite ? nms(id) : nms(id)[0])
       const atom = { t: 'tc', star: c.star, from: nm(c.args[0]), to: nm(c.args[1]), self: c.own.map(v => nm(v.id)), vars: part.vars, atoms: part.atoms }
       if (c.parent == null) ySide.atoms.push(atom)
       else if (typeof c.parent === 'number') ySide.atoms.find(a => a.t === 'not' && a._g === c.parent).atoms.push(atom)
