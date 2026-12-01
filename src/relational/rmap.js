@@ -200,7 +200,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   for (let changed = true; changed;) {
     changed = false
     for (const id of [...viewCands]) {
-      if (supersOf(id).some(s => derivedEntity(s) && !viewCands.has(s)) || subsOf(id).some(s => derivedEntity(s) && !viewCands.has(s))) { viewCands.delete(id); changed = true }
+      if (supersOf(id).some(s => derivedEntity(s) && !viewCands.has(s)) || subsOf(id).some(s => derivedEntity(s) && !viewCands.has(s) && asView(ctx.otById.get(s)))) { viewCands.delete(id); changed = true }
     }
   }
   const viewTypes = viewCands
@@ -382,9 +382,16 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
       from += n
     }
   }
+  // The tables a reference to a type points at: its own, or for a fully
+  // derived type without a table that inherits its identifier, its nearest
+  // supertypes with one (it is a subset of each; that its members meet its
+  // rule is carried as a constraint).
+  const refsTo = (typeId) => (entities.has(typeId) ? [typeId]
+    : derivedEntity(typeId) ? tableSupersOf(typeId).filter(s => entities.has(s) && sameKey(typeId, s)) : [])
+  const refAlias = (typeId) => refsTo(typeId)[0] ?? typeId
   // The columns that refer to a player: its surrogate or its natural key.
   const refCols = (typeId) => {
-    const e = entities.get(typeId)
+    const e = entities.get(refAlias(typeId))
     const root = e && entities.get(e.keyRoot)
     if (root?.surrogate) return [{ name: root.surrogate.name, sql: 'integer', leaf: null }]
     return heldOf(typeId).map(colOf)
@@ -456,7 +463,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
           notNull: true,
           ranges: [...(c.ranges ?? []), ...(isValue && r.valueRange?.length ? [r.valueRange] : [])],
         }))
-        if (entities.has(player)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: player })
+        if (refsTo(player).length) for (const P of refsTo(player)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: P })
         else if (!isValue) partFks(t, player, cols)
         return cols
       })
@@ -577,7 +584,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
         ranges: [...(r.ranges ?? []), ...(isValue && role.valueRange?.length ? [role.valueRange] : [])],
       }))
       if (simpleUc(f, a.other)) t.uniques.push(cols.map(c => c.name))
-      if (entities.has(player)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: player })
+      if (refsTo(player).length) for (const P of refsTo(player)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: P })
       else if (!isValue) partFks(t, player, cols)
       // An optional reference of several columns: all filled in or none, or
       // a row could hold part of a reference, which no rule reads (and which
@@ -620,7 +627,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
         return c
       })
       t.roleCols.push(cols)
-      if (entities.has(role.objectTypeId)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: role.objectTypeId })
+      if (refsTo(role.objectTypeId).length) for (const P of refsTo(role.objectTypeId)) t.fks.push({ cols: cols.map(c => c.name), refTypeId: P })
       else partFks(t, role.objectTypeId, cols)
     })
     const ucs = [...(f.preferredUniqueness ?? []), ...(f.uniqueness ?? []).map(u => u.roles ?? [])].filter(u => u.length)
@@ -687,7 +694,7 @@ export function planRelational(state, ormSchemaId, { surrogates = 'never', overr
   const written = new Set([...viewTypes, ...[...absorbed.values()].flat().filter(a => a.derived || a.semi).map(a => a.fact.id),
     ...tables.filter(t => t.factId && (t.derived || t.semi)).map(t => t.factId), ...[...entities.values()].filter(e => e.semi).map(e => e.typeId)])
   const notViews = new Set(derivedEls.map(x => x.id).filter(id => !written.has(id)))
-  return { tables, entities, keyOf, heldOf, refCols, ctx, els, log, skipped, viewTypes, notViews,
+  return { tables, entities, keyOf, heldOf, refCols, refAlias, ctx, els, log, skipped, viewTypes, notViews,
     derivedEls: derivedEls.map(x => ({ id: x.id, label: x.name ?? factLabel(x, typeName), kind: x.derivation, fact: !ctx.otById.has(x.id), asView: x.asView !== false, forcedBy: forced.get(x.id) ?? null })) }
 }
 
@@ -827,6 +834,7 @@ function identify(sc, plan, id, typeId, names) {
 // frontier names of its natural key; a surrogate is joined through its
 // table's row with the natural key.
 function refArgs(rsc, plan, rel, typeId, cols, names) {
+  typeId = plan.refAlias?.(typeId) ?? typeId
   const e = plan.entities.get(typeId)
   const root = e && plan.entities.get(e.keyRoot)
   if (!root?.surrogate) return heldArgs(rsc, plan, rel, cols, plan.heldOf(typeId), names)
@@ -926,7 +934,7 @@ function buildRules(plan, rel) {
         if (args.every(Boolean)) typeAtom = { t: 'fact', factId: nf.id, args }
       }
       push(typeName(e.typeId), osc, typeAtom, rsc, { t: 'rel', tableId: rel.table(t.name), args: k.args })
-      if (e.view || (e.semi && !e.ownKey && !plan.ctx.otById.get(e.typeId)?.isIndependent)) derived.set(rules.at(-1).id, { typeId: e.typeId, table: t.name, kind: 'table', roleNames: [k.names], semi: !e.view })
+      if (e.view || (e.semi && !e.ownKey)) derived.set(rules.at(-1).id, { typeId: e.typeId, table: t.name, kind: 'table', roleNames: [k.names], semi: !e.view })
     }
     // Absorbed fact types (a view type's: in its stored part).
     for (const [t, p] of [...e.tableObj.parts.map(p => [e.tableObj, p]), ...(e.baseObj?.parts ?? []).map(p => [e.baseObj, p])]) {
