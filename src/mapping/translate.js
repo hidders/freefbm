@@ -402,7 +402,17 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
           const body = tr(g.body)
           const [s, t] = g.args.map(a => (a ? slotsOf(a) : fail('it uses a transitive closure with an open end')))
           if (s.length !== 1 || t.length !== 1) fail('it takes a transitive closure over entities with a composite identifier')
-          return { t: 'tc', star: !!g.star, vars: declared([sv[0], sw[0]]), body, args: [s[0], t[0]] }
+          // Values of one key may sit in columns of several value types
+          // there (e3_nr, e4_nr): the closure's binders and ends take v's
+          // type, met by ≈ where a slot has another.
+          const [v, w] = declared([sv[0], sw[0]])
+          const eq = (a, b) => ({ t: 'vcmp', op: '≈', left: { t: 'var', id: a }, right: { t: 'var', id: b } })
+          const w1 = v.typeId === w.typeId ? w : { id: `${w.id}~w`, typeId: v.typeId }
+          const step = w1 === w ? body : { t: 'exists', v: w, body: andOf([body, eq(w.id, w1.id)]) }
+          const ends = [s[0], t[0]].map((x, i) => (slotType.get(x) === v.typeId ? { id: x } : { id: `${x}~e${i}`, typeId: v.typeId, of: x }))
+          const tc = { t: 'tc', star: !!g.star, vars: [v, w1], body: step, args: ends.map(e => e.id) }
+          const outer = ends.filter(e => e.of)
+          return outer.length ? existsAll(outer.map(({ id, typeId }) => ({ id, typeId })), andOf([...outer.map(e => eq(e.id, e.of)), tc])) : tc
         }
         default: return fail(`it uses ${g.t}`)
       }
