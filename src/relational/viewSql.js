@@ -210,7 +210,11 @@ function selectText(select, c, distinct = false) {
 const boolLiteral = (b) => (sqlDialect() === 'sqlserver' ? `CAST(${b ? 1 : 0} AS BIT)` : b ? 'TRUE' : 'FALSE')
 
 // One rule's query: the head's columns (key first) from its body.
-function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = null, bases = null) {
+// rec (SQL Server): the recursive member of the query of a rule that reads
+// its own rows (self, a CTE that keeps the path of rows it went through in
+// the column rec.path): each row it gives is not yet on that path, and its
+// columns are cast to their types (rec.cast), as the anchor's are.
+function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = null, bases = null, rec = null) {
   const side = expandSide(treeToSide(rule.body).side, ctx)
   // The columns the query reads.
   const read = new Set()
@@ -233,14 +237,28 @@ function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = 
   }
   const counter = { n: 0, nameOf }
   const c = compile(side, model, null, counter)
-  const sel = cols.map(col => {
+  const exprs = cols.map(col => {
     const h = rule.head?.[col.fact.id]
-    if (!h) return `${nullOf(col)} AS ${q(col.name)}`
-    if (h.k === 'flag') return `${boolLiteral(true)} AS ${q(col.name)}`
-    if (h.k === 'term') return `${termSql(h.term, c, model, ctx, counter)} AS ${q(col.name)}`
+    if (!h) return nullOf(col)
+    if (h.k === 'flag') return boolLiteral(true)
+    if (h.k === 'term') return termSql(h.term, c, model, ctx, counter)
     if (!c.ys.has(h.y)) no(`$${h.y} is not given by the query`)
-    return `${c.ys.get(h.y)} AS ${q(col.name)}`
+    return c.ys.get(h.y)
   })
+  let text
+  if (rec) {
+    // T-SQL's recursive member: one reference to the CTE, in its FROM, no
+    // DISTINCT, outer joins or subqueries.
+    const own = c.from.filter(f => f.startsWith(`${q(self)} `))
+    if (own.length !== 1 || c.laterals.length) no(`a rule that reads its own table ${own.length > 1 ? 'twice' : c.laterals.length ? 'with an optional part' : 'other than in its own rows'} in SQL Server`)
+    const alias = own[0].slice(q(self).length + 1)
+    const cast = exprs.map((e, i) => rec.cast(cols[i], e))
+    const key = cast.map(e => `COALESCE(CAST(${e} AS NVARCHAR(MAX)), '~')`).join(", '/', ")
+    const p = `${alias}.${q(rec.path)}`
+    const where = [...c.where, `CHARINDEX(CONCAT('|', ${key}, '|'), ${p}) = 0`]
+    text = selectText([...cast.map((e, i) => `${e} AS ${q(cols[i].name)}`), `CAST(CONCAT(${p}, ${key}, '|') AS NVARCHAR(MAX)) AS ${q(rec.path)}`].join(', '), { ...c, where })
+    if (text.split(`${q(self)} `).length !== 2 || /\(SELECT |EXISTS \(/.test(text)) no('a rule that reads its own table with a negation, closure or aggregate in SQL Server')
+  } else text = selectText(exprs.map((e, i) => `${e} AS ${q(cols[i].name)}`).join(', '), c, true)
   const uses = new Set()
   for (const v of side.vars ?? []) if (model.tables.some(t => t.id === v.typeId)) uses.add(v.typeId)
   const walk = (atoms) => { for (const a of atoms ?? []) { if (a.vars) for (const v of a.vars) if (model.tables.some(t => t.id === v.typeId)) uses.add(v.typeId); if (a.atoms) walk(a.atoms) } }
@@ -250,7 +268,7 @@ function ruleQuery(rule, table, model, ctx, cols, nullOf = () => 'NULL', self = 
     walk(p.atoms)
   }
   for (const id of baseUses) uses.delete(id)
-  return { text: selectText(sel.join(', '), c, true), uses, baseUses }
+  return { text, uses, baseUses }
 }
 
 export function tableViews(state, model, typeSql) {
@@ -323,12 +341,27 @@ function viewsWith(state, model, typeSql, bases) {
             // A rule that reads its own rows: their least fixpoint, a
             // recursive query of the stored rows and what the rule gives
             // over the rows so far (UNION stops when nothing is new).
-            if (sqlDialect() !== 'postgresql') no(`a rule that reads its own table in ${sqlDialect() === 'oracle' ? 'Oracle' : 'SQL Server'}`)
+            // SQL Server has no UNION in a recursive query: UNION ALL, each
+            // row keeping the path of rows it was derived through and never
+            // derived again on it (as its closures do), at the top of the
+            // view.
+            if (sqlDialect() === 'oracle') no('a rule that reads its own table in Oracle')
             const rec = `${t.name}_rec`
-            const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed, rec, bases)
-            r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))
             const cs = baseCols.map(c => q(c.name)).join(', ')
-            base = `WITH RECURSIVE ${q(rec)}(${cs}) AS (${base}\n  UNION\n  ${r.text.replace(/^SELECT DISTINCT /, 'SELECT ')}) SELECT ${cs} FROM ${q(rec)}`
+            if (sqlDialect() === 'sqlserver') {
+              const path = `${rec}_path`
+              const cast = (c, e) => { const ty = typeSql(c.vt.datatypeAssignment, null); return ty ? `CAST(${e} AS ${ty})` : e }
+              const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed, rec, bases, { path, cast })
+              r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))
+              const anchor = baseCols.map(c => cast(c, q(c.name)))
+              const key = anchor.map(e => `COALESCE(CAST(${e} AS NVARCHAR(MAX)), '~')`).join(", '/', ")
+              tsqlCtes.push(`${q(rec)}(${cs}, ${q(path)}) AS (SELECT ${[...anchor.map((e, i) => `${e} AS ${q(baseCols[i].name)}`), `CAST(CONCAT('|', ${key}, '|') AS NVARCHAR(MAX)) AS ${q(path)}`].join(', ')} FROM ${q(res.baseName)}\n    UNION ALL\n    ${r.text})`)
+              base = `SELECT DISTINCT ${cs} FROM ${q(rec)}`
+            } else {
+              const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed, rec, bases)
+              r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))
+              base = `WITH RECURSIVE ${q(rec)}(${cs}) AS (${base}\n  UNION\n  ${r.text.replace(/^SELECT DISTINCT /, 'SELECT ')}) SELECT ${cs} FROM ${q(rec)}`
+            }
           } else {
             const r = ruleQuery(rowRule, t, model, ctx, baseCols, typed, res.baseName, bases)
             r.uses.forEach(u => res.uses.add(u)); r.baseUses.forEach(u => res.baseUses.add(u))
