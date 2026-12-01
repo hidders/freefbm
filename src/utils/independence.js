@@ -30,6 +30,9 @@ export function identifiedRoles(state) {
   // A subtype's own identifier while runs read it as an ordinary key
   // (src/mapping/inheritedIdentifiers.js).
   for (const f of (state.facts ?? [])) for (const ri of f.ownIdentifierRoles ?? []) out.add(`${f.id}:${ri}`)
+  // A subtype link read as a fact type (src/mapping/objectifiedSubtypes.js):
+  // being a subtype or supertype is no role played.
+  for (const f of (state.facts ?? [])) if (f._isa) f.roles.forEach((_, i) => out.add(`${f.id}:${i}`))
   const factById = new Map((state.facts ?? []).map(f => [f.id, f]))
   for (const c of (state.constraints ?? [])) {
     if (c.constraintType !== 'uniqueness' || !c.isPreferredIdentifier) continue

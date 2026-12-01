@@ -892,6 +892,9 @@ function buildRules(plan, rel) {
     return key.map(c => (key.length === 1 ? col.name : `${base}_${c.name}`))
   }
   const refNames = (player, cols) => {
+    // (A derived type without a table is referred to through its nearest
+    // supertype with one, as refCols and refArgs do.)
+    player = plan.refAlias?.(player) ?? player
     const e = plan.entities.get(player)
     if (e && plan.entities.get(e.keyRoot).surrogate) return viaSurrogate(cols[0], player)
     const out = plan.heldOf(player).flatMap((it, i) => (it.sur ? viaSurrogate(cols[i], it.sur) : [cols[i].name]))

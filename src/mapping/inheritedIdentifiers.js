@@ -204,7 +204,7 @@ export function withInheritedIdentifiers(state, schemaIds) {
   // An objectified fact type whose instances are its tuples, with a role
   // whose cells change: its cells change part by part.
   const nestedMemo = new Map()
-  const nestedOf = (id) => {
+  const nestedOf0 = (id) => {
     if (nestedMemo.has(id)) return nestedMemo.get(id)
     nestedMemo.set(id, null)
     const f = factById.get(id)
@@ -216,7 +216,7 @@ export function withInheritedIdentifiers(state, schemaIds) {
   // An entity type with a composite identifier, a part of which changes:
   // its cells change part by part (the players of its identifying roles).
   const compMemo = new Map()
-  const compositeOf = (id) => {
+  const compositeOf0 = (id) => {
     if (compMemo.has(id)) return compMemo.get(id)
     compMemo.set(id, null)
     const t = otById.get(id)
@@ -228,6 +228,22 @@ export function withInheritedIdentifiers(state, schemaIds) {
     compMemo.set(id, out)
     return out
   }
+  // A subtype that inherits its identifier from an objectified fact type or
+  // a type with a composite identifier has its cells: they change as its.
+  const srcMemo = new Map()
+  const idSource = (id) => {
+    if (srcMemo.has(id)) return srcMemo.get(id)
+    srcMemo.set(id, id)
+    const t = otById.get(id)
+    let out = id
+    if (t && !own.has(id) && !ownScheme(t)) {
+      for (const s of subtypes) if (s.subId === id && s.inheritsPreferredIdentifier !== false) { out = idSource(s.superId); break }
+    }
+    srcMemo.set(id, out)
+    return out
+  }
+  const nestedOf = (id) => nestedOf0(idSource(id))
+  const compositeOf = (id) => compositeOf0(idSource(id))
   const changes = (typeId) => !!holderOf(typeId) || !!nestedOf(typeId) || !!compositeOf(typeId)
   // The copy's cell of a cell of a type, undefined when it has none.
   const convert = (typeId, cell) => {
