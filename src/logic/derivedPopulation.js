@@ -276,7 +276,12 @@ export function makePopulationEvaluator(rawData) {
       if (s.byParams.has(pk)) return s.byParams.get(pk)
       const [v, w] = n.vars
       const adj = new Map()
-      for (const e of solve(n.body, [{ id: v.id, typeIds: [v.typeId] }, { id: w.id, typeIds: [w.typeId] }], env)) {
+      // The step's own ∃ variables solved with v and w (its fact atoms drive
+      // the join), one witness per pair.
+      let body = n.body
+      const inner = []
+      while (body?.t === 'exists' && !env.has(body.v.id)) { inner.push({ id: body.v.id, typeIds: [body.v.typeId] }); body = body.body }
+      for (const e of solve(body, [{ id: v.id, typeIds: [v.typeId] }, { id: w.id, typeIds: [w.typeId] }, ...inner], env, 0, [v.id, w.id])) {
         const from = e.get(v.id).key
         if (!adj.has(from)) adj.set(from, [])
         adj.get(from).push(e.get(w.id).key)
@@ -408,14 +413,87 @@ export function makePopulationEvaluator(rawData) {
       })
       return lifted ? liftExists({ t: 'and', args: out }, vs, env) : b
     }
-    const solve = (formula, vs, env0 = new Map(), limit = 0) => {
+    // A conjunction whose atoms fall apart into parts that share no
+    // variable, joined only by negations or closures (a rule asking for two
+    // rows that are not connected): each part is solved on its own, one
+    // binding per combination of the values the projection and those
+    // conditions read, and the parts' bindings are then combined, instead
+    // of solving one part again for every binding of the other.
+    const solveApart = (formula, vs, env0, project) => {
+      const conjuncts = formula.t === 'and' ? formula.args : [formula]
+      const ids = vs.filter(v => !env0.has(v.id)).map(v => v.id)
+      if (ids.length < 2) return null
+      const mentions = conjuncts.map(c => {
+        const text = JSON.stringify(c)
+        return ids.filter(id => text.includes(`"${id}"`))
+      })
+      const up = new Map(ids.map(id => [id, id]))
+      const find = (id) => { while (up.get(id) !== id) id = up.get(id); return id }
+      const joins = (c) => c.t !== 'not' && c.t !== 'tc'
+      conjuncts.forEach((c, k) => {
+        if (!joins(c)) return
+        for (const id of mentions[k].slice(1)) up.set(find(id), find(mentions[k][0]))
+      })
+      const roots = [...new Set(ids.map(find))]
+      if (roots.length < 2) return null
+      const cross = conjuncts.filter((c, k) => new Set(mentions[k].map(find)).size !== 1)
+      const crossText = JSON.stringify(cross)
+      const parts = []
+      for (const r of roots) {
+        const own = conjuncts.filter((c, k) => mentions[k].length && mentions[k].every(id => find(id) === r))
+        const pvs = vs.filter(v => ids.includes(v.id) && find(v.id) === r)
+        const iface = pvs.map(v => v.id).filter(id => project.includes(id) || crossText.includes(`"${id}"`))
+        const body = own.length === 1 ? own[0] : { t: 'and', args: own }
+        const envs = solve(body, pvs, env0, iface.length ? 0 : 1, iface.length ? iface : null)
+        if (state.failure || !envs.length) return []
+        parts.push({ ids: pvs.map(v => v.id), envs })
+      }
+      const out = []
+      const seen = new Set()
+      const combine = (i, env) => {
+        if (state.failure) return
+        if (i === parts.length) {
+          if (!cross.every(c => holds(c, env))) return
+          const k = JSON.stringify(project.map(id => env.get(id)?.key))
+          if (seen.has(k)) return
+          seen.add(k)
+          out.push(env)
+          return
+        }
+        for (const e of parts[i].envs) {
+          const inner = new Map(env)
+          for (const id of parts[i].ids) inner.set(id, e.get(id))
+          combine(i + 1, inner)
+        }
+      }
+      combine(0, new Map(env0))
+      return out
+    }
+    // With project (variable ids), one binding per combination of their
+    // values: once they are bound, the other variables are existential and
+    // one witness is enough (a rule with many ∃ variables may have far more
+    // bindings than answers).
+    const solve = (formula, vs, env0 = new Map(), limit = 0, project = null) => {
+      if (project && !limit) {
+        const split = solveApart(formula, vs, env0, project)
+        if (split) return split
+      }
       const conjuncts = formula.t === 'and' ? formula.args : [formula]
       const atoms = conjuncts.filter(c => c.t === 'fact' && atomFact(ctx, c.factId))
       const out = []
       const typeIdsOf = new Map(vs.map(v => [v.id, v.typeIds]))
+      const seen = project ? new Set() : null
       const go = (env) => {
         if (state.failure || (limit && out.length >= limit)) return
         const open = vs.filter(v => !env.has(v.id))
+        if (project && project.every(id => env.has(id))) {
+          const k = JSON.stringify(project.map(id => env.get(id).key))
+          if (seen.has(k)) return
+          if (!open.length) { if (holds(formula, env)) { seen.add(k); out.push(env) } return }
+          const one = solve(formula, open, env, 1)
+          if (one.length) { seen.add(k); out.push(one[0]) }
+          return
+        }
         if (!open.length) { if (holds(formula, env)) out.push(env); return }
         // An atom joined to what is bound first (through an index), so that
         // atoms of separate parts are not scanned one inside the other.
@@ -536,7 +614,7 @@ export function makePopulationEvaluator(rawData) {
     while (body?.t === 'exists') { bound.push({ id: body.v.id, typeIds: [body.v.typeId] }); body = body.body }
     const once = () => {
       const ev = makeEval(typing)
-      const envs = ev.solve(body, [...parts.map(p => ({ id: p.id, typeIds: [p.typeId] })), ...bound])
+      const envs = ev.solve(body, [...parts.map(p => ({ id: p.id, typeIds: [p.typeId] })), ...bound], new Map(), 0, parts.map(p => p.id))
       if (ev.state.failure) return { error: ev.state.failure }
       return fromCells(envs.map(env => {
         const cells = parts.map(p => env.get(p.id)?.cell)
@@ -627,7 +705,7 @@ export function makePopulationEvaluator(rawData) {
       return r
     }
     const ev = makeEval(typing)
-    const bindings = ev.solve(parts.body, [...parts.selected, ...parts.extra])
+    const bindings = ev.solve(parts.body, [...parts.selected, ...parts.extra], new Map(), 0, parts.eqs.length ? null : parts.selected.map(v => v.id))
     if (ev.state.failure) return { error: ev.state.failure }
 
     // The cell of a computed value in the stored population of a type, or a
