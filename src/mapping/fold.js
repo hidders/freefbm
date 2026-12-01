@@ -568,15 +568,43 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   }
   // An end of a closure whose type has no table of its own is bound by a
   // step out of it (or into it), which the closure implies: ∃w' step(s, w'),
-  // ∃v' step(v', t). TC* holds for every instance, which such a type can't
-  // list.
+  // ∃v' step(v', t). TC* holds for every instance as well: an end the rule
+  // binds elsewhere needs nothing more, else it is bound by the one role
+  // every instance plays (a mandatory role, or the only role the type plays
+  // besides its identification: it is not independent, as it has no table);
+  // without one the instances are those of several roles, a union no view
+  // pattern writes.
   let endN = 0
   const ends = []   // { atom, grp }
+  const boundBy = (g) => (g == null ? frag.atoms : typeof g === 'number' ? negs[g]?.atoms : String(g).startsWith('a') ? aggs[Number(String(g).slice(1))]?.atoms : null) ?? []
+  const boundElsewhere = (arg, g) => [...boundBy(null), ...(g == null ? [] : boundBy(g))]
+    .some(a => a.t === 'fact' && a.args.includes(arg) && atomics.facts.get(a.factId)?.length)
+  const everyInstancePlays = (typeId) => {
+    const own = new Set((schemeParts(typeId, ctxX, els) ?? []).map(p => `${p.factId}#${p.entityRoleIndex}`))
+    const roles = []
+    for (const f of ctxX.factById.values()) f.roles.forEach((r, i) => {
+      if (r.objectTypeId === typeId && !own.has(`${f.id}#${i}`) && !f._link) roles.push({ f, i, r })
+    })
+    const pick = roles.find(x => x.r.mandatory) ?? (roles.length === 1 ? roles[0] : null)
+    return pick && pick.f.derivation !== 'derived' && atomics.facts.get(pick.f.id)?.length ? pick : null
+  }
   for (const c of tcs) c.args.forEach((arg, k) => {
     const t = ctxX.otById.get(varType.get(arg))
     if (t?.kind !== 'entity' || atomics.types.get(t.id)?.length) return
-    if (c.star) throw new FoldError(`its reflexive closure (TC*) is over ${t.name}, which has no table of its own`)
     if (slotsOf(arg).length !== 1) throw new FoldError(`its transitive closure is over ${t.name}, which has a composite identifier and no table of its own`)
+    if (c.star) {
+      if (boundElsewhere(arg, c.parent)) return
+      const pl = everyInstancePlays(t.id)
+      if (!pl) throw new FoldError(`its reflexive closure (TC*) is over ${t.name}, which has no table of its own and no role every instance plays`)
+      const args = pl.f.roles.map((r, i) => {
+        if (i === pl.i) return arg
+        const id = `${arg}~p${++endN}`
+        varType.set(id, r.objectTypeId)
+        return id
+      })
+      ends.push({ atom: { t: 'fact', factId: pl.f.id, args }, grp: c.parent })
+      return
+    }
     const ren = new Map(c.vars.map(v => [v.id, `${v.id}~e${++endN}`]))
     ren.set(c.own[k].id, arg)
     for (const v of c.vars) if (ren.get(v.id) !== arg) varType.set(ren.get(v.id), v.typeId)
