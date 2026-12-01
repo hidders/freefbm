@@ -581,6 +581,13 @@ export function makePopulationEvaluator(rawData) {
               inner.set(id, { cell: t[i], key, typeIds })
               if (tried && typeAtoms.has(id) && !typeAtoms.get(id).every(c => holds(c, inner))) ok = false
             })
+            // Atoms this binding completes are checked now: the memo (tried)
+            // forgets variables no pending atom needs, so a binding that
+            // breaks one must not get that far.
+            if (ok) for (const b of atoms) {
+              if (b === atom || !b.args.some(id => id != null && !env.has(id) && inner.has(id))) continue
+              if (b.args.every(id => id == null || !typeIdsOf.has(id) || inner.has(id)) && !holds(b, inner)) { ok = false; break }
+            }
             if (ok) go(inner)
           }
           return
