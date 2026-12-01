@@ -56,15 +56,24 @@ export function carryLost(get, m, schemaId, elementIds, { to = 'the new version'
     return r.value.sides.source
   }
   const out = [...pre]
-  const undecided = new Set()
+  const undecided = new Map()   // key → its accounting result
   let added = 0
   carryEach(accounted(keys))
   // The undecided ones again once the others are carried: with those, the
-  // other side may have a finite counterexample (or keep them).
-  if (added && undecided.size) carryEach(accounted(undecided).filter(x => x.status === 'lost'))
+  // other side may have a finite counterexample (or keep them). Those still
+  // undecided are carried as their translation all the same: it holds in
+  // the image of every legal population (the translation is sound), so it
+  // refuses none, while leaving it out may let the other side hold what no
+  // legal population gives.
+  if (undecided.size) {
+    const again = added ? accounted(new Set(undecided.keys())) : [...undecided.values()]
+    const open = again.filter(x => x.status === 'lost' || x.status === 'unknown')
+    undecided.clear()
+    carryEach(open, true)
+  }
   return out
 
-  function carryEach(xs) {
+  function carryEach(xs, last = false) {
   let ctx = null
   // Lost ones, and ones accounting cannot decide (the chase may not end,
   // say a mandatory role its own type plays): carried when the translation
@@ -76,10 +85,10 @@ export function carryLost(get, m, schemaId, elementIds, { to = 'the new version'
       try { what = `${kind} ${formulaToString(x.entry.formula, (ctx ??= makeContext(get())))}` } catch { /* the kind alone */ }
     }
     const p = proposeTranslation(get(), m, x, 'source')
-    if (x.status === 'unknown' && (p.error || p.errors?.length || !['native', 'implied'].includes(p.status))) { undecided.add(x.key); continue }
+    if (!last && x.status === 'unknown' && (p.error || p.errors?.length || !['native', 'implied'].includes(p.status))) { undecided.set(x.key, x); continue }
     // A lost one whose translation accounting could not check (the chase
     // did not end) is carried all the same: without it, it is lost for sure.
-    const unchecked = x.status === 'lost' && !p.error && !p.errors?.length && p.status === 'unknown'
+    const unchecked = (x.status === 'lost' || last) && !p.error && !p.errors?.length && p.status === 'unknown'
     if (!unchecked && (p.error || p.errors?.length || !['native', 'implied'].includes(p.status))) { out.push(`Kept by nothing in ${to}: ${what}${p.error ? ` (${p.error})` : ''}; the Equivalence report says more`); continue }
     get().addCarriedConstraint(m.targetSchemaId, { rule: p.rule, deontic: p.deontic, graphical: p.graphical,
       from: { mappingId: m.id, schemaId: m.sourceSchemaId, text: what, key: x.key } })
