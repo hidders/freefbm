@@ -30,9 +30,12 @@
 // written as SQL by formulaSql.js (the query of ∀ō ¬φ is SELECT ō WHERE φ).
 //
 // composeExchangeSql(state, ex) → { sql, tables: [{ name, rules }], notes } |
-//   { error }. Parts that can't be written yet (optional parts, aggregates,
-// keys a run would invent, objectified fact types identified through their
-// links) leave their table or column out with a note.
+//   { error }. An optional part [$y](…) of a side read is written only where
+// a value it gives is wanted: the rows are the matches without it, and a
+// column it gives has a query of its own with it (and every part sharing a
+// value with it), LEFT JOINed, so NULL where it does not match. Parts that
+// can't be written yet (aggregates, objectified fact types identified
+// through their links) leave their table or column out with a note.
 
 import { stepMapping, stepEnds, checkExchange } from './exchanges.js'
 import { expandSide, asSide, sideContext } from './mapping.js'
@@ -122,15 +125,19 @@ function sideQuery(ex, fresh) {
   for (const v of ex.vars) { const id = fresh(); ren.set(v.id, id); qq.vars.set(id, v.typeId) }
   const rv = (id) => ren.get(id) ?? fail('a mapping rule has an atom with a missing variable')
   const front = new Map()
-  const add = (target, atoms) => {
+  // Optional parts [$y](…): each a group of its own, with its parents'
+  // atoms, put in only where a value it gives is wanted (withOpts).
+  const opts = []
+  const add = (target, atoms, group = null) => {
     for (const a of atoms) {
       switch (a.t) {
         case 'fact': target.atoms.push({ t: 'fact', factId: a.factId, args: a.args.map(rv) }); break
         case 'type': target.atoms.push({ t: 'type', typeId: a.typeId, arg: rv(a.arg) }); break
         case 'bind': {
-          if (target !== qq) fail('a mapping rule reads a frontier value inside a negation')
+          if (target !== qq && target !== group?.q) fail('a mapping rule reads a frontier value inside a negation')
           if (!front.has(a.y)) front.set(a.y, [])
           front.get(a.y).push(rv(a.v))
+          if (group) group.ys.add(a.y)
           break
         }
         case 'const': target.atoms.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: rv(a.v) }, right: { t: 'const', text: String(a.text ?? '').trim().replace(/^'(.*)'$/s, '$1') } }); break
@@ -141,16 +148,57 @@ function sideQuery(ex, fresh) {
           target.atoms.push({ t: 'not', q: inner })
           break
         }
-        case 'opt': fail('a mapping rule has an optional part ($y?), which is not written as SQL in a chain yet'); break
+        case 'opt': {
+          if (target !== qq && target !== group?.q) fail('a mapping rule has an optional part inside a negation')
+          const g = { q: { vars: new Map(group?.q.vars ?? []), atoms: [...(group?.q.atoms ?? [])] }, ys: new Set([...(group?.ys ?? []), ...(a.y ? [a.y] : [])]) }
+          for (const v of a.vars ?? []) { const id = fresh(); ren.set(v.id, id); g.q.vars.set(id, v.typeId) }
+          opts.push(g)
+          add(g.q, a.atoms, g)
+          break
+        }
         default: fail(`a mapping rule has a ${a.t} atom`)
       }
     }
   }
   add(qq, ex.atoms)
   // A frontier value read twice is the same value.
-  for (const vs of front.values()) for (const v of vs.slice(1)) qq.atoms.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: vs[0] }, right: { t: 'var', id: v } })
-  return { q: qq, front: new Map([...front].map(([y, vs]) => [y, vs[0]])) }
+  const eqs = []
+  for (const vs of front.values()) for (const v of vs.slice(1)) eqs.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: vs[0] }, right: { t: 'var', id: v } })
+  const base = new Set(qq.vars.keys())
+  // The equations about variables of the base alone go in the base.
+  const inBase = (e) => base.has(e.left.id) && base.has(e.right.id)
+  qq.atoms.push(...eqs.filter(inBase))
+  const out = { q: qq, front: new Map([...front].map(([y, vs]) => [y, vs[0]])), opts, eqs: eqs.filter(e => !inBase(e)) }
+  return out
 }
+
+// The query of a side with the optional parts that give the frontier
+// values ys (or any variable of vars): the rows where those parts match.
+function withOpts(sq, ys = [], vars = []) {
+  const want = new Set(ys), wantVars = new Set(vars)
+  const q = { vars: new Map(sq.q.vars), atoms: [...sq.q.atoms] }
+  // A part that reads a frontier value another part gives needs that part
+  // too (the two must agree), so the choice is closed under shared values.
+  const chosen = new Set()
+  for (let grew = true; grew;) {
+    grew = false
+    for (const g of sq.opts) {
+      if (chosen.has(g)) continue
+      if (![...g.ys].some(y => want.has(y)) && ![...g.q.vars.keys()].some(v => wantVars.has(v))) continue
+      chosen.add(g); grew = true
+      for (const y of g.ys) want.add(y)
+    }
+  }
+  for (const g of sq.opts) {
+    if (!chosen.has(g)) continue
+    for (const [k, v] of g.q.vars) q.vars.set(k, v)
+    q.atoms.push(...g.q.atoms)
+  }
+  q.atoms.push(...sq.eqs.filter(e => q.vars.has(e.left.id) && q.vars.has(e.right.id)))
+  return q
+}
+const exprVars = (e) => (e.t === 'lookup' ? e.where.flatMap(w => exprVars(w.expr)) : e.t === 'var' ? [e.id] : [])
+const leafYs = (lists) => lists.flatMap(l => (l ?? []).filter(x => x.y != null).map(x => x.y))
 
 const merge = (into, from) => { for (const [k, v] of from.vars) into.vars.set(k, v); into.atoms.push(...from.atoms) }
 const eqv = (a, b) => ({ t: 'vcmp', op: '≈', left: { t: 'var', id: a }, right: { t: 'var', id: b } })
@@ -379,7 +427,8 @@ function rewriteAtom(cx, a, fresh) {
       // builds more builds it too (a run's population is what the rules
       // build).
       const alts = cx.building(f.id).map(({ rule, roles }) => {
-        const { q: qq, front } = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
+        const sq = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
+        const qq = withOpts(sq, leafYs(roles)), front = sq.front
         roles.forEach((leaves, i) => leafAtoms(qq, front, cx.slots(a.args[i], f.roles[i].objectTypeId), leaves))
         return qq
       })
@@ -387,7 +436,8 @@ function rewriteAtom(cx, a, fresh) {
       return oneOrUnion(alts)
     }
     const alts = entries.map(({ rule, atomic }) => {
-      const { q: qq, front } = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
+      const sq = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
+      const qq = withOpts(sq, leafYs(atomic.roles)), front = sq.front
       atomic.roles.forEach((leaves, i) => leafAtoms(qq, front, cx.slots(a.args[i], f.roles[i].objectTypeId), leaves))
       return qq
     })
@@ -443,7 +493,8 @@ function rewriteAtom(cx, a, fresh) {
       if (!entries.length) return { none: true }
     }
     const alts = entries.map(({ rule, atomic }) => {
-      const { q: qq, front } = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
+      const sq = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
+      const qq = withOpts(sq, leafYs([atomic.key])), front = sq.front
       leafAtoms(qq, front, cx.slots(a.arg, t.id), atomic.key)
       return qq
     })
@@ -889,9 +940,11 @@ function contributions(state, step, lastModel, fresh, notes, cx, prev) {
           }
         }
         flat(to0.atoms)
-        const { q: qq, front } = sideQuery(expandSide(asSide(rule[fromSide]), ctxFrom), fresh)
+        const sq = sideQuery(expandSide(asSide(rule[fromSide]), ctxFrom), fresh)
+        const { front } = sq
+        const allVars = new Map([...sq.q.vars, ...sq.opts.flatMap(g => [...g.q.vars])])
         // Values of keys the step before invents.
-        const inventedVars = new Set([...qq.vars].filter(([, typeId]) => prev?.inventedTypes?.has(typeId)).map(([id]) => id))
+        const inventedVars = new Set([...allVars].filter(([, typeId]) => prev?.inventedTypes?.has(typeId)).map(([id]) => id))
         const valueOf = (v) => {
           const b = to.atoms.find(a => a.t === 'bind' && a.v === v)
           if (b) {
@@ -949,7 +1002,13 @@ function contributions(state, step, lastModel, fresh, notes, cx, prev) {
           }
           if (!t.pk?.length) fail(`${t.name} has no primary key`)
           // Each table row of the side gets the whole match.
-          out.push({ tableId: t.id, given, q: clone(qq), label: rule.name || 'a rule' })
+          // The rows are the matches of the side without its optional
+          // parts; a column from an optional part has its value where that
+          // part matches (the column's LEFT JOIN gives NULL elsewhere).
+          const keyVars = t.pk.flatMap(k => (given.has(k.fact.id) ? exprVars(given.get(k.fact.id)) : []))
+          const colQ = new Map()
+          for (const [fid, e] of given) if (sq.opts.length) colQ.set(fid, withOpts(sq, [], [...keyVars, ...exprVars(e)]))
+          out.push({ tableId: t.id, given, q: withOpts(sq, [], keyVars), colQ, label: rule.name || 'a rule' })
         }
       } catch (e) {
         if (!(e instanceof ComposeError)) throw e
@@ -1051,8 +1110,8 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
     const contribs = contributions(state, steps[lastStep], lastModel, fresh, notes, cxs[lastStep], cxs[lastStep - 1])
 
     // Each contribution, unfolded to the first schema: [q].
-    const unfold = (c) => {
-      let qs = [c.q]
+    const unfold = (c, q0 = c.q) => {
+      let qs = [q0]
       for (let i = lastStep; i >= 0; i--) {
         if (i === lastStep && !cxs[i].isView) continue
         qs = qs.flatMap(qq => rewrite(cxs[i], qq, fresh))
@@ -1093,9 +1152,18 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
           continue
         }
         if (!qs.length) continue
+        // A column read from an optional part: its own query.
+        const colQs = new Map()
+        try {
+          for (const [fid, q1] of c.colQ ?? []) colQs.set(fid, unfold(c, q1))
+        } catch (e) {
+          if (!(e instanceof ComposeError)) throw e
+          notes.push(`${c.label} (rows of ${t.name}) is left out: ${e.message}.`)
+          continue
+        }
         // (A value that took a key's slots is only their name.)
-        for (const qq of qs) for (const id of slotMap.adopted) if (qq.vars.has(id) && !JSON.stringify(qq.atoms).includes(`"${id}"`)) qq.vars.delete(id)
-        try { unfolded.push({ c: withInventedKeys(c, t, lastModel, slotMap), qs }) } catch (e) {
+        for (const qq of [qs, ...colQs.values()].flat()) for (const id of slotMap.adopted) if (qq.vars.has(id) && !JSON.stringify(qq.atoms).includes(`"${id}"`)) qq.vars.delete(id)
+        try { unfolded.push({ c: withInventedKeys(c, t, lastModel, slotMap), qs, colQs }) } catch (e) {
           if (!(e instanceof ComposeError)) throw e
           notes.push(`${c.label} (rows of ${t.name}) is left out: ${e.message}.`)
         }
@@ -1120,7 +1188,7 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       const outTypes = new Map()     // output name → SQL type, for constants
       const typeOfCol = (c) => typeSql(c?.vt?.datatypeAssignment, null)
       let keyNames = null
-      for (const { c, qs } of unfolded) {
+      for (const { c, qs, colQs } of unfolded) {
         const missing = keyCols.find(k => !c.given.has(k.fact.id))
         if (missing) { notes.push(`${c.label} (rows of ${t.name}) is left out: it does not give ${t.name}.${missing.name}.`); continue }
         if (!keyCols.every(k => fits(k.fact.id, c.given.get(k.fact.id)))) { notes.push(`${c.label} (rows of ${t.name}) is left out: it gives the key of ${t.name} in another form than the other rules.`); continue }
@@ -1139,7 +1207,7 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
             if (!fits(fid, expr)) fail('its rules give it in different forms')
             const vs = leavesOf(expr)
             const colTypes = new Map([...outTypes, ...leafColumns(expr, col).map((x, i) => [`v${i + 1}`, typeOfCol(x)])])
-            const s = selects(c, qs, [...keyLeaves, ...vs], [...keyNames, ...vs.map((_, i) => `v${i + 1}`)]).map(x => typedConstants(x, colTypes))
+            const s = selects(c, colQs.get(fid) ?? qs, [...keyLeaves, ...vs], [...keyNames, ...vs.map((_, i) => `v${i + 1}`)]).map(x => typedConstants(x, colTypes))
             if (!colSelects.has(fid)) colSelects.set(fid, [])
             colSelects.get(fid).push(...s)
           } catch (e) {

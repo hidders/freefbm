@@ -71,12 +71,37 @@ INSERT INTO home_address VALUES ('a@x', 'Elm 1', 'York'), ('b@x', 'Oak 2', 'Leed
 INSERT INTO work_address VALUES ('a@x', 'Main 3', 'York');
 `
 
+// Tables the optional parts of hand-written rules fill (--opt, over SAMPLE):
+// a section with its course's title and, where it has one, its room and the
+// room's capacity; a student's grades with the grade where there is one.
+const OPT_TARGET = `CREATE TABLE section_info (
+  code text NOT NULL,
+  term text NOT NULL,
+  year integer NOT NULL,
+  title text NOT NULL,
+  building text,
+  number integer,
+  capacity integer,
+  PRIMARY KEY (code, term, year)
+);
+CREATE TABLE student_grade (
+  id integer NOT NULL,
+  code text NOT NULL,
+  term text NOT NULL,
+  year integer NOT NULL,
+  name text NOT NULL,
+  grade text,
+  PRIMARY KEY (id, code, term, year)
+);
+`
+
 const args = process.argv.slice(2)
 const pg = args.includes('--pg')
 const outAt = args.indexOf('--out')
 const outDir = outAt >= 0 ? args[outAt + 1] : null
 const transforms = args.includes('--transforms')
 const withViews = args.includes('--views')
+const withOpt = args.includes('--opt')
 const perTransform = Number(process.env.PER ?? 3)
 const onlyAt = args.indexOf('--only')
 const only = onlyAt >= 0 ? args[onlyAt + 1].split(',') : []
@@ -270,9 +295,47 @@ function copyView(S) {
   return { viewId, schemaId: T }
 }
 
+// A mapping from schema S (SAMPLE's tables) to OPT_TARGET by hand-written
+// rules with optional parts on both sides.
+function optMapping(S) {
+  const { schemaId: T } = s().importPostgresDdl(OPT_TARGET, 'opt target')
+  const cs = sideContext(s(), S), ct = sideContext(s(), T)
+  const tab = (ctx, name) => ctx.tables.find(t => t.name === name)
+  const col = (t, name) => t.columns.find(c => c.name === name).fact.id
+  const row = (ctx, name, args) => {
+    const t = tab(ctx, name)
+    return { t: 'rel', tableId: t.id, args: Object.fromEntries(Object.entries(args).map(([c, a]) => [col(t, c), typeof a === 'string' ? { k: 'fv', y: a } : a])) }
+  }
+  const opt = (y) => ({ k: 'opt', y })
+  const and = (...args) => ({ t: 'and', args })
+  const id = s().addMapping(S, T, 'Optional parts')
+  const rules = [
+    { name: 'section_info', source: and(
+      row(cs, 'section', { code: 'c', term: 't', year: 'y', building: opt('b'), number: opt('n') }),
+      row(cs, 'course', { code: 'c', title: 'ti' }),
+      { t: 'opt', y: 'cap', body: row(cs, 'room', { building: 'b', number: 'n', capacity: 'cap' }) }),
+    target: row(ct, 'section_info', { code: 'c', term: 't', year: 'y', title: 'ti', building: opt('b'), number: opt('n'), capacity: opt('cap') }) },
+    { name: 'student_grade', source: and(
+      row(cs, 'takes', { id: 'i', code: 'c', term: 't', year: 'y', grade: opt('g') }),
+      row(cs, 'student', { id: 'i', name: 'nm' })),
+    target: row(ct, 'student_grade', { id: 'i', code: 'c', term: 't', year: 'y', name: 'nm', grade: opt('g') }) },
+  ]
+  for (const r of rules) {
+    const rid = s().addMappingRule(id)
+    s().updateMappingRule(id, rid, r)
+  }
+  return { mappingId: id, schemaId: T }
+}
+
 for (const input of inputs) {
   useOrmStore.setState(initial, true)
   const { schemaId: first } = s().importPostgresDdl(input.sql, input.name)
+  if (withOpt && input.name === 'sample') {
+    const at = s()
+    const { mappingId, schemaId } = optMapping(first)
+    verify(input, 'optional parts', { id: 'ex', name: 'opt', steps: [{ mappingId, direction: 'forward' }] }, schemaId)
+    useOrmStore.setState(at, true)
+  }
   s().guessOrmFromRelational(first)
   const guess = s().mappings.at(-1)
   s().generateRelationalFromOrm(guess.targetSchemaId, { surrogates: process.env.SURR ?? 'never' })
