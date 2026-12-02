@@ -70,6 +70,10 @@ Studente studies with Dipendente se e solo se Studente frequenta un Corso che Di
 ¬(∃ Student ∃ Course ∃ Credits ((Student assists in Course) ∧ (Course is worth Credits) ∧ ¬(∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))))
 È impossibile che ci sono uno Studente, un Corso e un Numero di crediti tali che quello Studente è assistente in quel Corso e quel Corso ha quel Numero di crediti e non è vero che quello Studente has credit load un TotalCredits che è (quel Numero di crediti più 5) per 2.
 
+# Derivation rule · Course is eventually followed by Course
+∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
+Corso₁ is eventually followed by Corso₂ se e solo se ci sono un Periodo₁ e un Periodo₂ tali che la combinazione di Corso₁ e Periodo₁ è collegata alla combinazione di Corso₂ e Periodo₂ tramite uno o più passi, ciascuno da una combinazione di Corso₃ e Periodo₃ a una combinazione di Corso₄ e Periodo₄ tale che Corso₃ in Periodo₃ leads to Corso₄ in Periodo₄.
+
 # Uniqueness (deontic) · StaffMember mentors Student
 F(∃ Student ∃^{>1} StaffMember (StaffMember mentors Student))
 È vietato che più di un Dipendente mentors lo stesso Studente.

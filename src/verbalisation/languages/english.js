@@ -52,6 +52,16 @@ export function joinPhrases(parts, conj) {
 
 const names = (h, vars) => joinList(vars.map(v => tok(h.name(v), 'type')), 'and')
 
+// [TC_{(v₁,v₂),(w₁,w₂)} φ]((s₁, s₂), (t₁, t₂)) as a sentence about combinations.
+function closureOfTuples(h, f) {
+  const k = f.vars.length / 2
+  const refs = (xs) => joinList(xs.map(x => h.ref(x)), 'and')
+  return seq(kw('the combination of'), refs(f.args.slice(0, k)), kw('is linked to the combination of'), refs(f.args.slice(k)),
+    kw(f.star ? 'by zero or more steps, each from some combination of' : 'by one or more steps, each from some combination of'),
+    names(h, f.vars.slice(0, k)), kw('to some combination of'), names(h, f.vars.slice(k)), kw('such that'),
+    h.clause(f.body))
+}
+
 // at most one / at least 2 / exactly one / at least 2 and at most 5
 function quantifier(op, n, m) {
   if (op === '..') return [kw('at least'), number(n), kw('and at most'), number(m)]
@@ -262,10 +272,12 @@ const functions = {
   dataPredicate: (h, f) => f.args.length === 2
     ? [h.term(f.args[0]), kw(predicateLabel(f)), h.term(f.args[1])]
     : [kw(predicateLabel(f)), punct('('), joinList(f.args.map(a => h.term(a)), 'and'), punct(')'), kw('holds')],
-  closure: (h, f) => seq(h.ref(f.args[0]), kw('is linked to'), h.ref(f.args[1]),
+  // Over tuples: "the combination of Station₁ and Time₁ is linked to the
+  // combination of …, each from some combination of Station and Time to …"
+  closure: (h, f) => (f.vars.length > 2 ? closureOfTuples(h, f) : seq(h.ref(f.args[0]), kw('is linked to'), h.ref(f.args[1]),
     kw(f.star ? 'by zero or more steps, each from some' : 'by one or more steps, each from some'),
     tok(h.name(f.vars[0]), 'type'), kw('to some'), tok(h.name(f.vars[1]), 'type'), kw('such that'),
-    h.clause(f.body)),
+    h.clause(f.body))),
   // [TC_{v,w} R(v, w)](x, t): "is a prerequisite for t, directly or indirectly"
   directlyOrIndirectly: (h, f, x, t) => {
     const [v, w] = f.vars

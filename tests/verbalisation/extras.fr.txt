@@ -70,6 +70,10 @@ Si un Cours has un EnrolmentCount, alors cet EnrolmentCount est le nombre d'Étu
 ∀ Student ∀ Course ∀ Credits (((Student assists in Course) ∧ (Course is worth Credits)) → ∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))
 Si un Étudiant assiste à un Cours et ce Cours a un Nombre de crédits, alors cet Étudiant has credit load un TotalCredits qui est (ce Nombre de crédits plus 5) fois 2.
 
+# Derivation rule · Course is eventually followed by Course
+∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
+Cours₁ is eventually followed by Cours₂ si et seulement s'il existe une Période₁ et une Période₂ telles que la combinaison de Cours₁ et Période₁ est reliée à la combinaison de Cours₂ et Période₂ par une ou plusieurs étapes, chacune d’une combinaison de Cours₃ et Période₃ à une combinaison de Cours₄ et Période₄ telle que Cours₃ in Période₃ leads to Cours₄ in Période₄.
+
 # Uniqueness (deontic) · StaffMember mentors Student
 O(∀ Student ∃^{≤1} StaffMember (StaffMember mentors Student))
 Il est obligatoire que pour chaque Étudiant, au plus un Membre du personnel mentors cet Étudiant.

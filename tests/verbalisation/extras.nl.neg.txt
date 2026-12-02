@@ -70,6 +70,10 @@ Het is onmogelijk dat er een Vak en een EnrolmentCount is zodanig dat dat Vak di
 ¬(∃ Student ∃ Course ∃ Credits ((Student assists in Course) ∧ (Course is worth Credits) ∧ ¬(∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))))
 Het is onmogelijk dat er een Student, een Vak en een Studielast is zodanig dat die Student bij dat Vak assisteert en dat Vak die Studielast heeft en het niet zo is dat die Student credit load een TotalCredits die (die Studielast plus 5) maal 2 is has.
 
+# Derivation rule · Course is eventually followed by Course
+∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
+Vak₁ is eventually followed by Vak₂ als en slechts als er een Periode₁ en een Periode₂ is zodanig dat de combinatie van Vak₁ en Periode₁ met de combinatie van Vak₂ en Periode₂ verbonden is via een of meer stappen, elk van een combinatie van Vak₃ en Periode₃ naar een combinatie van Vak₄ en Periode₄ zodanig dat Vak₃ Periode₃ leads to Vak₄ in Periode₄ in.
+
 # Uniqueness (deontic) · StaffMember mentors Student
 F(∃ Student ∃^{>1} StaffMember (StaffMember mentors Student))
 Het is verboden dat meer dan één Medewerker dezelfde Student mentors.

@@ -147,8 +147,9 @@ app.
         $\exists^{=n}$ and $\exists^{n..m}$, so that uniqueness and frequency
         constraints stay first-order;
   \item transitive closure $\tcl{v}{w}{\varphi}{s,t}$ and its
-        reflexive variant $\TC^{*}$, for acyclic and strongly intransitive
-        rings and for recursive rules;
+        reflexive variant $\TC^{*}$, also over tuples of variables
+        ($\tcl{\bar v}{\bar w}{\varphi}{\bar s,\bar t}$), for acyclic and
+        strongly intransitive rings and for recursive rules;
   \item data terms: data values of variables, constants, a library of data
         operators, conditional terms and aggregates
         ($\dfn{Count}$, $\dfn{Sum}$, $\dfn{Avg}$, $\dfn{Min}$, $\dfn{Max}$);
@@ -373,6 +374,7 @@ connectives & $\neg\varphi$, $\varphi\wedge\psi$, $\varphi\vee\psi$, $\varphi\to
 quantifiers & $\forall x\,\varphi$, $\exists x\,\varphi$ & over the population of $x$'s type \\
 counting & $\exists^{\le n}\bar x\,\varphi$, $\exists^{\ge n}\bar x\,\varphi$, $\exists^{=n}\bar x\,\varphi$, $\exists^{n..m}\bar x\,\varphi$ & the number of tuples $\bar x$ with $\varphi$ is $\le n$, $\ge n$, $=n$, in $[n,m]$ \\
 closure & $\tcl{v}{w}{\varphi}{s,t}$, $\tcs{v}{w}{\varphi}{s,t}$ & a chain of one or more (zero or more) $\varphi$-steps from $s$ to $t$ \\
+closure over tuples & $\tcl{\bar v}{\bar w}{\varphi}{\bar s,\bar t}$, $\tcs{\bar v}{\bar w}{\varphi}{\bar s,\bar t}$ & the same, each step from a tuple of objects to a tuple of objects \\
 deontic & $\Ob(\varphi)$ & $\varphi$ ought to hold \\
 \bottomrule
 \end{tabularx}
@@ -423,6 +425,20 @@ $\tcl{v}{w}{\varphi}{s,t}$ binds $v$ and $w$ in $\varphi$ only; $s$ and $t$
 are outside the brackets, and every other free variable of $\varphi$ is a
 \emph{parameter} of the closure. The square brackets delimit the scope of
 $v$ and $w$, so they may reuse names from outside.
+
+A closure may also step between tuples of $n\ge 1$ objects:
+\[
+  [\TC_{(v_1,\dots,v_n),(w_1,\dots,w_n)}\,\varphi]\bigl((s_1,\dots,s_n),(t_1,\dots,t_n)\bigr),
+\]
+written $\tcl{\bar v}{\bar w}{\varphi}{\bar s,\bar t}$. It binds the $2n$
+distinct variables $\bar v$ and $\bar w$ in $\varphi$ only, and has $2n$ ends
+$\bar s$ and $\bar t$. The closure of single variables is the case $n=1$.
+For a fact type $F$ with four roles, $\tcl{(x_1,x_2)}{(y_1,y_2)}{F(x_1,x_2,y_1,y_2)}{(a_1,a_2),(b_1,b_2)}$
+says that a chain of $F$ facts leads from the pair $(a_1,a_2)$ to the pair
+$(b_1,b_2)$, each fact going from the pair the one before reached. In the
+rule tree (\code{derivationRule.js}) the node keeps $\bar v\bar w$ as one list
+\code{vars} and $\bar s\bar t$ as one list \code{args} (\code{tcParts} in
+\code{formula.js} splits them).
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Data values of variables}
@@ -505,6 +521,11 @@ constraint over subtype links. An atom that can never hold is allowed: it
 is false, and the warning says that the formula can be simplified. Only the
 ends of a closure are strict: an end from another hierarchy is an error.
 
+A closure over tuples has one type per position: $v_i$ and $w_i$ are
+declared of types in one hierarchy (else an error), and $s_i$ and $t_i$ must
+fit them as ends do. Positions may mix entity types, value types and
+objectified fact types.
+
 \begin{rationale}
 \textbf{Soft typing.} Variables are sorted, but a placement that cannot
 hold is not a syntax error. A strict regime (a \code{Person} variable only
@@ -567,6 +588,14 @@ logic, with these cases:
         $o_0=\beta(s), o_1, \dots, o_k=\beta(t)$ with $k\ge 1$ and
         $\pop,\beta[v\mapsto o_{i-1}, w\mapsto o_i]\models\varphi$ for each
         $i$; for $\TC^{*}$ also when $\beta(s)=\beta(t)$ ($k=0$).
+  \item Over tuples, $\pop,\beta\models \tcl{\bar v}{\bar w}{\varphi}{\bar s,\bar t}$
+        iff there are tuples $\bar o_0=\beta(\bar s), \bar o_1, \dots,
+        \bar o_k=\beta(\bar t)$ with $k\ge 1$ and
+        $\pop,\beta[\bar v\mapsto\bar o_{i-1}, \bar w\mapsto\bar o_i]\models\varphi$
+        for each $i$; for $\TC^{*}$ also when $\beta(s_j)=\beta(t_j)$ for
+        every position $j$ ($k=0$). As for single variables, $\TC^{*}$ holds
+        for any tuple and itself, whether or not $\varphi$ mentions it; the
+        positions are compared as objects, not by data value.
   \item $\Ob(\varphi)$ is evaluated as $\varphi$. The marker changes what a
         false value means, not the value: a population that breaks an
         alethic constraint is inconsistent, one that breaks a deontic
@@ -1009,10 +1038,21 @@ fixed meaning and a uniform reading (``by one or more steps''), without
 stratification. The NORMA importer turns positive linear self-recursion in a
 fully derived fact type into $\TC^{*}$, and the exporter turns it back. The
 remaining general case, positive self-reference in semi-derived rules, has
-the least-fixpoint meaning above. A closure is over binary relations of
-single variables; the tuple-indexed form
-$[\TC_{\bar v,\bar w}\,\varphi](\bar s,\bar t)$ of the draft is not
-implemented.
+the least-fixpoint meaning above.
+
+\textbf{Closures over tuples.} A closure of single variables cannot close a
+relation between pairs, such as $F(o_1,o_2,o_3,o_4)$ read as a step from
+$(o_1,o_2)$ to $(o_3,o_4)$, short of objectifying the pairs, and on arbitrary
+populations closures over $n$-tuples say strictly more than closures over
+shorter ones. The tuple form is also what mapping to tables needs: Rmap
+names an entity by the tuple of its reference values, and first-order
+formulas survive that renaming ($\forall x$ becomes $\forall\bar x$), but a
+closure over a type with a composite identifier only survives it as a
+closure over tuples. With it, a constraint such as an acyclic ring over such
+a type is carried to the tables as
+$\forall\bar k\,\neg\tcl{\bar v}{\bar w}{\tau(\varphi)}{\bar k,\bar k}$
+(\code{translate.js}) and written as a recursive query over the key columns
+(\code{formulaSql.js}).
 \end{rationale}
 
 % ═════════════════════════════════════════════════════════════════════════════
@@ -1041,7 +1081,10 @@ same way (\code{src/logic/renderFormula.js}).
   \item \textbf{Copying} gives plain text with \verb|^{…}| for superscripts
         and \verb|_{…}| for the variables of $\TC$:
         \verb|[TC_{Course_2,Course_3} (Course_2 requires Course_3)](Course_1, Course_1)|
-        (with subscript digits where this shows \verb|_2|).
+        (with subscript digits where this shows \verb|_2|). A closure over
+        tuples groups its binders and its ends:
+        \verb|[TC_{(Station_2,Time_2),(Station_3,Time_3)} …]|\linebreak
+        \verb|((Station_1, Time_1), (Station_4, Time_4))|.
 \end{itemize}
 
 For example, a uniqueness constraint over the first two roles of
@@ -1150,8 +1193,10 @@ source schema.
 \label{sec:open}
 
 \begin{itemize}
-  \item $\TC$ is over pairs of single variables; tuple-indexed closures are
-        not implemented. The Oracle writer refuses a closure with
+  \item Closures over tuples are evaluated, carried across mappings and
+        written as assertions, but not yet written as views (Generate leaves
+        a derived element whose rule holds one without a view), nor read or
+        written as NORMA recursion. The Oracle writer refuses a closure with
         parameters, since Oracle cannot correlate a recursive \code{WITH}
         inside a subquery.
   \item A rule tree's counting quantifier binds one variable; counts of

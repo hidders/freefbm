@@ -300,10 +300,21 @@ const functions = {
   sameVP: (h, op, r) => verbPhrase(h, 'is', [op === '=' ? [] : kw('niet'), h.ref(r)]),
   predicateVP: (h, f) => predicate(h, f, []),
   predicateClause: (h, f) => predicate(h, f, h.term(f.args[0])),
-  closure: (h, f) => seq(h.ref(f.args[0]), kw('is verbonden met'), h.ref(f.args[1]),
-    kw(f.star ? 'via nul of meer stappen, elk van een' : 'via een of meer stappen, elk van een'),
-    tok(h.name(f.vars[0]), 'type'), kw('naar een'), tok(h.name(f.vars[1]), 'type'), kw('zodanig dat'),
-    h.clause(f.body, { form: 'sub' })),
+  // "Vak₁ is verbonden met Vak₂ via een of meer stappen, elk van een Vak
+  // naar een Vak zodanig dat …", in the environment's word order; over
+  // tuples "de combinatie van Vak₁ en Periode₁ is verbonden met de combinatie
+  // van …, elk van een combinatie van … naar een combinatie van …".
+  closure: (h, f) => {
+    const k = f.vars.length / 2
+    const subj = k > 1 ? [kw('de combinatie van'), joinList(f.args.slice(0, k).map(x => h.ref(x)), 'en')] : h.ref(f.args[0])
+    const obj = k > 1 ? [kw('de combinatie van'), joinList(f.args.slice(k).map(x => h.ref(x)), 'en')] : h.ref(f.args[1])
+    const each = (vs) => (k > 1 ? [kw('een combinatie van'), names(h, vs)] : [kw('een'), tok(h.name(vs[0]), 'type')])
+    const tail = [kw(f.star ? 'via nul of meer stappen, elk van' : 'via een of meer stappen, elk van'), each(f.vars.slice(0, k)),
+      kw('naar'), each(f.vars.slice(k)), kw('zodanig dat'), h.clause(f.body, { form: 'sub' })]
+    if (h.env.form === 'sub') return seq(subj, kw('met'), obj, kw('verbonden is'), tail)
+    if (h.env.form === 'inv') return seq(kw('is'), subj, kw('verbonden met'), obj, tail)
+    return seq(subj, kw('is verbonden met'), obj, tail)
+  },
   directlyOrIndirectly: (h, f, x, t) => {
     const [v, w] = f.vars
     const sub = (a) => (a === v ? x : a === w ? t : a)

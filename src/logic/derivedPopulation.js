@@ -26,6 +26,7 @@ import { VALUE_KINDS, parseLiteral } from '../utils/datatypeValues.js'
 import { makeContext } from './constraintFormulas.js'
 import { valueAccess } from './values.js'
 import { makeTermEvaluator, valueText } from './dataOperators.js'
+import { tcParts } from './formula.js'
 import { SUBJECT, directSupertypes, checkRule, upgradeRule, typeGraph, atomFact, referenceParts } from './derivationRule.js'
 import { checkFactRule, factRuleParts } from './factDerivation.js'
 import { isFormulaConstraint, checkFormulaConstraint } from './formulaConstraint.js'
@@ -45,7 +46,7 @@ function ownIdentified(data) {
 }
 
 // The ids of the variables a transitive closure's body refers to, other than
-// its own two: the parameters its steps depend on.
+// its own binders: the parameters its steps depend on.
 function paramIds(n) {
   const own = new Set(n.vars.map(v => v.id)), out = new Set()
   const walk = (x) => {
@@ -281,24 +282,31 @@ export function makePopulationEvaluator(rawData) {
         return bindings.map(e => (n.term ? terms(e).value(n.term) : null))
       },
     })
-    // The steps of a transitive closure under env: start key → [end env entry].
+    // A node of a closure's graph: the key of one variable's object, or the
+    // list of the keys of a tuple's.
+    const tcKey = (ids, e) => (ids.length === 1 ? e.get(ids[0]).key : JSON.stringify(ids.map(id => e.get(id).key)))
+    // The steps of a transitive closure under env: start key → [end key].
     const steps = new WeakMap()
     const tcSteps = (n, env) => {
       if (!steps.has(n)) steps.set(n, { params: paramIds(n), byParams: new Map() })
       const s = steps.get(n)
       const pk = JSON.stringify(s.params.map(id => env.get(id)?.key ?? null))
       if (s.byParams.has(pk)) return s.byParams.get(pk)
-      const [v, w] = n.vars
+      // Tuples of positions (one for a closure of single variables): a node
+      // of the graph is the key of its object, or the list of its objects'
+      // keys (tcKey).
+      const { v, w } = tcParts(n)
       const adj = new Map()
-      // The step's own ∃ variables solved with v and w (its fact atoms drive
+      // The step's own ∃ variables solved with v̄ and w̄ (its fact atoms drive
       // the join), one witness per pair.
       let body = n.body
       const inner = []
       while (body?.t === 'exists' && !env.has(body.v.id)) { inner.push({ id: body.v.id, typeIds: [body.v.typeId] }); body = body.body }
-      for (const e of solve(body, [{ id: v.id, typeIds: [v.typeId] }, { id: w.id, typeIds: [w.typeId] }, ...inner], env, 0, [v.id, w.id])) {
-        const from = e.get(v.id).key
+      const own = [...v, ...w]
+      for (const e of solve(body, [...own.map(x => ({ id: x.id, typeIds: [x.typeId] })), ...inner], env, 0, own.map(x => x.id))) {
+        const from = tcKey(v.map(x => x.id), e)
         if (!adj.has(from)) adj.set(from, [])
-        adj.get(from).push(e.get(w.id).key)
+        adj.get(from).push(tcKey(w.map(x => x.id), e))
       }
       s.byParams.set(pk, adj)
       return adj
@@ -373,7 +381,8 @@ export function makePopulationEvaluator(rawData) {
           return tupleKeys(n.factId).has(JSON.stringify(n.args.map(id => env.get(id).key)))
         }
         case 'tc': {
-          const from = env.get(n.args[0]).key, to = env.get(n.args[1]).key
+          const { s: ss, t: ts } = tcParts(n)
+          const from = tcKey(ss, env), to = tcKey(ts, env)
           if (n.star && from === to) return true
           const adj = tcSteps(n, env)
           const seen = new Set([from]), todo = [from]

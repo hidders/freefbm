@@ -29,6 +29,7 @@ import { mkConstraint } from '../store/storeHelpers.js'
 import { withImplicitRules } from './sameModel.js'
 import { isIndependentType } from '../utils/independence.js'
 import { instantiateDef } from './unfoldDerived.js'
+import { tcParts } from '../logic/formula.js'
 
 const other = (side) => (side === 'source' ? 'target' : 'source')
 class TranslateError extends Error {}
@@ -395,22 +396,29 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
           return go(0, [])
         }
         case 'tc': {
-          // [TC_{v,w} φ](s, t) over entities with one reference value each:
-          // the closure of φ's translation over those values.
-          const [sv, sw] = g.vars.map(bind)
-          if (sv.length !== 1 || sw.length !== 1) fail('it takes a transitive closure over entities with a composite identifier')
+          // [TC_{v̄,w̄} φ](s̄, t̄): each position's variable becomes the slots
+          // of its reference values, so the closure of φ's translation is
+          // over the tuples of those values (one per position for entities
+          // with one reference value each, several for a composite
+          // identifier).
+          const { v: vs, w: ws, s: ss, t: ts } = tcParts(g)
+          const sv = vs.flatMap(bind), sw = ws.flatMap(bind)
+          if (sv.length !== sw.length) fail('it takes a transitive closure from objects to objects identified by different numbers of values')
           const body = tr(g.body)
-          const [s, t] = g.args.map(a => (a ? slotsOf(a) : fail('it uses a transitive closure with an open end')))
-          if (s.length !== 1 || t.length !== 1) fail('it takes a transitive closure over entities with a composite identifier')
+          if ([...ss, ...ts].some(a => !a)) fail('it uses a transitive closure with an open end')
+          const s = ss.flatMap(slotsOf), t = ts.flatMap(slotsOf)
+          if (s.length !== sv.length || t.length !== sv.length) fail('it takes a transitive closure whose ends are identified by other values than its steps')
           // Values of one key may sit in columns of several value types
-          // there (e3_nr, e4_nr): the closure's binders and ends take v's
-          // type, met by ≈ where a slot has another.
-          const [v, w] = declared([sv[0], sw[0]])
+          // there (e3_nr, e4_nr): the closure's binders and ends take the
+          // types of v̄'s slots, met by ≈ where a slot has another.
+          const v = declared(sv), w = declared(sw)
           const eq = (a, b) => ({ t: 'vcmp', op: '≈', left: { t: 'var', id: a }, right: { t: 'var', id: b } })
-          const w1 = v.typeId === w.typeId ? w : { id: `${w.id}~w`, typeId: v.typeId }
-          const step = w1 === w ? body : { t: 'exists', v: w, body: andOf([body, eq(w.id, w1.id)]) }
-          const ends = [s[0], t[0]].map((x, i) => (slotType.get(x) === v.typeId ? { id: x } : { id: `${x}~e${i}`, typeId: v.typeId, of: x }))
-          const tc = { t: 'tc', star: !!g.star, vars: [v, w1], body: step, args: ends.map(e => e.id) }
+          const w1 = w.map((x, i) => (x.typeId === v[i].typeId ? x : { id: `${x.id}~w`, typeId: v[i].typeId }))
+          const moved = w.filter((x, i) => w1[i] !== x)
+          const step = moved.length ? existsAll(moved, andOf([body, ...moved.map(x => eq(x.id, `${x.id}~w`))])) : body
+          const m = v.length
+          const ends = [...s, ...t].map((x, j) => (slotType.get(x) === v[j % m].typeId ? { id: x } : { id: `${x}~e${j}`, typeId: v[j % m].typeId, of: x }))
+          const tc = { t: 'tc', star: !!g.star, vars: [...v, ...w1], body: step, args: ends.map(e => e.id) }
           const outer = ends.filter(e => e.of)
           return outer.length ? existsAll(outer.map(({ id, typeId }) => ({ id, typeId })), andOf([...outer.map(e => eq(e.id, e.of)), tc])) : tc
         }

@@ -287,10 +287,15 @@ export function romanceLibrary(P) {
     dataPredicate: (h, f) => f.args.length === 2
       ? [h.term(f.args[0]), kw(predicateLabel(f)), h.term(f.args[1])]
       : [kw(predicateLabel(f)), punct('('), joinList(f.args.map(a => h.term(a)), P.and), punct(')')],
-    closure: (h, f) => seq(h.ref(f.args[0]), kw(P.closure.linked), h.ref(f.args[1]),
+    // Over tuples: "la combinaison de … est reliée à la combinaison de …"
+    closure: (h, f) => (f.vars.length > 2 ? seq(kw(P.closure.combo), joinList(f.args.slice(0, f.vars.length / 2).map(x => h.ref(x)), P.and),
+      kw(P.closure.comboLinked), joinList(f.args.slice(f.vars.length / 2).map(x => h.ref(x)), P.and),
+      kw(f.star ? P.closure.comboStar : P.closure.comboPlus), names(h, f.vars.slice(0, f.vars.length / 2)),
+      kw(P.closure.comboTo), names(h, f.vars.slice(f.vars.length / 2)), kw(P.suchThat('f', false)), h.clause(f.body))
+    : seq(h.ref(f.args[0]), kw(P.closure.linked), h.ref(f.args[1]),
       kw(f.star ? P.closure.star : P.closure.plus), kw(P.some(gender(h, f.vars[0]))), typeTok(h.name(f.vars[0])),
       kw(P.closure.to), kw(P.some(gender(h, f.vars[1]))), typeTok(h.name(f.vars[1])),
-      suchThat(h, [f.vars[1]]), h.clause(f.body)),
+      suchThat(h, [f.vars[1]]), h.clause(f.body))),
     directlyOrIndirectly: (h, f, x, t) => {
       const [v, w] = f.vars
       const sub = (a) => (a === v ? x : a === w ? t : a)

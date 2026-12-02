@@ -32,7 +32,9 @@
 //                                                   [TC_{v,w} φ](s, t), the transitive
 //                                                   closure of φ as a relation of v and w (with
 //                                                   star the reflexive-transitive one); binds
-//                                                   v and w in body only
+//                                                   v and w in body only; over tuples of n
+//                                                   positions vars is v₁ … vₙ w₁ … wₙ and args
+//                                                   s₁ … sₙ t₁ … tₙ (tcParts in formula.js)
 //   { t: 'fact', factId, args: [varId | null] }     args in roles[] order; factId
 //                                                   can also be an implied link of a
 //                                                   nested fact type, '<factId>_il_<i>'
@@ -53,7 +55,7 @@
 
 import {
   mkVar, mkMeetVar, forall, exists, count, countRange, not, truth, implies, iff, and, or,
-  factAtom, typeAtom, cmp, vcmp, dpred, fn, ite, agg, tc,
+  factAtom, typeAtom, cmp, vcmp, dpred, fn, ite, agg, tc, tcArity,
 } from './formula.js'
 import { renderFormula } from './renderFormula.js'
 import { valueAccess, withValues, valueConstant } from './values.js'
@@ -437,16 +439,28 @@ export function checkFormula(rule, roots, opts, state, ctx, typing = { sorts: ne
         walk(n.right, [...path, 'right'], scope, n.t === 'iff' ? 0 : pol)
         return
       case 'tc': {
+        // Over tuples of k positions: vars v₁ … v_k w₁ … w_k, args s₁ … s_k
+        // t₁ … t_k; position i of each tuple ranges over one type.
         const vs = n.vars ?? []
+        const k = tcArity(n)
+        if (vs.length !== 2 * k || (n.args ?? []).length !== 2 * k)
+          err(path, 'The transitive closure needs as many start and end variables as binders, the same number for each tuple')
+        const at = (i) => (k === 1 ? '' : ` at position ${(i % k) + 1}`)
         vs.forEach((w, i) => {
           if (!w?.typeId || !(ctx.otById.has(w.typeId) || ctx.factById.get(w.typeId)?.objectified))
-            err(path, `The ${i ? 'second' : 'first'} variable of the transitive closure has no type`)
+            err(path, `The ${i < k ? 'first' : 'second'} variable of the transitive closure${at(i)} has no type`)
         })
+        for (let i = 0; i < k; i++) {
+          const a = vs[i], b = vs[k + i]
+          if (k > 1 && a?.typeId && b?.typeId && graph.fit([a.typeId], b.typeId) === 'none')
+            err(path, `The variables of the transitive closure${at(i)} are of types in different type hierarchies, ${ctx.typeName(a.typeId)} and ${ctx.typeName(b.typeId)}`)
+        }
         ;(n.args ?? []).forEach((id, i) => {
-          const a = use(path, id, scope, `The ${i ? 'end' : 'start'} of the transitive closure`)
+          const end = i >= k
+          const a = use(path, id, scope, `The ${end ? 'end' : 'start'} of the transitive closure${at(i)}`)
           const w = vs[i]
           if (a && w?.typeId && graph.fit(a.typeIds, w.typeId) === 'none')
-            err(path, `${name(a.id)} cannot be the ${i ? 'end' : 'start'} of this transitive closure: ${typeLabel(a.typeIds)} and ${ctx.typeName(w.typeId)} are in different type hierarchies`)
+            err(path, `${name(a.id)} cannot be the ${end ? 'end' : 'start'} of this transitive closure${at(i)}: ${typeLabel(a.typeIds)} and ${ctx.typeName(w.typeId)} are in different type hierarchies`)
         })
         walk(n.body, [...path, 'body'], [...scope, ...vs.map(w => ({ id: w.id, typeIds: [w.typeId] }))], pol)
         return

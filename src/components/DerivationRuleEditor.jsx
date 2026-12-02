@@ -15,6 +15,7 @@ import {
 import { OPS, PREDS, AGGS, arity } from '../logic/dataOperators.js'
 import { valueAccess } from '../logic/values.js'
 import { QGAP } from '../logic/renderFormula.js'
+import { tcArity, tcParts } from '../logic/formula.js'
 import { TOKEN_STYLE, Formula } from './ConstraintsTab.jsx'
 import { handleTextPanelKey, hasTextSelection } from '../utils/textPanel.js'
 import { plainParts } from '../verbalisation/hyphenBinding.js'
@@ -408,14 +409,18 @@ export default function DerivationRuleEditor({ otId, factId, constraintId, seque
         const p = [...path, 'body']
         const b = render(n.body, p, [...scope, ...tcScope(n)])
         const tcVar = (w) => <span style={TOKEN_STYLE.var} title={`ranges over ${ctx.typeName(w.typeId)}`}>{nameOf.get(w.id)}</span>
+        // Over tuples [TC_{(v₁,v₂),(w₁,w₂)} φ]((s₁, s₂), (t₁, t₂)).
+        const k = tcArity(n)
+        const open = (i) => (k > 1 && i % k === 0 ? '(' : '')
+        const close = (i) => (k > 1 && i % k === k - 1 ? ')' : '')
         body = <>
           {'['}<span style={TOKEN_STYLE.op}>TC{n.star ? '*' : ''}</span>
-          <sub style={{ fontSize: '0.75em' }}>{tcVar(n.vars[0])},{tcVar(n.vars[1])}</sub>
+          <sub style={{ fontSize: '0.75em' }}>{n.vars.map((w, i) => <React.Fragment key={i}>{i > 0 && ','}{open(i)}{tcVar(w)}{close(i)}</React.Fragment>)}</sub>
           <span style={TOKEN_STYLE.qgap}>{QGAP}</span>{b}{']('}
           {n.vars.map((w, i) => {
             const withArg = (id) => ({ ...n, args: n.args.map((a, j) => (j === i ? id : a)) })
-            return <React.Fragment key={i}>{i > 0 && ', '}{varPicker(path, n.args[i], scope, w.typeId,
-              (id) => replace(path, withArg(id)), false, withArg)}</React.Fragment>
+            return <React.Fragment key={i}>{i > 0 && ', '}{open(i)}{varPicker(path, n.args[i], scope, w.typeId,
+              (id) => replace(path, withArg(id)), false, withArg)}{close(i)}</React.Fragment>
           })}{')'}
         </>
         break
@@ -896,10 +901,25 @@ function Palette({ node, path, scope, draft, state, ctx, supers, graph, replace 
     </>])
     rows.push(['Quantify', quantButtons((q) => replace(path, { ...q, body: node }, path))])
     if (node.t === 'tc') {
+      // A closure over tuples has one type per position, for its start and
+      // end binders alike; positions are added and removed in pairs.
+      const k = tcArity(node)
+      const { v: tv, w: tw, s: ts, t: tt } = tcParts(node)
+      const addPosition = () => {
+        const typeId = tv[k - 1]?.typeId ?? null
+        replace(path, { ...node, vars: [...tv, { id: newVarId(), typeId }, ...tw, { id: newVarId(), typeId }], args: [...ts, null, ...tt, null] })
+      }
+      const removePosition = () => replace(path, { ...node, vars: [...tv.slice(0, -1), ...tw.slice(0, -1)], args: [...ts.slice(0, -1), ...tt.slice(0, -1)] })
       rows.push(['Closure', <>
-        {node.vars.map((w, i) => <React.Fragment key={i}>
-          {typeSelect(w.typeId, (typeId) => replace(path, { ...node, vars: node.vars.map((x, j) => (j === i ? { ...x, typeId } : x)) }))}
-        </React.Fragment>)}
+        {k === 1
+          ? node.vars.map((w, i) => <React.Fragment key={i}>
+            {typeSelect(w.typeId, (typeId) => replace(path, { ...node, vars: node.vars.map((x, j) => (j === i ? { ...x, typeId } : x)) }))}
+          </React.Fragment>)
+          : tv.map((w, i) => <React.Fragment key={i}>
+            {typeSelect(w.typeId, (typeId) => replace(path, { ...node, vars: node.vars.map((x, j) => (j % k === i ? { ...x, typeId } : x)) }))}
+          </React.Fragment>)}
+        <button style={btn()} title="Close over tuples: add a position to the start and end tuples" onClick={addPosition}>Add a position</button>
+        {k > 1 && <button style={btn()} title="Take the last position off the start and end tuples" onClick={removePosition}>Remove a position</button>}
         <select value={node.star ? 'star' : 'plain'} style={selectStyle} onChange={e => replace(path, { ...node, star: e.target.value === 'star' })}>
           <option value="plain">TC: one or more steps</option>
           <option value="star">TC*: zero or more steps</option>
