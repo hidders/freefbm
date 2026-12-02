@@ -287,16 +287,20 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
       }
       return alts
     })
-    const rowOf = (xs) => {
+    // (A row may hold both ends' values in keys, its own in its primary key
+    // and the other's in a UNIQUE foreign key of a 1:1 step: the two ends
+    // are two rows of one table.)
+    const rowsOf = (xs) => {
       const want = xs.map(x => s(x.id))
-      for (const t of rows) {
+      return rows.flatMap(t => {
         const hit = held(t, 3).find(h => h.ys.length === want.length && h.ys.every((y, i) => y === want[i]))
-        if (hit) return { row: { id: s(t.arg), typeId: t.typeId }, held: hit }
-      }
-      return null
+        return hit ? [{ row: { id: s(t.arg), typeId: t.typeId }, held: hit }] : []
+      })
     }
-    const rv = rowOf(vs), rw = rowOf(ws)
-    if (!rv || !rw || rv.row.id === rw.row.id || rv.row.typeId !== rw.row.typeId) { parts.push({ t: 'hole' }); return }
+    const rvs = rowsOf(vs), rws = rowsOf(ws)
+    const pair = rvs.flatMap(rv => rws.map(rw => [rv, rw])).find(([rv, rw]) => rv.row.id !== rw.row.id && rv.row.typeId === rw.row.typeId)
+    if (!pair) { parts.push({ t: 'hole' }); return }
+    const [rv, rw] = pair
     const rowIds = new Set([rv.row.id, rw.row.id])
     const inner = tree(a.vars.filter(v => !rowIds.has(s(v.id))), a.atoms, u)
     // The ends: rows of that table holding the end values the same way (by
