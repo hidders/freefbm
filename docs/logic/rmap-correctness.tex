@@ -326,11 +326,12 @@ $S$ is \emph{well-formed for Rmap} when:
     and negations of those, no negation inside a negation; a fully derived
     binary's computed role may be a data term over aggregates whose parts
     are in that fragment without negations, not nested; a transitive
-    closure $[\mathsf{TC}_{v,w}\,\psi](s, t)$ with $\psi$ in that fragment
-    without closures (negations of one level included), $v$ and $w$ of one
-    entity type $E$ with a leaf key, or with a composite identifier when
-    $E \in \Tab$, and $\mathsf{TC}^*$, or a step with a
-    negation, only when $E \in \Tab$, at the top of
+    closure $[\mathsf{TC}_{\bar v,\bar w}\,\psi](\bar s, \bar t)$ with $\psi$ in that fragment
+    without closures (negations of one level included), over tuples of
+    $n \geq 1$ positions, $v_i$ and $w_i$ of one
+    entity type $E_i$ with a leaf key, or with a composite identifier when
+    $E_i \in \Tab$, and $\mathsf{TC}^*$, or a step with a
+    negation, only when $E_i \in \Tab$, at the top of
     the rule, in a negation or in an aggregate's part; names bound twice
     are renamed apart); every role is
     played by a type with a leaf key, and every unary by an entity type; an objectified fact type is an entity
@@ -1067,9 +1068,10 @@ in which
     of $\bar y_x$, and $x = x'$ for objects becomes $\bar y_x = \bar y_{x'}$;
   \item value comparisons and data terms keep their form; a count
     $\exists^{op\,k} x\,\varphi$ becomes $\exists^{op\,k} \bar y_x\,(\gamma_E
-    \wedge \tau\varphi)$, a count of tuples; $[\mathsf{TC}_{x,x'}\varphi](s,
-    t)$ becomes $[\mathsf{TC}_{\bar y_x, \bar y_{x'}}\,\tau\varphi](\bar y_s,
-    \bar y_t)$;
+    \wedge \tau\varphi)$, a count of tuples; $[\mathsf{TC}_{\bar x,\bar x'}\varphi](\bar s,
+    \bar t)$, over tuples $\bar x = x_1 \cdots x_n$, becomes $[\mathsf{TC}_{\bar y_{\bar x}, \bar y_{\bar x'}}\,\tau\varphi](\bar y_{\bar s},
+    \bar y_{\bar t})$, with $\bar y_{\bar x} = \bar y_{x_1} \cdots \bar
+    y_{x_n}$ (each position its key's values);
   \item an aggregate term $\mathit{Fn}_{\bar x}(\varphi : t)$ (the bag of the
     values of $t$, one per assignment of $\bar x$ that satisfies $\varphi$;
     \texttt{distinct} the set) becomes $\mathit{Fn}_{\bar y_{\bar x}}
@@ -1120,7 +1122,8 @@ the bijection onto, the inner case the satisfaction), and $t$ and $\tau t$
 have the same value under each, so a row $(\bar y_{\bar x}, \tau t)$ per
 assignment gives the bag (several assignments with one value of $t$ are
 apart by their $\bar y_{\bar x}$); $\mathsf{TC}$ is the least fixpoint of its step, and the
-steps correspond, so the closures do.
+steps correspond (over tuples, $\lk$ applied position by position is again
+one to one), so the closures do.
 
 For the second part, $\pop_T = \Fwd(\Bwd(\pop_T))$ by
 Theorem~\ref{thm:main}, and a closed $\chi$ has the empty assignment.
@@ -1346,16 +1349,16 @@ $S^-$ unchanged.
     reached so far); it reads only the step's own values and stored or
     lower-stratum elements, never the closure, so the closure is still the
     least fixpoint of a fixed relation.
-    When $E$ has a composite identifier the closure ranges over the rows
-    of $\tbl{t}_E$: its binders are rows $r_v, r_w$ of $\tbl{t}_E$ whose
-    key columns hold $\bar y_v, \bar y_w$, its ends rows holding $\bar
-    y_s, \bar y_t$, and the recursive query carries all of the key's
-    columns (one per leaf), equating them part by part. Rows of
-    $\tbl{t}_E$ and objects of $E$ correspond one to one through $\Key_E$
-    (also when $E$ has a surrogate: the natural key is \texttt{UNIQUE NOT
-    NULL}), so this is the closure over $E$'s objects carried by that
-    bijection. With no table there is no such row to range over, and the
-    element has no view (Section~\ref{sec:noview}).
+    When $E$ has a composite identifier, or the closure is over tuples
+    $\bar v = v_1 \cdots v_n$, the closure ranges over the key values
+    $\bar y_{\bar v}$ (one per leaf of each position's key), as $\tau$
+    writes it, and the recursive query carries one column per value,
+    equating them part by part; its ends are bound by the rule's other
+    atoms (for a composite $E \in \Tab$, by rows of $\tbl{t}_E$, whose
+    natural key is \texttt{UNIQUE NOT NULL} also when $E$ has a surrogate).
+    With a composite $E$ that has no table there is nothing to bind an
+    end of $\mathsf{TC}^*$ by, and the element has no view
+    (Section~\ref{sec:noview}).
 \end{itemize}
 In FreeFBM $T$'s table rules are derivation rules of $T$
 (\texttt{compileTableRule}), so Lemma~\ref{lem:derived} applies to $T$ as
@@ -1421,10 +1424,11 @@ connective case: the step is a formula of the fragment, evaluated for each
 pair $v, w$ before any closing), so the recursive query gives
 $\lk$ of the pairs of the closure; the copies of the step that bind its ends
 hold whenever the closure does, so they change no answer. Over a type with
-a composite identifier the closure ranges over the rows of its table, which
-correspond one to one to its objects by $\Key_E$; a relation and its image
-under a bijection have images of each other as transitive closures, so the
-recursive query again gives $\lk$ of the pairs. A self-reading
+a composite identifier, or over tuples, the closure ranges over the key
+values, which correspond one to one to the objects (or tuples of objects)
+by $\lk$; a relation and its image under a bijection have images of each
+other as transitive closures, so the recursive query again gives $\lk$ of
+the pairs. A self-reading
 semi-derived $d$ is stored, in $S^-$, with $\varrho_d$ among its
 constraints; $\Fwd^-(\pop^-)$ satisfies $\tau(\varrho_d)$ by
 Lemma~\ref{lem:unfold}, so the least fixpoint that the view computes from
