@@ -56,7 +56,8 @@ import { isIndependentType, identifiedRoles } from '../utils/independence.js'
 import { withImplicitRules } from './sameModel.js'
 import { withInheritedIdentifiers } from './inheritedIdentifiers.js'
 import { withExplicitSupertypes, isExplicitSupertypeKey } from './objectifiedSubtypes.js'
-import { finiteCases } from './fold.js'
+import { finiteCases, finiteValues } from './fold.js'
+import { membershipEntries } from './unfoldDerived.js'
 
 const isFresh = (v) => typeof v === 'string' && v.startsWith('⊥')
 const keyOf = (cell) => JSON.stringify(projCellKey(cell))
@@ -241,6 +242,7 @@ function buildViolations(X, w, fresh) {
     const pops = emptyPops()
     const S = new Subst()
     let ok = true
+    const pending = []   // { cell, op, value }: a labelled null compared with a constant
     const cellOf = (env, v) => {
       if (!env.has(v)) env.set(v, freshCell(w, pops, v.typeId, fresh))
       return env.get(v)
@@ -301,15 +303,52 @@ function buildViolations(X, w, fresh) {
           if (l === undefined || r === undefined) throw new Unsupported('a value comparison with a data term')
           if (f.op === '≈') { if (!S.unify(l, r)) ok = false; return }
           if (f.op === '≉' && !(f.left?.t === 'const' || f.right?.t === 'const')) return
+          // A labelled null of a value type with few values (a list of
+          // values, a boolean) compared with a constant: one case per value
+          // that meets the comparison, chosen below.
+          const flip = { '<': '>', '>': '<', '≤': '≥', '≥': '≤' }
+          if (f.right?.t === 'const' && typeof l === 'string' && isFresh(l)) { pending.push({ cell: l, op: f.op, value: r }); return }
+          if (f.left?.t === 'const' && typeof r === 'string' && isFresh(r)) { pending.push({ cell: r, op: flip[f.op] ?? f.op, value: l }); return }
+          if (typeof l === 'string' && typeof r === 'string' && !isFresh(l) && !isFresh(r)) { if (!compareConst(l, f.op, r)) ok = false; return }
           throw new Unsupported('a comparison with a constant')
         }
         default: throw new Unsupported(`a formula part of kind ${f.t}`)
       }
     }
     build(alt, new Map())
-    if (ok) out.push(S.changed ? applySubst(w, pops, S) : pops)
+    if (!ok) continue
+    if (!pending.length) { out.push(S.changed ? applySubst(w, pops, S) : pops); continue }
+    let cases = [S]
+    for (const { cell, op, value } of pending) {
+      const vals = finiteValuesOf(w, pops, S.find(cell))
+      if (!vals) throw new Unsupported('a comparison with a constant')
+      const meets = vals.filter(v => compareConst(v, op, value))
+      cases = cases.flatMap(S0 => meets.map(v => { const S1 = new Subst(); S1.p = new Map(S0.p); return S1.unify(S1.find(cell), v) ? S1 : null }).filter(Boolean)).slice(0, 16)
+    }
+    for (const S1 of cases) out.push(applySubst(w, pops, S1))
   }
   return out
+}
+
+// The few values a labelled null may have: those of the value type (and
+// role) it is at, or null.
+function finiteValuesOf(w, pops, cell) {
+  if (!isFresh(cell)) return [cell]
+  for (const f of w.ctx.facts) for (const t of pops.factPopulations?.[f.id] ?? []) {
+    const i = t.indexOf(cell)
+    if (i < 0) continue
+    const vals = finiteValues(w.ctx.otById.get(f.roles[i]?.objectTypeId), f.roles[i])
+    if (vals) return vals
+  }
+  return null
+}
+// v op c for a value and a constant: equality as text, order as numbers.
+function compareConst(v, op, c) {
+  if (op === '≈') return String(v) === String(c)
+  if (op === '≉') return String(v) !== String(c)
+  const a = Number(v), b = Number(c)
+  if (Number.isNaN(a) || Number.isNaN(b)) return true
+  return op === '<' ? a < b : op === '>' ? a > b : op === '≤' ? a <= b : op === '≥' ? a >= b : true
 }
 
 // ── Checking a population ────────────────────────────────────────────────────
@@ -421,7 +460,9 @@ function issueKey(i) {
 function issueMatches(entry) {
   // Cardinality ranges: their formula is evaluated (population validation
   // checks them too, but issuesOf leaves out fact types without facts).
-  if (/:card(:\d+)?$/.test(entry.key) && entry.formula) {
+  // So are the memberships of derived subtypes (validation reports a player
+  // that is not a member as a dangling reference, which issuesOf leaves out).
+  if ((/:card(:\d+)?$/.test(entry.key) || /:member:/.test(entry.key)) && entry.formula) {
     let rule
     try { rule = formulaToRule(entry.formula.t === 'obligatory' ? entry.formula.arg : entry.formula) } catch { return null }
     const m = () => true
@@ -995,7 +1036,17 @@ export function entriesOf(state, schemaId) {
   // A subtype's own identifier read as an ordinary key (inheritedIdentifiers.js):
   // that each instance has one holds by how its instances are identified.
   const ownIds = new Set(scoped.facts.flatMap(f => (f.ownIdentifierRoles ?? []).map(ri => `${f.id}:mand:${ri}`)))
-  return Object.assign([...entries, ...participation].filter(e => !ownIds.has(e.key)), { ctx })
+  // A role of a fully derived subtype D is played only by members of D, the
+  // instances its rule gives: ∀x ∀ȳ (F(…x…) → D(x)), x of D's supertype. A
+  // mapping may well give such a role a player its rule does not (Guess
+  // ORM2 moves a column filled only for one value of a type column to that
+  // value's subtype, while the table allows it for any). Roles of fully
+  // derived fact types are left out (their rules give their players).
+  const derivedSubs = scoped.objectTypes.filter(o => o.derivation === 'derived' && o.kind === 'entity' && scoped.subtypes.some(l => l.subId === o.id)).map(o => o.id)
+  const member = derivedSubs.length
+    ? membershipEntries(scoped, schemaId, new Set([...derivedSubs, ...scoped.facts.filter(f => f.derivation === 'derived').map(f => f.id)]), ctx)
+    : []
+  return Object.assign([...entries, ...participation, ...member].filter(e => !ownIds.has(e.key)), { ctx })
 }
 
 // A constraint of a relational schema in table terms, or null.

@@ -319,8 +319,12 @@ const assignmentKey = (a) => a ? `${a.datatypeId}(${Object.entries(a.params ?? {
 // { column, specs } or null when it is not a list or a range of values.
 // `column` is the name the condition is about ('value' for a domain).
 export function checkToRange(text) {
-  let tks = dropIsNull(stripCasts(tokenize(text)))
+  const dropped = []
+  let tks = dropIsNull(stripCasts(tokenize(text)), dropped)
   const res = orOfValues(tks) ?? andOfBounds(tks)
+  // "c IS NULL OR …" adds nothing to a range of c, but "d IS NULL OR c …"
+  // says something of the row: not a range.
+  if (res && dropped.some(c => c !== res.column)) return null
   return res
 }
 
@@ -379,11 +383,13 @@ function splitTop(tks, word) {
 }
 
 // Drops "col IS NULL" alternatives: a CHECK passes on NULL anyway.
-function dropIsNull(tks) {
+function dropIsNull(tks, dropped = []) {
   const parts = splitTop(unwrap(tks), 'or').map(unwrap)
   if (parts.length < 2) return tks
-  const kept = parts.filter(p => !(p.length === 3 && colName(p[0]) && p[1].t === 'id' && p[1].v === 'is' && p[2].t === 'id' && p[2].v === 'null'))
+  const isNull = (p) => p.length === 3 && colName(p[0]) && p[1].t === 'id' && p[1].v === 'is' && p[2].t === 'id' && p[2].v === 'null'
+  const kept = parts.filter(p => !isNull(p))
   if (kept.length === parts.length || !kept.length) return tks
+  dropped.push(...parts.filter(isNull).map(p => colName(p[0])))
   const out = []
   kept.forEach((p, i) => { if (i) out.push({ t: 'id', v: 'or', raw: 'OR' }); out.push({ t: 'op', v: '(', raw: '(' }, ...p, { t: 'op', v: ')', raw: ')' }) })
   return out

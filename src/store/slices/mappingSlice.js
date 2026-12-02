@@ -46,7 +46,10 @@ export function carryLost(get, m, schemaId, elementIds, { to = 'the new version'
   // like any other, which accounting leaves out with the derivation rules.
   const semiRule = (e) => !!semi?.has(e.elementId) && !!e.formula && /:derivation/.test(e.key)
   const keys = new Set(all.filter(e => !over(e) && !semiRule(e)).map(e => e.key))
-  const later = [...all.filter(e => over(e) || semiRule(e)), ...(unfold?.size ? membershipEntries(get(), schemaId, unfold) : [])]
+  // (entriesOf has the memberships of derived subtypes already; those of
+  // root types without a view are added here.)
+  const later = [...all.filter(e => over(e) || semiRule(e))]
+  for (const e of unfold?.size ? membershipEntries(get(), schemaId, unfold) : []) if (!later.some(x => x.key === e.key)) later.push(e)
   const pre = later.length ? carryUnfolded(get, m, schemaId, later, { to, unfold: unfold ?? new Set(), uncarried }) : []
   if (!keys.size) return pre
   const accounted = (onlyKeys) => {
