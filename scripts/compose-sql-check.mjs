@@ -71,12 +71,51 @@ INSERT INTO home_address VALUES ('a@x', 'Elm 1', 'York'), ('b@x', 'Oak 2', 'Leed
 INSERT INTO work_address VALUES ('a@x', 'Main 3', 'York');
 `
 
+// Tables the optional parts of hand-written rules fill (--opt, over SAMPLE):
+// a section with its course's title and, where it has one, its room and the
+// room's capacity; a student's grades with the grade where there is one.
+const OPT_TARGET = `CREATE TABLE section_info (
+  code text NOT NULL,
+  term text NOT NULL,
+  year integer NOT NULL,
+  title text NOT NULL,
+  building text,
+  number integer,
+  capacity integer,
+  PRIMARY KEY (code, term, year)
+);
+CREATE TABLE student_grade (
+  id integer NOT NULL,
+  code text NOT NULL,
+  term text NOT NULL,
+  year integer NOT NULL,
+  name text NOT NULL,
+  grade text,
+  PRIMARY KEY (id, code, term, year)
+);
+`
+// A table of aggregates over SAMPLE's tables (--agg): per course its
+// number of sections, the sum and largest capacity of their rooms (none for
+// a course without rooms: a sum of nothing is 0), its first year and how
+// many students take it.
+const AGG_TARGET = `CREATE TABLE course_stats (
+  code text PRIMARY KEY,
+  n_sections integer NOT NULL,
+  total_capacity integer,
+  max_capacity integer,
+  first_year integer,
+  n_students integer NOT NULL
+);
+`
+
 const args = process.argv.slice(2)
 const pg = args.includes('--pg')
 const outAt = args.indexOf('--out')
 const outDir = outAt >= 0 ? args[outAt + 1] : null
 const transforms = args.includes('--transforms')
 const withViews = args.includes('--views')
+const withOpt = args.includes('--opt')
+const withAgg = args.includes('--agg')
 const perTransform = Number(process.env.PER ?? 3)
 const onlyAt = args.indexOf('--only')
 const only = onlyAt >= 0 ? args[onlyAt + 1].split(',') : []
@@ -191,7 +230,10 @@ function verify(input, label, ex, last) {
     if (!diff.ok) { check(false, `${name}: ${t.name}: ${diff.err.trim()}`); bad++; continue }
     const [d, n] = diff.out.trim().split('\n')
     total += Number(n)
-    if (d !== '0') { check(false, `${name}: ${t.name}: ${n} rows, ${d} differ from FreeFBM's run`); bad++ }
+    if (d !== '0') {
+      check(false, `${name}: ${t.name}: ${n} rows, ${d} differ from FreeFBM's run`); bad++
+      if (args.includes('--verbose')) console.log(`  script:  ${psql(`${q('dst')} EXCEPT ALL ${q('exp')};`, ['-A', '-t']).out.trim().split('\n').join('\n           ')}\n  FreeFBM: ${psql(`${q('exp')} EXCEPT ALL ${q('dst')};`, ['-A', '-t']).out.trim().split('\n').join('\n           ')}`)
+    }
   }
   if (!bad) check(true, `${name}: ${model.tables.length} tables, ${total} rows, as FreeFBM runs it`)
 }
@@ -270,13 +312,110 @@ function copyView(S) {
   return { viewId, schemaId: T }
 }
 
+// A view from schema S (SAMPLE's tables) to AGG_TARGET with aggregates.
+function aggView(S) {
+  const { schemaId: T } = s().importPostgresDdl(AGG_TARGET, 'agg target')
+  const ms = relationalModel(s(), S), mt = relationalModel(s(), T)
+  const col = (m, t, c) => m.tables.find(x => x.name === t).columns.find(x => x.name === c)
+  const viewId = s().addView(S, T, 'Aggregates')
+  let n = 0
+  const v = (typeId) => ({ id: `a${++n}`, typeId })
+  const ex = (vs, body) => vs.reduceRight((b, x) => ({ t: 'exists', v: x, body: b }), body)
+  const and = (...args) => ({ t: 'and', args })
+  const fact = (c, row, val) => { const args = []; args[c.t] = row; args[c.v] = val; return { t: 'fact', factId: c.fact.id, args } }
+  const eq = (a, b) => ({ t: 'vcmp', op: '≈', left: { t: 'var', id: a }, right: { t: 'var', id: b } })
+  const vt = (t, c) => col(ms, t, c).vt.id
+  const stats = mt.tables.find(t => t.name === 'course_stats')
+  const parts = referenceParts(stats.id, s())
+  // The rows: one per course.
+  const cr = v(ms.tables.find(t => t.name === 'course').id), cx = v(vt('course', 'code'))
+  const tr = s().addViewRule(viewId, { typeId: stats.id }, { open: false })
+  s().updateViewRule(viewId, tr, { name: 'course_stats', rule: ex([cr, cx], and(fact(col(ms, 'course', 'code'), cr.id, cx.id), eq(cx.id, parts[0].id))) })
+  const sectionT = ms.tables.find(t => t.name === 'section').id, roomT = ms.tables.find(t => t.name === 'room').id
+  // A section of the course (row sr) and, for capacities, its room's.
+  const sectionOf = (sr, code) => fact(col(ms, 'section', 'code'), sr.id, code)
+  const capacityOf = (sr, cap) => {
+    const b = v(vt('section', 'building')), nn = v(vt('section', 'number')), rr = v(roomT), b2 = v(vt('room', 'building')), n2 = v(vt('room', 'number'))
+    return ex([b, nn, rr, b2, n2], and(fact(col(ms, 'section', 'building'), sr.id, b.id), fact(col(ms, 'section', 'number'), sr.id, nn.id),
+      fact(col(ms, 'room', 'building'), rr.id, b2.id), eq(b2.id, b.id), fact(col(ms, 'room', 'number'), rr.id, n2.id), eq(n2.id, nn.id),
+      fact(col(ms, 'room', 'capacity'), rr.id, cap.id)))
+  }
+  const aggs = {
+    n_sections: (code) => { const sr = v(sectionT), c = v(vt('section', 'code')); return { t: 'agg', fn: 'count', distinct: false, vars: [sr], cond: ex([c], and(sectionOf(sr, c.id), eq(c.id, code))) } },
+    total_capacity: (code) => { const sr = v(sectionT), c = v(vt('section', 'code')), cap = v(vt('room', 'capacity')); return { t: 'agg', fn: 'sum', distinct: false, vars: [sr, cap], cond: and(ex([c], and(sectionOf(sr, c.id), eq(c.id, code))), capacityOf(sr, cap)), term: { t: 'var', id: cap.id } } },
+    max_capacity: (code) => { const sr = v(sectionT), c = v(vt('section', 'code')), cap = v(vt('room', 'capacity')); return { t: 'agg', fn: 'max', distinct: false, vars: [sr, cap], cond: and(ex([c], and(sectionOf(sr, c.id), eq(c.id, code))), capacityOf(sr, cap)), term: { t: 'var', id: cap.id } } },
+    first_year: (code) => { const sr = v(sectionT), c = v(vt('section', 'code')), y = v(vt('section', 'year')); return { t: 'agg', fn: 'min', distinct: false, vars: [sr, y], cond: and(ex([c], and(sectionOf(sr, c.id), eq(c.id, code))), fact(col(ms, 'section', 'year'), sr.id, y.id)), term: { t: 'var', id: y.id } } },
+    n_students: (code) => { const i = v(vt('takes', 'id')), tk = v(ms.tables.find(t => t.name === 'takes').id), c = v(vt('takes', 'code')); return { t: 'agg', fn: 'count', distinct: false, vars: [i], cond: ex([tk, c], and(fact(col(ms, 'takes', 'id'), tk.id, i.id), fact(col(ms, 'takes', 'code'), tk.id, c.id), eq(c.id, code))) } },
+  }
+  for (const [name, mk] of Object.entries(aggs)) {
+    const c = col(mt, 'course_stats', name), f = s().facts.find(x => x.id === c.fact.id)
+    const rowRole = `role:${f.roles[c.t].id}`
+    const r2 = v(ms.tables.find(t => t.name === 'course').id), x = v(vt('course', 'code'))
+    const body = and(fact(col(ms, 'course', 'code'), r2.id, x.id), eq(x.id, rowRole))
+    const fr = s().addViewRule(viewId, { factId: f.id }, { open: false })
+    s().updateViewRule(viewId, fr, { name: `course_stats.${name}`, rule: { body, extraVars: [r2, x], terms: { [f.roles[c.v].id]: mk(x.id) } } })
+  }
+  return { viewId, schemaId: T }
+}
+
+// A mapping from schema S (SAMPLE's tables) to OPT_TARGET by hand-written
+// rules with optional parts on both sides.
+function optMapping(S) {
+  const { schemaId: T } = s().importPostgresDdl(OPT_TARGET, 'opt target')
+  const cs = sideContext(s(), S), ct = sideContext(s(), T)
+  const tab = (ctx, name) => ctx.tables.find(t => t.name === name)
+  const col = (t, name) => t.columns.find(c => c.name === name).fact.id
+  const row = (ctx, name, args) => {
+    const t = tab(ctx, name)
+    return { t: 'rel', tableId: t.id, args: Object.fromEntries(Object.entries(args).map(([c, a]) => [col(t, c), typeof a === 'string' ? { k: 'fv', y: a } : a])) }
+  }
+  const opt = (y) => ({ k: 'opt', y })
+  const and = (...args) => ({ t: 'and', args })
+  const id = s().addMapping(S, T, 'Optional parts')
+  const rules = [
+    { name: 'section_info', source: and(
+      row(cs, 'section', { code: 'c', term: 't', year: 'y', building: opt('b'), number: opt('n') }),
+      row(cs, 'course', { code: 'c', title: 'ti' }),
+      { t: 'opt', y: 'cap', body: row(cs, 'room', { building: 'b', number: 'n', capacity: 'cap' }) }),
+    target: row(ct, 'section_info', { code: 'c', term: 't', year: 'y', title: 'ti', building: opt('b'), number: opt('n'), capacity: opt('cap') }) },
+    { name: 'student_grade', source: and(
+      row(cs, 'takes', { id: 'i', code: 'c', term: 't', year: 'y', grade: opt('g') }),
+      row(cs, 'student', { id: 'i', name: 'nm' })),
+    target: row(ct, 'student_grade', { id: 'i', code: 'c', term: 't', year: 'y', name: 'nm', grade: opt('g') }) },
+  ]
+  for (const r of rules) {
+    const rid = s().addMappingRule(id)
+    s().updateMappingRule(id, rid, r)
+  }
+  return { mappingId: id, schemaId: T }
+}
+
 for (const input of inputs) {
   useOrmStore.setState(initial, true)
   const { schemaId: first } = s().importPostgresDdl(input.sql, input.name)
+  if (withOpt && input.name === 'sample') {
+    const at = s()
+    const { mappingId, schemaId } = optMapping(first)
+    verify(input, 'optional parts', { id: 'ex', name: 'opt', steps: [{ mappingId, direction: 'forward' }] }, schemaId)
+    useOrmStore.setState(at, true)
+  }
   s().guessOrmFromRelational(first)
   const guess = s().mappings.at(-1)
   s().generateRelationalFromOrm(guess.targetSchemaId, { surrogates: process.env.SURR ?? 'never' })
   const gen = s().mappings.at(-1)
+  if (withAgg && input.name === 'sample') {
+    // A view of aggregates over the tables, and the same behind Guess's
+    // mapping there and back, and behind the generated tables (so its
+    // queries are rewritten through steps).
+    const at = s()
+    const { viewId, schemaId } = aggView(first)
+    const g = (m, direction) => ({ mappingId: m.id, direction })
+    const view = { mappingId: viewId, direction: 'forward' }
+    verify(input, 'aggregates', { id: 'ex', name: 'agg', steps: [view] }, schemaId)
+    verify(input, 'aggregates through ORM2', { id: 'ex', name: 'agg2', steps: [g(guess, 'forward'), g(guess, 'backward'), view] }, schemaId)
+    verify(input, 'aggregates through the generated tables', { id: 'ex', name: 'agg3', steps: [g(guess, 'forward'), g(gen, 'forward'), g(gen, 'backward'), g(guess, 'backward'), view] }, schemaId)
+    useOrmStore.setState(at, true)
+  }
   const base = [{ mappingId: guess.id, direction: 'forward' }, { mappingId: gen.id, direction: 'forward' }]
   verify(input, '', { id: 'ex', name: 'there and back', steps: base }, gen.targetSchemaId)
   if (withViews) {
