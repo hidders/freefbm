@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { useOrmStore } from '../store/ormStore'
 import { layoutOrmDiagram } from '../layout/ormLayout'
 import { plainDiagramsOf } from '../mapping/carryDiagrams.js'
-import { planRelational, withViewChoices } from '../relational/rmap.js'
+import { planRelational, viewFailures, withViewChoices } from '../relational/rmap.js'
 
 const FONT = 'var(--font-ui)'
 
@@ -30,10 +30,30 @@ function Dialog({ ormSchemaId }) {
   // Views per derived element ({ id: true | false }), over the elements'
   // own choices (Inspector › Derivation); put on the elements on Generate.
   const [views, setViews] = useState({})
-  const { plan, error } = useMemo(() => {
+  const first = useMemo(() => {
     try { return { plan: planRelational(withViewChoices(useOrmStore.getState(), views), ormSchemaId, { surrogates: mode, overrides }) }
     } catch (err) { return { error: `The tables could not be planned: ${err?.message ?? err}` } }
   }, [ormSchemaId, mode, overrides, views])
+  // Which rules can't be written as views is found by generating, as
+  // Generate does; the preview then plans with them (no view, as if asked).
+  const key = JSON.stringify([ormSchemaId, mode, overrides, views])
+  const [failures, setFailures] = useState({ key: null, cant: new Map() })
+  const wantsViews = !!first.plan?.derivedEls?.some(x => x.asView && !first.plan.notViews.has(x.id))
+  useEffect(() => {
+    if (!wantsViews) { setFailures({ key, cant: new Map() }); return }
+    const t = setTimeout(() => {
+      let cant = new Map()
+      try { cant = viewFailures(withViewChoices(useOrmStore.getState(), views), ormSchemaId, { surrogates: mode, overrides }) } catch { /* the plan's own error shows */ }
+      setFailures({ key, cant })
+    }, 30)
+    return () => clearTimeout(t)
+  }, [key, wantsViews])
+  const checking = wantsViews && failures.key !== key
+  const { plan, error } = useMemo(() => {
+    if (checking || !failures.cant.size || !first.plan) return first
+    try { return { plan: planRelational(withViewChoices(useOrmStore.getState(), views), ormSchemaId, { surrogates: mode, overrides, cant: failures.cant }) }
+    } catch (err) { return { error: `The tables could not be planned: ${err?.message ?? err}` } }
+  }, [first, failures, checking])
   const diagramNames = useOrmStore(s => plainDiagramsOf(s, ormSchemaId).map(d => d.name).join('\u0000'))
   const nDiagrams = diagramNames ? diagramNames.split('\u0000').length : 0
   const [keepDiagrams, setKeepDiagrams] = useState(true)
@@ -122,7 +142,7 @@ function Dialog({ ormSchemaId }) {
               </tbody>
             </table>
             {plan.derivedEls?.length > 0 && <>
-              <div style={{ fontWeight: 600, color: 'var(--ink-1)', margin: '10px 0 4px' }}>Derived elements</div>
+              <div style={{ fontWeight: 600, color: 'var(--ink-1)', margin: '10px 0 4px' }}>Derived elements{checking && <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}> (checking which rules can be written as views…)</span>}</div>
               <div style={{ color: 'var(--ink-3)', fontSize: 11, marginBottom: 4 }}>
                 Ticked: written as a view (or a computed column), so the tables show it. Unticked: a fully derived element is left out and
                 constraints over it are carried with its rule unfolded; a semi-derived one is stored whole and its rule kept as a constraint.
@@ -137,6 +157,7 @@ function Dialog({ ormSchemaId }) {
                     const semi = x.kind === 'semiDerived'
                     const status = by ? `no view, since ${by.label} has none (see the notes)`
                       : on && written ? (semi ? 'stored, with a view that adds what its rule derives' : 'written as a view')
+                      : on && x.cant ? `can't be written as a view (${x.cant}), so ${semi ? 'stored whole; its rule kept as a constraint' : 'left out; constraints over it carried with its rule unfolded'}`
                       : on ? (semi ? 'stored without its rule (see the notes)' : 'can\'t be written as a view (see the notes)')
                       : semi ? 'stored whole; its rule kept as a constraint' : 'left out; constraints over it carried with its rule unfolded'
                     return (
