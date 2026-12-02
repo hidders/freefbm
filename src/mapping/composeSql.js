@@ -35,9 +35,10 @@
 // column it gives has a query of its own with it (and every part sharing a
 // value with it), LEFT JOINed, so NULL where it does not match. An aggregate
 // keeps a query of its own, rewritten through the steps with the rest, and
-// is a correlated subquery. Parts that can't be written yet (objectified
-// fact types identified through their links) leave their table or column
-// out with a note.
+// is a correlated subquery. An objectified fact type identified through
+// its link fact types is read as a composite identifier (its players' key
+// values). Parts that can't be written yet leave their table or column out
+// with a note.
 
 import { stepMapping, stepEnds, checkExchange } from './exchanges.js'
 import { expandSide, asSide, sideContext } from './mapping.js'
@@ -425,9 +426,9 @@ function rewriteAtom(cx, a, fresh) {
   const { ctxTo } = cx
   if (a.t === 'fact') {
     const f = ctxTo.factById.get(a.factId) ?? fail('a fact type that is not in its schema')
-    if (f._link) fail('an objectified fact type identified through its links is not written as SQL in a chain yet')
     const id = cx.identifying(f.id)
     if (id?.composite) fail(`${id.composite} has an identifier that is not written as SQL in a chain yet`)
+    if (f._link && !id) fail('an objectified fact type identified through its links is not written as SQL in a chain yet')
     if (id) {
       // The value (or the part's own key values) is the entity's key leaves
       // from `from` on.
@@ -657,7 +658,7 @@ function rewrite(cx, q0, fresh, depth = 0) {
     for (const b of branches) b.atoms.push(hasAgg(a) ? mapTerms(a, t => (t.t === 'agg' ? rewriteAgg(cx, t, fresh, depth) : t)) : a)
   }
   // The instances themselves are now only their slots.
-  for (const b of branches) for (const [id, typeId] of [...b.vars]) if (cx.ctxTo.otById.has(typeId) && cx.composite(typeId)) b.vars.delete(id)
+  for (const b of branches) for (const [id, typeId] of [...b.vars]) if ((cx.ctxTo.otById.has(typeId) || cx.ctxTo.factById.get(typeId)?.objectified) && cx.composite(typeId)) b.vars.delete(id)
   return branches
 }
 const slotMap = (cx, id) => cx.slotVars(id, null)
