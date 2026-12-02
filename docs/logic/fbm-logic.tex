@@ -823,7 +823,10 @@ use them.
         type $T$ that is not independent plays some role other than those of
         its preferred identifier: $\forall x{:}T\,\bigvee_k
         \exists\bar y\,R_k(\dots x\dots)$, over every role played by a type of
-        $T$'s hierarchy; when the role's player $P$ is neither $T$ nor one of
+        $T$'s hierarchy in a fact type that is not fully derived (a fully
+        derived fact type's facts come from the stored ones, and one such
+        as a reflexive closure or a negation holds for every instance, which
+        would make the constraint empty); when the role's player $P$ is neither $T$ nor one of
         its supertypes, the disjunct is $\exists\bar y\,(P(x)\wedge R_k(\dots
         x\dots))$. The entity types of a relational schema count as
         independent, since a row may have only its key. A fully derived type

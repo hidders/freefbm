@@ -596,7 +596,7 @@ function participationOf(w) {
     // Roles of subtypes also count; the chase only checks them, it adds facts
     // with the type's own or inherited roles.
     const sub = []
-    for (const [s, sups] of w.supers) if (sups.includes(t.id)) for (const f of w.ctx.facts) f.roles.forEach((r, i) => { if (r.objectTypeId === s && !identified.has(`${f.id}:${i}`)) sub.push({ factId: f.id, roleIndex: i }) })
+    for (const [s, sups] of w.supers) if (sups.includes(t.id)) for (const f of w.ctx.facts) if (f.derivation !== 'derived') f.roles.forEach((r, i) => { if (r.objectTypeId === s && !identified.has(`${f.id}:${i}`)) sub.push({ factId: f.id, roleIndex: i }) })
     out.push({ key: `part:${t.id}`, typeId: t.id, roles, also: sub })
   }
   for (const n of w.ctx.facts) {

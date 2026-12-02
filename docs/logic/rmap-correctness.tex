@@ -1328,12 +1328,18 @@ $S^-$ unchanged.
     stored fact types besides its identification (implicit participation), so the end is bound
     by $\exists \bar o\,F_{\rho}(\dots s \dots)$ for a mandatory role
     $\rho$ or the only one, else by the union $\bigvee_i \exists \bar
-    o\,F_{\rho_i}(\dots s \dots)$ at the top of the rule (in the view a
-    lateral \texttt{UNION} subquery of the rows holding those roles); each
+    o\,F_{\rho_i}(\dots s \dots)$ in the part of the rule that holds the
+    closure, the top, a negation or an aggregate's part (in the view a
+    lateral \texttt{UNION} subquery of the rows holding those roles, inside
+    that part's subquery); each
     $F_{\rho_i}$ must have a rule of its own or be part of the identifier
     of a type with a table (then the part is $\exists e\,(Q(e) \wedge
-    F_{\rho_i}(e, s))$, a row of $\tbl{t}_Q$ holding $s$ in its key), and inside a negation or an aggregate's part the union is
-    not written, so such an element has no view. A step with
+    F_{\rho_i}(e, s))$, a row of $\tbl{t}_Q$ holding $s$ in its key),
+    else such an element has no view. In a negation $\neg\exists \bar
+    z\,\chi$ the union is a conjunct of $\chi$, so the negation still
+    says that no object of $E$ (all of which it lists) makes $\chi$
+    true; in an aggregate's part it lists the objects counted, which are
+    again all objects of $E$ that the part allows. A step with
     a negation would put that negation outside the closure, so its ends
     must have tables too. A negation in the step is \texttt{NOT EXISTS} in
     both parts of the recursive query (the start and the step from what is

@@ -570,7 +570,9 @@ export function implicitEntries(state, ctx, typeIds) {
         subject: `${ctx.typeName(a)} and ${ctx.typeName(b)}`, formula: forall([x], not(typeAtom(b, x))) })
     }
 
-  // Participation: one disjunct for every role an instance of T can play.
+  // Participation: one disjunct for every role an instance of T can play,
+  // in a stored fact type (a fully derived one's facts come from the stored
+  // ones; a TC* or a negation would hold for every instance).
   const identified = identifiedRoles(state)
   const participation = []
   for (const t of types) {
@@ -582,6 +584,7 @@ export function implicitEntries(state, ctx, typeIds) {
     const x = mkVar(t.id)
     const disjuncts = []
     for (const f of (state.facts ?? [])) {
+      if (f.derivation === 'derived') continue
       f.roles.forEach((r, i) => {
         const p = r.objectTypeId
         if (!p || !comp.has(p) || find(p) !== find(t.id) || identified.has(`${f.id}:${i}`)) return

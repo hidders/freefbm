@@ -573,10 +573,10 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   // type's instances play (it has no table, so it is not independent and
   // each instance plays one of its roles besides its identification): a
   // mandatory role, else the only one, else one of them, a union (an or of
-  // one part per role, at the top of the rule).
+  // one part per role, in the part of the rule that holds the closure).
   let endN = 0
   const ends = []   // { atom, grp }
-  const unions = []   // [atom per role], each binding an end
+  const unions = []   // { parent, alts: [atoms per role] }, each binding an end
   const boundBy = (g) => (g == null ? frag.atoms : typeof g === 'number' ? negs[g]?.atoms : String(g).startsWith('a') ? aggs[Number(String(g).slice(1))]?.atoms : null) ?? []
   const boundElsewhere = (arg, g) => [...boundBy(null), ...(g == null ? [] : boundBy(g))]
     .some(a => a.t === 'fact' && a.args.includes(arg) && atomics.facts.get(a.factId)?.length)
@@ -617,8 +617,7 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
       if (boundElsewhere(arg, c.parent)) return
       const roles = instanceRoles(t)
       if (roles.length === 1) { for (const atom of playing(arg, roles[0])) ends.push({ atom, grp: c.parent }); return }
-      if (c.parent != null) throw new FoldError(`its reflexive closure (TC*) is over ${t.name}, which has no table of its own, inside a negation or an aggregate`)
-      unions.push(roles.map(x => playing(arg, x)))
+      unions.push({ parent: c.parent, alts: roles.map(x => playing(arg, x)) })
       return
     }
     const ren = new Map(c.vars.map(v => [v.id, `${v.id}~e${++endN}`]))
@@ -637,23 +636,30 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   })
   const endsOf = (g) => ends.filter(e => e.grp === g).map(e => e.atom)
   for (const a of [...frag.atoms, ...endsOf(null)]) if (a.t !== 'not' && a.t !== 'tc') doAtom(a)
-  // The unions (at the top): each part a group u<k>:<j> of its own; the end
-  // it binds is then not named by its type's own rule.
-  unions.forEach((alts, k) => alts.forEach((atoms, j) => {
-    grp = `u${k}:${j}`
-    atoms.forEach(doAtom)
-    grp = null
-  }))
+  // The unions of a part of the rule (the top, a negation or an aggregate's
+  // part): each alternative a group u<k>:<j> of its own, nested in that
+  // part by finishOther; the end it binds is then not named by its type's
+  // own rule.
+  const doUnions = (parent) => {
+    unions.forEach((u, k) => {
+      if (u.parent !== parent) return
+      u.alts.forEach((atoms, j) => { grp = `u${k}:${j}`; atoms.forEach(doAtom) })
+    })
+    grp = parent
+  }
+  doUnions(null)
   named([...frag.roots, ...frag.vars])
   negs.forEach((n, i) => {
     grp = i
     for (const a of [...n.atoms, ...endsOf(i)]) if (a.t !== 'tc') doAtom(a)
+    doUnions(i)
     named(n.vars)
     grp = null
   })
   aggs.forEach((g, i) => {
     grp = `a${i}`
     for (const a of [...g.atoms, ...endsOf(`a${i}`)]) if (a.t !== 'tc') doAtom(a)
+    doUnions(`a${i}`)
     named(g.vars)
     grp = null
   })
@@ -719,7 +725,7 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   if (!forView) for (const s of frontier.keys()) if (S.const.has(s)) throw new FoldError('its own values are fixed by a constant')
 
   // The other side: joined through the slots.
-  const ySide = finishOther(parts, S, frontier, ctxY, forView, tcs.map(c => c.parent).filter(g => typeof g === 'number'))
+  const ySide = finishOther(parts, S, frontier, ctxY, forView, tcs.map(c => c.parent).filter(g => typeof g === 'number'), new Map(unions.map((u, k) => [`u${k}`, u.parent])))
   // Each closure as an atom of the pattern: { t: 'tc', star, from, to, self:
   // [$v, $w], vars, atoms }, its step binding $v and $w.
   if (tcs.length) {
@@ -790,7 +796,7 @@ export function unfoldDerived(state, mapping, el, kind, X = 'source', options = 
 // then holds it, equal to the constant and bound to the frontier name; and a
 // slot read at columns of different value types gets a variable per type,
 // each bound to one more frontier name ($eq1, …).
-function finishOther(parts, S, frontier, ctx, forView = false, wanted = []) {
+function finishOther(parts, S, frontier, ctx, forView = false, wanted = [], unionParents = new Map()) {
   let vars = parts.flatMap(p => p.vars)
   // Atoms of a negated part keep its number (grp) until they are nested.
   let atoms = parts.flatMap(p => (p.grp != null ? p.atoms.map(a => ({ ...a, grp: p.grp })) : p.atoms))
@@ -912,6 +918,31 @@ function finishOther(parts, S, frontier, ctx, forView = false, wanted = []) {
   }
   const seenVar = new Set()
   vars = vars.map(v => ({ ...v, id: r(v.id) })).filter(v => usedVars.has(v.id) && !seenVar.has(v.id) && seenVar.add(v.id))
+  // The unions (groups u<k>:<j>): an or atom in the part that holds them
+  // (unionParents: the top, a negation's number or an aggregate's a<i>),
+  // each alternative with the variables only it uses.
+  const varsIn = (a) => {
+    if (a.t === 'fact') return a.args
+    if (a.t === 'type') return [a.arg]
+    if (a.t === 'bind' || a.t === 'const') return [a.v]
+    if (a.t === 'vcmp') return [a.left, a.right].filter(x => x.t === 'var').map(x => x.id)
+    if (a.t === 'rel') return Object.values(a.args).filter(x => x.k === 'var').map(x => x.v)
+    if (a.t === 'or') return a.parts.flatMap(p => p.atoms.flatMap(varsIn).filter(x => !p.vars.some(v => v.id === x)))
+    return []
+  }
+  const unionGroupsOf = (u) => [...new Set(atoms.map(a => a.grp).filter(g => typeof g === 'string' && g.startsWith(`${u}:`)))]
+  for (const u of [...new Set(atoms.map(a => a.grp).filter(g => typeof g === 'string' && /^u\d+:\d+$/.test(g)).map(g => g.split(':')[0]))]) {
+    const gs = unionGroupsOf(u)
+    const usedIn = (pred) => new Set(atoms.filter(pred).flatMap(varsIn))
+    const outside = usedIn(a => !gs.includes(a.grp))
+    const inGroup = new Map(gs.map(g => [g, usedIn(a => a.grp === g)]))
+    const own = (g) => vars.filter(v => inGroup.get(g).has(v.id) && !outside.has(v.id) && gs.every(h => h === g || !inGroup.get(h).has(v.id)))
+    const parent = unionParents.get(u) ?? null
+    const or = { t: 'or', parts: gs.map(g => ({ vars: own(g), atoms: atoms.filter(a => a.grp === g).map(({ grp, ...a }) => a) })), ...(parent != null ? { grp: parent } : {}) }
+    const inner = new Set(or.parts.flatMap(p => p.vars.map(v => v.id)))
+    atoms = [...atoms.filter(a => !gs.includes(a.grp)), or]
+    vars = vars.filter(v => !inner.has(v.id))
+  }
   if (!atoms.some(a => a.grp != null) && !wanted.length) return { vars, atoms }
   // The negated parts: NOT EXISTS of their atoms, with the variables only
   // they use.
@@ -924,6 +955,7 @@ function finishOther(parts, S, frontier, ctx, forView = false, wanted = []) {
     if (a.t === 'bind' || a.t === 'const') note(a.v, g)
     if (a.t === 'vcmp') for (const x of [a.left, a.right]) if (x.t === 'var') note(x.id, g)
     if (a.t === 'rel') Object.values(a.args).forEach(x => x.k === 'var' && note(x.v, g))
+    if (a.t === 'or') varsIn(a).forEach(x => note(x, g))
   }
   const local = (v, g) => where.get(v.id)?.size === 1 && where.get(v.id).has(g)
   const all = [...new Set(atoms.map(a => a.grp).filter(g => g != null))]
@@ -933,9 +965,6 @@ function finishOther(parts, S, frontier, ctx, forView = false, wanted = []) {
   // it; a closure's step (c<i>) is its atom's.
   const aggGroups = all.filter(g => typeof g === 'string' && g.startsWith('a'))
   const tcGroups = all.filter(g => typeof g === 'string' && /^c\d+$/.test(g))
-  // A union (groups u<k>:<j>): an or of one part per group.
-  const unionGroups = all.filter(g => typeof g === 'string' && /^u\d+:\d+$/.test(g))
-  const unionsOf = [...new Set(unionGroups.map(g => g.split(':')[0]))]
   const strip = ({ grp, ...a }) => a
   // A closure's step with the negations in it (c<i>n<j>): a variable is
   // the step's when only the step and its negations use it, and not one
@@ -948,8 +977,7 @@ function finishOther(parts, S, frontier, ctx, forView = false, wanted = []) {
   })
   return {
     vars: vars.filter(v => !all.some(g => local(v, g)) && !tcGroups.some(g => inFamily(v, g))),
-    atoms: [...atoms.filter(a => a.grp == null), ...groups.map(g => ({ t: 'not', _g: g, vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) })),
-      ...unionsOf.map(u => ({ t: 'or', parts: unionGroups.filter(g => g.startsWith(`${u}:`)).map(g => ({ vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) })) }))],
+    atoms: [...atoms.filter(a => a.grp == null), ...groups.map(g => ({ t: 'not', _g: g, vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }))],
     ...(aggGroups.length ? { aggs: Object.fromEntries(aggGroups.map(g => [g, { vars: vars.filter(v => local(v, g)), atoms: atoms.filter(a => a.grp === g).map(strip) }])) } : {}),
     ...(tcGroups.length ? { tcs: Object.fromEntries(tcGroups.map(g => [g, stepOf(g)])) } : {}),
   }

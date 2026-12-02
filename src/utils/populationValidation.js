@@ -1639,7 +1639,12 @@ export function computePopulationIssues(rawData) {
     // tuples; their effective tuples are derived from the entity population.
     // Being identified (the entity's role in its preferred identifier) is not
     // participation: Halpin's implicit participation asks for another role.
+    // Only stored roles count for an entity: a fully derived fact type's
+    // facts are computed from the stored ones, and one that holds for every
+    // instance (a TC*, a negation, a count) would make the constraint empty.
+    // (A computed value plays its derived role: value types count them.)
     const identified = identifiedRoles({ facts, constraints })
+    const isValueType = new Set((objectTypes || []).filter(o => o.kind === 'value').map(o => o.id))
     const participates = new Set()
     for (const fact of (facts || [])) {
       const tuples = effectiveFactTuples(fact)
@@ -1647,6 +1652,7 @@ export function computePopulationIssues(rawData) {
       for (let ri = 0; ri < (fact.roles?.length ?? 0); ri++) {
         const otId = fact.roles[ri]?.objectTypeId
         if (!otId || identified.has(`${fact.id}:${ri}`)) continue
+        if (fact.derivation === 'derived' && !isValueType.has(otId)) continue
         for (const tuple of tuples) {
           if (!Array.isArray(tuple)) continue
           const cellKey = projCellKey(tuple[ri])
