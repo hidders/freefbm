@@ -8,6 +8,7 @@ import { textPanelOf } from '../utils/textPanel'
 import { isErdDiagram } from '../components/ErdView'
 import { activeReadOnly } from '../relational/face'
 import { activeSchemaIdOf } from '../store/storeHelpers'
+import { sqlSettings } from '../relational/enforcement'
 import { exportNorma } from '../export/norma'
 import { runSchemaAction, schemaMenuState } from '../utils/schemaActions'
 import { runMappingAction, mappingMenuState } from '../utils/mappingActions'
@@ -138,7 +139,7 @@ export function useElectronMenu() {
         alert('Export Sample Rows writes the rows of a relational schema. Switch to a relational schema first.')
         return
       }
-      const { sql, notes } = s.populationSql(schema.id, { format: 'insert', header: `Rows of ${schema.name}, written by FreeFBM.` })
+      const { sql, notes } = s.populationSql(schema.id, { format: 'insert', dialect: sqlSettings(schema).target, header: `Rows of ${schema.name}, written by FreeFBM.` })
       const path = await api.saveSql({ defaultPath: `${schema.name.replace(/[^A-Za-z0-9_-]+/g, '_')}-rows.sql`, content: sql })
       if (path && notes.length) alert(notes.join('\n'))
     })

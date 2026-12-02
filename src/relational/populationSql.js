@@ -10,7 +10,10 @@ import { relationalModel, isKey } from './relationalModel.js'
 import { tableShape, tableRecords } from './records.js'
 import { tableViews } from './viewSql.js'
 import { typeSql } from './ddlExport.js'
-import { quoteIdent as q } from './sqlNames.js'
+import { sqlServerType } from './mssqlDdl.js'
+import { oracleType } from './oracleDdl.js'
+import { relationalView } from './relationalView.js'
+import { quoteIdent as q, withDialect, sqlDialect } from './sqlNames.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 
 const NUMERIC = new Set(['integer', 'decimal', 'float'])
@@ -41,8 +44,13 @@ export function fkOrder(tables, views = null) {
 const literal = (v, col) => {
   if (v == null) return 'NULL'
   const s = String(v)
-  if (col.kind === 'boolean') return /^(true|1|t|yes)$/i.test(s) ? 'true' : 'false'
+  if (col.kind === 'boolean') return (b => (sqlDialect() === 'sqlserver' ? (b ? '1' : '0') : String(b)))(/^(true|1|t|yes)$/i.test(s))
   if (NUMERIC.has(col.kind) && /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s.trim())) return s.trim()
+  // (Binary strings as PostgreSQL's hex text '\x…': SQL Server 0x…, Oracle
+  // HEXTORAW.)
+  const hex = (col.kind === 'hexBinary' || col.kind === 'binary') && /^\\x([0-9a-fA-F]*)$/.exec(s)
+  if (hex && sqlDialect() === 'sqlserver') return `0x${hex[1]}`
+  if (hex && sqlDialect() === 'oracle') return hex[1] ? `HEXTORAW('${hex[1]}')` : 'NULL'
   return `'${s.replace(/'/g, "''")}'`
 }
 
@@ -53,20 +61,34 @@ const copyCell = (v, col) => {
   return s.replace(/\\/g, '\\\\').replace(/\t/g, '\\t').replace(/\n/g, '\\n').replace(/\r/g, '\\r')
 }
 
-// { sql, tables: [{ name, rows }], notes: [text] }. format: 'insert' | 'copy'.
-export function populationSql(state, schemaId, { format = 'insert', header = null } = {}) {
+// { sql, tables: [{ name, rows }], notes: [text] }. format: 'insert' | 'copy'
+// (PostgreSQL only); dialect: 'postgresql' (default), 'sqlserver' or 'oracle'.
+export function populationSql(state, schemaId, opts = {}) {
+  const dialect = opts.dialect ?? 'postgresql'
+  if (dialect === 'postgresql') return write(state, schemaId, opts)
+  relationalView(state, schemaId)   // (cached with PostgreSQL text)
+  return withDialect(dialect, () => write(state, schemaId, { ...opts, format: 'insert' }))
+}
+
+function write(state, schemaId, { format = 'insert', header = null } = {}) {
+  const tsql = sqlDialect() === 'sqlserver', ora = sqlDialect() === 'oracle'
   const model = relationalModel(state, schemaId)
-  const views = tableViews(state, model, typeSql)
+  const views = tableViews(state, model, tsql ? (a, g) => sqlServerType(a, g)?.type ?? null : ora ? (a, g) => oracleType(a, g)?.type ?? null : typeSql)
   const { order, cyclic } = fkOrder(model.tables, views)
   const notes = []
   const lines = []
   if (header) lines.push(...header.split('\n').map(l => `-- ${l}`), '')
   // One transaction, so assertions exported as deferred constraint triggers
   // (ddlExport.js) are checked once, on all the rows.
-  lines.push('BEGIN;')
+  // (SQL Server checks assertion triggers after each statement; Oracle
+  // starts a transaction by itself, and reads dates and times as written.)
+  if (tsql) lines.push('SET XACT_ABORT ON;', 'BEGIN TRANSACTION;')
+  else if (ora) lines.push(`ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS';`, `ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF';`)
+  else lines.push('BEGIN;')
   if (cyclic) {
     notes.push('Some foreign keys form a cycle: load the script with the foreign keys deferred (or added after the data).')
-    lines.push('-- Foreign keys form a cycle: run with deferred constraints, or add the foreign keys afterwards.', 'SET CONSTRAINTS ALL DEFERRED;')
+    if (tsql) lines.push('-- Foreign keys form a cycle, which SQL Server cannot defer: turn them off (ALTER TABLE … NOCHECK CONSTRAINT) and check them again afterwards.')
+    else lines.push('-- Foreign keys form a cycle: run with deferred constraints, or add the foreign keys afterwards.', 'SET CONSTRAINTS ALL DEFERRED;')
   }
   lines.push('')
   const written = []
@@ -94,10 +116,31 @@ export function populationSql(state, schemaId, { format = 'insert', header = nul
       for (const r of records) lines.push(cols.map(c => copyCell(r.values[c.factId], c)).join('\t'))
       lines.push('\\.', '')
     } else {
-      lines.push(`INSERT INTO ${q(name)} (${colList}) VALUES`)
-      lines.push(records.map(r => `  (${cols.map(c => literal(r.values[c.factId], c)).join(', ')})`).join(',\n') + ';', '')
+      // (SQL Server: at most 1000 rows per VALUES; an identity column is
+      // given values only with IDENTITY_INSERT on.)
+      const identity = tsql && cols.some(c => c.generated)
+      if (identity) lines.push(`SET IDENTITY_INSERT ${q(name)} ON;`)
+      for (let i = 0; i < records.length; i += 1000) {
+        lines.push(`INSERT INTO ${q(name)} (${colList}) VALUES`)
+        lines.push(records.slice(i, i + 1000).map(r => `  (${cols.map(c => literal(r.values[c.factId], c)).join(', ')})`).join(',\n') + ';')
+      }
+      if (identity) lines.push(`SET IDENTITY_INSERT ${q(name)} OFF;`)
+      lines.push('')
     }
     for (const c of cols) if (c.generated) sequences.push({ table: name, col: c.name })
+  }
+  if (sequences.length && (tsql || ora)) {
+    // SQL Server moves an identity past the values given by itself; Oracle's
+    // is DDL, so after the COMMIT.
+    lines.push(tsql ? 'COMMIT TRANSACTION;' : 'COMMIT;', '')
+    if (ora) {
+      lines.push('-- Move the identity columns past the values written.')
+      for (const s of sequences) lines.push(`ALTER TABLE ${q(s.table)} MODIFY (${q(s.col)} GENERATED BY DEFAULT AS IDENTITY (START WITH LIMIT VALUE));`)
+      lines.push('')
+    }
+    if (invented) notes.push(`${invented} values were invented by a run (⟨…⟩) for columns that are not generated; they are written as text.`)
+    if (!written.length) notes.push('The schema has no rows to write.')
+    return { sql: lines.join('\n'), tables: written, notes }
   }
   if (sequences.length) {
     lines.push('-- Move the sequences of generated columns past the values written.')
@@ -107,7 +150,7 @@ export function populationSql(state, schemaId, { format = 'insert', header = nul
     }
     lines.push('')
   }
-  lines.push('COMMIT;', '')
+  lines.push(tsql ? 'COMMIT TRANSACTION;' : 'COMMIT;', '')
   if (invented) notes.push(`${invented} values were invented by a run (⟨…⟩) for columns that are not generated; they are written as text.`)
   if (!written.length) notes.push('The schema has no rows to write.')
   return { sql: lines.join('\n'), tables: written, notes }

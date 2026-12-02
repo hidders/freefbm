@@ -4,6 +4,8 @@ import { useOrmStore } from '../store/ormStore'
 import { withRunApplied } from '../mapping/runMapping.js'
 import { populationSql } from '../relational/populationSql.js'
 import { composeExchangeSql } from '../mapping/composeSql.js'
+import { sqlSettings, SQL_TARGETS } from '../relational/enforcement.js'
+import { DIALECT_NAMES } from '../relational/sqlNames.js'
 import { checkExchange, exchangeSchemas, nextSteps, runExchange, stepMapping, issueLines, groupedLines } from '../mapping/exchanges.js'
 
 // The exchanges of the file (mapping/exchanges.js), under the views in the
@@ -124,11 +126,13 @@ function ExchangeRunReport({ run, ex, name, end, onApplied, onClose }) {
   const { out } = run
   const levelColor = { error: '#dc2626', warning: '#d97706', note: 'var(--ink-muted)' }
   const tgt = name(end)
+  // (INSERTs for the DBMS the schema is written for; COPY is PostgreSQL's.)
+  const dialect = sqlSettings(act().schemas.find(x => x.id === end)).target
   const doExport = async (format) => {
     const st = act()
     // The rows as the run left them (the same as applied, if it was).
     const s = run.applied ? st : { ...st, ...withRunApplied(st, out.result) }
-    const res = populationSql(s, end, { format, header: `Rows of ${tgt}, made by the exchange ${ex.name} in FreeFBM.` })
+    const res = populationSql(s, end, { format, dialect: format === 'copy' ? 'postgresql' : dialect, header: `Rows of ${tgt}, made by the exchange ${ex.name} in FreeFBM.` })
     const fileName = `${tgt.replace(/[^A-Za-z0-9_-]+/g, '_')}-rows.sql`
     const api = window.electronAPI
     let path = fileName
@@ -149,7 +153,7 @@ function ExchangeRunReport({ run, ex, name, end, onApplied, onClose }) {
           ? <span style={{ color: 'var(--col-candidate)' }}>✓ Applied to the population of {tgt} (Undo takes it back)</span>
           : <button style={btn} title={`Replace the sample population of ${tgt} with the result`} onClick={() => { act().applyExchangeRun(out.result); onApplied() }}>Apply to {tgt}</button>)}
         {out.ok && relational && <>
-          <button style={btn} title={`The rows of ${tgt} as INSERT statements, parents before children`} onClick={() => doExport('insert')}>Export INSERT…</button>
+          <button style={btn} title={`The rows of ${tgt} as INSERT statements for ${DIALECT_NAMES[dialect] ?? 'PostgreSQL'}, parents before children`} onClick={() => doExport('insert')}>Export INSERT…</button>
           <button style={btn} title={`The rows of ${tgt} as COPY … FROM stdin blocks`} onClick={() => doExport('copy')}>Export COPY…</button>
         </>}
         {close}
@@ -171,13 +175,21 @@ function ComposedScript({ ex, name, first, end, onClose }) {
   const btn = { fontSize: 11, padding: '2px 8px', border: '1px solid var(--border)', borderRadius: 3, background: 'var(--bg-surface)', color: 'var(--ink-2)', cursor: 'pointer' }
   const input = { fontSize: 11, padding: '1px 4px', border: '1px solid var(--border)', borderRadius: 3, background: 'var(--bg-surface)', color: 'var(--ink)', width: 120 }
   const state = useOrmStore(useShallow(s => ({ schemas: s.schemas, mappings: s.mappings, views: s.views, objectTypes: s.objectTypes, facts: s.facts, constraints: s.constraints, subtypes: s.subtypes })))
-  const [src, setSrc] = useState('public')
+  // The DBMS the last schema is written for, else the first's.
+  const [dialect, setDialect] = useState(() => {
+    const t = (id) => useOrmStore.getState().schemas.find(x => x.id === id)?.sql?.target
+    return [t(end), t(first)].find(d => d && DIALECT_NAMES[d]) ?? 'postgresql'
+  })
+  const defaultSrc = { postgresql: 'public', sqlserver: 'dbo', oracle: '' }
+  const [src, setSrc] = useState(() => defaultSrc[dialect])
   const [tgt, setTgt] = useState(() => sqlSchemaName(name(end)))
+  const pickDialect = (d) => { if (src === defaultSrc[dialect]) setSrc(defaultSrc[d]); setDialect(d) }
+  const pressed = { borderColor: 'var(--accent)', color: 'var(--accent)' }
   const [saved, setSaved] = useState(null)
   const header = `The exchange ${ex.name} as one script, written by FreeFBM: it fills the tables of ${name(end)}\n`
     + `from those of ${name(first)}. Run it on the database of ${name(first)}${src ? ` (its tables in schema ${src})` : ''},\n`
     + `with the tables of ${name(end)} made by their DDL${tgt ? ` in schema ${tgt}` : ''} and empty.`
-  const res = useMemo(() => composeExchangeSql({ ...useOrmStore.getState(), ...state }, ex, { header, sourceSchema: src.trim(), targetSchema: tgt.trim() }), [state, ex, header, src, tgt])
+  const res = useMemo(() => composeExchangeSql({ ...useOrmStore.getState(), ...state }, ex, { header, dialect, sourceSchema: src.trim(), targetSchema: tgt.trim() }), [state, ex, header, dialect, src, tgt])
   const save = async () => {
     const fileName = `${ex.name.replace(/[^A-Za-z0-9_-]+/g, '_') || 'exchange'}.sql`
     const api = window.electronAPI
@@ -193,6 +205,11 @@ function ComposedScript({ ex, name, first, end, onClose }) {
     <div className="exchange-sql" data-text-panel tabIndex={0} style={{ ...box, outline: 'none' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
         <b>SQL script</b>
+        <span role="group" aria-label="DBMS" style={{ display: 'inline-flex', gap: 2 }}>
+          {SQL_TARGETS.filter(t => t.ready).map(t => (
+            <button key={t.id} style={{ ...btn, ...(dialect === t.id ? pressed : {}) }} aria-pressed={dialect === t.id} title={`Write the script for ${t.name}`} onClick={() => pickDialect(t.id)}>{DIALECT_NAMES[t.id]}</button>
+          ))}
+        </span>
         <label style={{ color: 'var(--ink-muted)' }}>{name(first)} tables in schema <input style={input} value={src} onChange={e => setSrc(e.target.value)} placeholder="(none)" /></label>
         <label style={{ color: 'var(--ink-muted)' }}>{name(end)} tables in schema <input style={input} value={tgt} onChange={e => setTgt(e.target.value)} placeholder="(none)" /></label>
         <div style={{ flex: 1 }} />
