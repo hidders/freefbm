@@ -28,6 +28,22 @@ import { renderFormula, formulaToString } from '../logic/renderFormula.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 import { tcParts } from '../logic/formula.js'
 
+// The variables a formula or term reads that it does not bind itself.
+function freeVars(node) {
+  const refs = new Set(), decl = new Set()
+  const walk = (x) => {
+    if (Array.isArray(x)) { x.forEach(walk); return }
+    if (!x || typeof x !== 'object') return
+    if (!x.t && 'typeId' in x) { refs.add(x); return }
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'vars' && Array.isArray(v)) v.forEach(d => decl.add(d))
+      else walk(v)
+    }
+  }
+  walk(node)
+  return new Set([...refs].filter(v => !decl.has(v)))
+}
+
 // A column of text: a constant compared with it is a string, even when it
 // looks like a number ('0736').
 const isText = (col) => valueKindName(col?.vt?.datatypeAssignment) === 'string'
@@ -258,12 +274,35 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
       case 'fn': return opSql(t.op, t.args.map(a => term(a, env)))
       case 'ite': return `CASE WHEN ${cond(t.cond, env)} THEN ${term(t.then, env)} ELSE ${term(t.else, env)} END`
       case 'agg': {
-        const b = bind(t.vars, conjuncts(t.cond), env, false)
+        // An ∃ in the condition whose rows give the aggregate's variables
+        // is taken out; the bag is then one row per binding of the
+        // variables (SELECT DISTINCT of their values and the term's).
+        // A condition that is a union of cases: the bag is the union of
+        // each case's bindings.
+        if (t.cond?.t === 'or' && t.cond.args.length > 1) {
+          const z = `z${++n}`
+          const rows = t.cond.args.map(c => {
+            const b0 = bind(t.vars, conjuncts(c), env, true)
+            const b = { ...b0, where: [...b0.where, ...b0.rest.map(a => ({ sql: cond(a, b0.env) }))] }
+            const parts = t.vars.flatMap(v => partsOf(v, b.env)).map((p, i) => `${p} AS g${i + 1}`)
+            return select(`DISTINCT ${[...parts, ...(t.fn === 'count' ? [] : [`${term(t.term, b.env)} AS v`])].join(', ')}`, b)
+          })
+          const what = t.fn === 'count' ? 'COUNT(*)' : `${t.fn.toUpperCase()}(${t.distinct ? 'DISTINCT ' : ''}${z}.v)`
+          const x = `(SELECT ${what} FROM (${rows.join(' UNION ')}) ${z})`
+          return t.fn === 'sum' ? `COALESCE(${x}, 0)` : x
+        }
+        const flat = conjuncts(t.cond).some(a => a.t === 'exists')
+        const b0 = bind(t.vars, conjuncts(t.cond), env, flat)
+        const b = { ...b0, where: [...b0.where, ...b0.rest.map(a => ({ sql: cond(a, b0.env) }))] }
         if (t.fn === 'count' && sqlDialect() !== 'postgresql' && t.vars.flatMap(v => partsOf(v, b.env)).length > 1)
           return countRows(t.vars.flatMap(v => partsOf(v, b.env)), b)
-        const what = t.fn === 'count' ? `COUNT(DISTINCT ${tupleOf(t.vars, b.env)})`
-          : `${t.fn.toUpperCase()}(${t.distinct ? 'DISTINCT ' : ''}${term(t.term, b.env)})`
-        return `(${select(what, b)})`
+        if (t.fn === 'count') return `(${select(`COUNT(DISTINCT ${tupleOf(t.vars, b.env)})`, b)})`
+        // (A sum of nothing is 0, as in FBM logic; SQL's is NULL.)
+        const zero = (x) => (t.fn === 'sum' ? `COALESCE(${x}, 0)` : x)
+        if (!flat) return zero(`(${select(`${t.fn.toUpperCase()}(${t.distinct ? 'DISTINCT ' : ''}${term(t.term, b.env)})`, b)})`)
+        const parts = t.vars.flatMap(v => partsOf(v, b.env)).map((p, i) => `${p} AS g${i + 1}`)
+        const z = `z${++n}`
+        return zero(`(SELECT ${t.fn.toUpperCase()}(${t.distinct ? 'DISTINCT ' : ''}${z}.v) FROM (${select(`DISTINCT ${[...parts, `${term(t.term, b.env)} AS v`].join(', ')}`, b)}) ${z})`)
       }
     }
     return no('this term')
@@ -306,7 +345,8 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
       env.set(v, { row: alias, table })
       pending.delete(v)
     }
-    const bound = (x) => x && (!x.t ? env.has(x) && !pending.has(x) : x.t === 'const' || (x.t === 'fn' && x.args.every(bound)))
+    const bound = (x) => x && (!x.t ? env.has(x) && !pending.has(x) : x.t === 'const' || (x.t === 'fn' && x.args.every(bound))
+      || (x.t === 'agg' && [...freeVars(x)].every(v => env.has(v) && !pending.has(v))))
     let rest = [...list]
     for (let changed = true; changed;) {
       changed = false

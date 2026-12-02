@@ -33,9 +33,11 @@
 //   { error }. An optional part [$y](…) of a side read is written only where
 // a value it gives is wanted: the rows are the matches without it, and a
 // column it gives has a query of its own with it (and every part sharing a
-// value with it), LEFT JOINed, so NULL where it does not match. Parts that
-// can't be written yet (aggregates, objectified fact types identified
-// through their links) leave their table or column out with a note.
+// value with it), LEFT JOINed, so NULL where it does not match. An aggregate
+// keeps a query of its own, rewritten through the steps with the rest, and
+// is a correlated subquery. Parts that can't be written yet (objectified
+// fact types identified through their links) leave their table or column
+// out with a note.
 
 import { stepMapping, stepEnds, checkExchange } from './exchanges.js'
 import { expandSide, asSide, sideContext } from './mapping.js'
@@ -61,28 +63,51 @@ const MAX_UNION = 64
 
 // ── Rule trees into queries ─────────────────────────────────────────────────
 
-function termOf(t, ren) {
+// ren: rule var id → query var id (a Map); fresh() gives new ids. An
+// aggregate is a term { t: 'agg', fn, distinct, vars: [id], q, term }: its
+// bag is one element per binding of vars (declared in q.vars, with the
+// variables its condition's ∃ binds) that meets q.
+function termOf(t, ren, fresh) {
+  const rv = (id) => (ren.has(id) ? ren.get(id) : fail('a rule uses a variable outside its quantifier'))
   switch (t?.t) {
-    case 'var': return { t: 'var', id: ren(t.id) }
+    case 'var': return { t: 'var', id: rv(t.id) }
     case 'const': return { t: 'const', text: t.text }
-    case 'op': return { t: 'op', op: t.op, args: t.args.map(a => termOf(a, ren)) }
-    case 'if': return { t: 'if', cond: condOf(t.cond, ren), then: termOf(t.then, ren), else: termOf(t.else, ren) }
-    case 'agg': return fail('a rule uses an aggregate')
+    case 'op': return { t: 'op', op: t.op, args: t.args.map(a => termOf(a, ren, fresh)) }
+    case 'if': return { t: 'if', cond: condOf(t.cond, ren, fresh), then: termOf(t.then, ren, fresh), else: termOf(t.else, ren, fresh) }
+    case 'agg': {
+      const inner = newQ(), m = new Map(ren), vars = []
+      for (const v of t.vars ?? []) { const id = fresh(); m.set(v.id, id); inner.vars.set(id, v.typeId); vars.push(id) }
+      if (!vars.length) fail('a rule has an aggregate over no variables')
+      addTree(inner, upgradeRule(t.cond), m, fresh)
+      if (t.fn !== 'count' && !t.term) fail('a rule has an aggregate without a term')
+      return { t: 'agg', fn: t.fn, distinct: !!t.distinct, vars, q: inner, term: t.fn === 'count' ? null : termOf(t.term, m, fresh) }
+    }
     case 'hole': case undefined: case null: return fail('a rule is not finished')
   }
   return fail(`a rule uses a ${t.t} term`)
 }
 // A condition of an if-term (no quantifiers).
-function condOf(n, ren) {
+function condOf(n, ren, fresh) {
   switch (n?.t) {
     case 'true': return n
-    case 'and': case 'or': return { t: n.t, args: n.args.map(a => condOf(a, ren)) }
-    case 'not': return { t: 'not', arg: condOf(n.arg, ren) }
-    case 'vcmp': return { t: 'vcmp', op: n.op, left: termOf(n.left, ren), right: termOf(n.right, ren) }
-    case 'dpred': return { t: 'dpred', op: n.op, args: n.args.map(a => termOf(a, ren)) }
+    case 'and': case 'or': return { t: n.t, args: n.args.map(a => condOf(a, ren, fresh)) }
+    case 'not': return { t: 'not', arg: condOf(n.arg, ren, fresh) }
+    case 'vcmp': return { t: 'vcmp', op: n.op, left: termOf(n.left, ren, fresh), right: termOf(n.right, ren, fresh) }
+    case 'dpred': return { t: 'dpred', op: n.op, args: n.args.map(a => termOf(a, ren, fresh)) }
   }
   return fail('a rule has a condition in a term that is not written yet')
 }
+// The terms of an atom (vcmp, dpred) or term mapped by fn, inner terms first
+// (conditions of if-terms included).
+function mapTerms(x, fn) {
+  const term = (t) => fn(t.t === 'op' ? { ...t, args: t.args.map(term) }
+    : t.t === 'if' ? { ...t, cond: cond(t.cond), then: term(t.then), else: term(t.else) } : t)
+  const cond = (n) => (n.t === 'and' || n.t === 'or' ? { ...n, args: n.args.map(cond) } : n.t === 'not' ? { ...n, arg: cond(n.arg) }
+    : n.t === 'vcmp' ? { ...n, left: term(n.left), right: term(n.right) } : n.t === 'dpred' ? { ...n, args: n.args.map(term) } : n)
+  return x.t === 'vcmp' || x.t === 'dpred' ? cond(x) : term(x)
+}
+// Whether an atom or term holds an aggregate.
+const hasAgg = (x) => JSON.stringify(x, (k, v) => (v instanceof Map ? [...v] : v)).includes('"t":"agg"')
 
 // Adds a rule tree's conjunction to query qq. ren: rule var id → query var id
 // (a Map, extended by quantifiers); fresh() gives new ids.
@@ -110,8 +135,8 @@ function addTree(qq, node, ren, fresh) {
     case 'fact': qq.atoms.push({ t: 'fact', factId: node.factId, args: node.args.map(rv) }); return
     case 'type': qq.atoms.push({ t: 'type', typeId: node.typeId, arg: rv(node.arg) }); return
     case 'cmp': qq.atoms.push({ t: 'vcmp', op: node.op === '≠' ? '≉' : '≈', left: { t: 'var', id: rv(node.left) }, right: { t: 'var', id: rv(node.right) } }); return
-    case 'vcmp': qq.atoms.push({ t: 'vcmp', op: node.op, left: termOf(node.left, rv), right: termOf(node.right, rv) }); return
-    case 'dpred': qq.atoms.push({ t: 'dpred', op: node.op, args: node.args.map(a => termOf(a, rv)) }); return
+    case 'vcmp': qq.atoms.push({ t: 'vcmp', op: node.op, left: termOf(node.left, ren, fresh), right: termOf(node.right, ren, fresh) }); return
+    case 'dpred': qq.atoms.push({ t: 'dpred', op: node.op, args: node.args.map(a => termOf(a, ren, fresh)) }); return
     case 'hole': case undefined: case null: return fail('a rule is not finished')
   }
   return fail(`a rule uses ${node.t === 'tc' ? 'a transitive closure' : node.t === 'count' ? 'a counting quantifier' : `${node.t}`}, which is not written as SQL in a chain yet`)
@@ -196,6 +221,12 @@ function withOpts(sq, ys = [], vars = []) {
   }
   q.atoms.push(...sq.eqs.filter(e => q.vars.has(e.left.id) && q.vars.has(e.right.id)))
   return q
+}
+// The aggregates in an atom or term (outermost ones).
+function aggsOf(x) {
+  const out = []
+  mapTerms(x, t => { if (t.t === 'agg') out.push(t); return t })
+  return out
 }
 const exprVars = (e) => (e.t === 'lookup' ? e.where.flatMap(w => exprVars(w.expr)) : e.t === 'var' ? [e.id] : [])
 const leafYs = (lists) => lists.flatMap(l => (l ?? []).filter(x => x.y != null).map(x => x.y))
@@ -415,7 +446,7 @@ function rewriteAtom(cx, a, fresh) {
       addTree(qq, upgradeRule(rule.body), ren, fresh)
       f.roles.forEach((role, i) => {
         const t = rule.terms?.[role.id]
-        if (t) qq.atoms.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: a.args[i] }, right: termOf(t, (x) => (ren.has(x) ? ren.get(x) : fail('a rule uses a variable outside its quantifier'))) })
+        if (t) qq.atoms.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: a.args[i] }, right: termOf(t, ren, fresh) })
         // A selected role ranges over its player's instances.
         else if (ctxTo.otById.get(role.objectTypeId)?.kind === 'entity') qq.atoms.push({ t: 'type', typeId: role.objectTypeId, arg: a.args[i] })
       })
@@ -623,13 +654,27 @@ function rewrite(cx, q0, fresh, depth = 0) {
       branches = next
       continue
     }
-    for (const b of branches) b.atoms.push(a)
+    for (const b of branches) b.atoms.push(hasAgg(a) ? mapTerms(a, t => (t.t === 'agg' ? rewriteAgg(cx, t, fresh, depth) : t)) : a)
   }
   // The instances themselves are now only their slots.
   for (const b of branches) for (const [id, typeId] of [...b.vars]) if (cx.ctxTo.otById.has(typeId) && cx.composite(typeId)) b.vars.delete(id)
   return branches
 }
 const slotMap = (cx, id) => cx.slotVars(id, null)
+// An aggregate's query rewritten: its variables are their slots, and a
+// query that falls into cases is their union.
+function rewriteAgg(cx, t, fresh, depth) {
+  const vars = t.vars.flatMap(id => (cx.slotVars(id, t.q.vars.get(id)) ?? [{ id }]).map(x => x.id))
+  const qs = rewrite(cx, t.q, fresh, depth + 1)
+  const typeOf = (id) => qs.find(b => b.vars.has(id))?.vars.get(id) ?? t.q.vars.get(id)
+  let q1
+  if (qs.length === 1) q1 = qs[0]
+  else {
+    q1 = { vars: new Map(vars.map(id => [id, typeOf(id)])), atoms: [{ t: 'or', qs: qs.map(b => ({ vars: new Map([...b.vars].filter(([k]) => !vars.includes(k))), atoms: b.atoms })) }] }
+  }
+  for (const id of vars) if (!q1.vars.has(id)) q1.vars.set(id, typeOf(id))
+  return { ...t, vars, q: q1 }
+}
 
 // ── The first schema's query as SQL ─────────────────────────────────────────
 
@@ -639,7 +684,8 @@ const slotMap = (cx, id) => cx.slotVars(id, null)
 function substAtom(a, sub) {
   const v = (id) => sub.get(id) ?? id
   const term = (t) => (t.t === 'var' ? { t: 'var', id: v(t.id) } : t.t === 'op' ? { ...t, args: t.args.map(term) }
-    : t.t === 'if' ? { ...t, cond: cond(t.cond), then: term(t.then), else: term(t.else) } : t)
+    : t.t === 'if' ? { ...t, cond: cond(t.cond), then: term(t.then), else: term(t.else) }
+    : t.t === 'agg' ? aggIn({ ...t, vars: t.vars.map(v), q: substQ(t.q, sub), term: t.term && term(t.term) }) : t)
   const cond = (n) => (n.t === 'and' || n.t === 'or' ? { ...n, args: n.args.map(cond) } : n.t === 'not' ? { ...n, arg: cond(n.arg) }
     : n.t === 'vcmp' ? { ...n, left: term(n.left), right: term(n.right) } : n.t === 'dpred' ? { ...n, args: n.args.map(term) } : n)
   switch (a.t) {
@@ -651,6 +697,9 @@ function substAtom(a, sub) {
   }
   return a
 }
+// An aggregate's variables are those of its own scope: one made equal to an
+// outer variable has that variable's one value.
+const aggIn = (t) => ({ ...t, vars: [...new Set(t.vars)].filter(v => t.q.vars.has(v)) })
 const substQ = (qq, sub) => ({ vars: new Map([...qq.vars].filter(([k]) => !sub.has(k))), atoms: qq.atoms.map(a => substAtom(a, sub)) })
 
 // The query with variables that ≈ makes equal taken together (those of the
@@ -719,6 +768,15 @@ function simplifyQ(qq, outer, tables, outerKeys = new Map(), outerAtoms = new Se
     if (a.t === 'not') simplifyQ(a.q, inner, tables, keys, seen)
     if (a.t === 'or') a.qs.forEach(x => simplifyQ(x, inner, tables, keys, seen))
   }
+  // An aggregate's query in its own scope (its variables renamed with it).
+  qq.atoms = qq.atoms.map(a => (!hasAgg(a) || (a.t !== 'vcmp' && a.t !== 'dpred') ? a : mapTerms(a, t => {
+    if (t.t !== 'agg') return t
+    const q1 = { vars: new Map(t.q.vars), atoms: [...t.q.atoms] }
+    const sub = simplifyQ(q1, inner, tables, keys, new Set(seen))
+    const r = (id) => sub.get(id) ?? id
+    const term1 = t.term && substAtom({ t: 'vcmp', op: '≈', left: t.term, right: t.term }, sub).left
+    return aggIn({ ...t, vars: t.vars.map(r), q: q1, term: term1 })
+  })))
   return all
 }
 
@@ -738,6 +796,7 @@ function querySql(q0, outputs0, names, model, fresh, qualify) {
     for (const a of qq.atoms) {
       if (a.t === 'not') prepare(a.q)
       if (a.t === 'or') a.qs.forEach(prepare)
+      if (hasAgg(a)) aggsOf(a).forEach(t => prepare(t.q))
     }
   }
   prepare(q0)
@@ -750,6 +809,7 @@ function querySql(q0, outputs0, names, model, fresh, qualify) {
       used.add(id)
       const col = p.t.pk[0]
       p.q.vars.set(p.k, col.vt.id)
+      typeOf.set(p.k, col.vt.id)
       const args = []
       args[col.t] = id
       args[col.v] = p.k
@@ -761,8 +821,24 @@ function querySql(q0, outputs0, names, model, fresh, qualify) {
   const V = new Map()
   const varOf = (id, typeId) => { if (!V.has(id)) V.set(id, { typeId }); return V.get(id) }
   const typeOf = new Map()
-  const note = (qq) => { for (const [k, v] of qq.vars) typeOf.set(k, v); for (const a of qq.atoms) { if (a.t === 'not') note(a.q); if (a.t === 'or') a.qs.forEach(note) } }
+  const note = (qq) => { for (const [k, v] of qq.vars) typeOf.set(k, v); for (const a of qq.atoms) { if (a.t === 'not') note(a.q); if (a.t === 'or') a.qs.forEach(note); if (hasAgg(a)) aggsOf(a).forEach(t => note(t.q)) } }
   note(q0)
+  // Rows used as values read their key first, so the formula sees the
+  // key's column and variable.
+  const termIds = (x) => { const ids = []; mapTerms(x, t => { if (t.t === 'var') ids.push(t.id); return t }); return ids }
+  const eager = (qq) => {
+    for (const a of [...qq.atoms]) {
+      if (a.t === 'fact') { const col = model.columnByFact.get(a.factId); a.args.forEach((x, i) => { if (col && i !== col.t && pkVar.has(x)) asValue(x) }) }
+      if (a.t === 'vcmp' || a.t === 'dpred') {
+        termIds(a).forEach(x => { if (pkVar.has(x)) asValue(x) })
+        aggsOf(a).forEach(t => eager(t.q))
+      }
+      if (a.t === 'not') eager(a.q)
+      if (a.t === 'or') a.qs.forEach(eager)
+    }
+  }
+  eager(q0)
+  outputs.forEach(t => termIds(t).forEach(x => { if (pkVar.has(x)) asValue(x) }))
   const vref = (id) => varOf(asValue(id), typeOf.get(asValue(id)) ?? fail('a value of the query is not bound'))
   const term = (t) => {
     switch (t.t) {
@@ -770,6 +846,18 @@ function querySql(q0, outputs0, names, model, fresh, qualify) {
       case 'const': return { t: 'const', text: t.text, quoted: true }
       case 'op': return { t: 'fn', op: t.op, args: t.args.map(term) }
       case 'if': return { t: 'ite', cond: cond(t.cond), then: term(t.then), else: term(t.else) }
+      case 'agg': {
+        // (A row among its variables counts by its key.)
+        const vars = t.vars.map(id => varOf(id, typeOf.get(id)))
+        const rest = { vars: new Map([...t.q.vars].filter(([k]) => !t.vars.includes(k))), atoms: t.q.atoms }
+        // (All its variables have outer values: one binding or none.)
+        if (!vars.length) {
+          if (t.fn === 'count') return { t: 'ite', cond: body(rest), then: { t: 'const', text: '1', quoted: false }, else: { t: 'const', text: '0', quoted: false } }
+          if (t.fn === 'sum') return { t: 'ite', cond: body(rest), then: term(t.term), else: { t: 'const', text: '0', quoted: false } }
+          fail(`a ${t.fn} over one value is not written as SQL yet`)
+        }
+        return { t: 'agg', fn: t.fn, distinct: t.distinct, vars, cond: body(rest), term: t.term ? term(t.term) : null }
+      }
     }
     return fail('a term')
   }
@@ -1044,7 +1132,15 @@ function contributions(state, step, lastModel, fresh, notes, cx, prev) {
       const roleTerm = (i) => {
         const role = f.roles[i]
         const term = rule.terms?.[role.id]
-        if (term) return termOf(term, rv)
+        if (term) {
+          const e = termOf(term, ren, fresh)
+          const id = ren.get(`role:${role.id}`)
+          if (!hasAgg(e)) { qq.vars.delete(id); return e }
+          // An aggregate is a value of the query (the role's), so the steps
+          // before rewrite its own query too.
+          qq.atoms.push({ t: 'vcmp', op: '≈', left: { t: 'var', id }, right: e })
+          return { t: 'var', id }
+        }
         if (i === col.t) qq.atoms.push({ t: 'type', typeId: t.id, arg: ren.get(`role:${role.id}`) })
         return { t: 'var', id: ren.get(`role:${role.id}`) }
       }
@@ -1070,7 +1166,8 @@ function contributions(state, step, lastModel, fresh, notes, cx, prev) {
   return out
 }
 
-const clone = (qq) => ({ vars: new Map(qq.vars), atoms: qq.atoms.map(a => (a.t === 'not' ? { t: 'not', q: clone(a.q) } : a.t === 'or' ? { t: 'or', qs: a.qs.map(clone) } : a)) })
+const clone = (qq) => ({ vars: new Map(qq.vars), atoms: qq.atoms.map(a => (a.t === 'not' ? { t: 'not', q: clone(a.q) } : a.t === 'or' ? { t: 'or', qs: a.qs.map(clone) }
+  : hasAgg(a) ? mapTerms(a, t => (t.t === 'agg' ? { ...t, q: clone(t.q) } : t)) : a)) })
 
 // ── The script ──────────────────────────────────────────────────────────────
 
