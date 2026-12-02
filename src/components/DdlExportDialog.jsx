@@ -62,6 +62,7 @@ function Dialog({ schemaId }) {
   const total = counts.enforced + counts.partly + counts.not
   const oracle = settings.target === 'oracle'
   const mssql = settings.target === 'sqlserver'
+  const rowTriggers = settings.target === 'mysql' ? 'MySQL' : settings.target === 'sqlite' ? 'SQLite' : null
   const choosable = (x) => ['trigger', 'audit', 'assertion', 'indexedView'].includes(x.technique) && !x.entry?.deontic && !x.viewsOnly
   const defaultName = oracle ? 'assertion if possible' : mssql && settings.assertions !== 'audit' ? 'indexed view if possible' : settings.assertions === 'audit' ? 'audit query' : 'trigger'
 
@@ -110,6 +111,12 @@ function Dialog({ schemaId }) {
                     assertion after each statement, so an assertion that asks for rows in another table can only be met when both are
                     written in one statement, or with its triggers disabled while loading; or audit queries: commented queries that
                     return the rows breaking them.</>
+                  : rowTriggers
+                  ? <>Those that are a foreign key in disguise are written as one. {rowTriggers} has no CREATE ASSERTION and no deferred or
+                    statement triggers, so the others become triggers on each table they read (AFTER INSERT, UPDATE and DELETE, for each
+                    row) that fail when the assertion's query finds a row breaking it, checked after each row: an assertion that asks for
+                    rows in another table can only be met when those rows come first. Or audit queries: commented queries that return
+                    the rows breaking them.</>
                   : <>Those that are a foreign key in disguise are written as one. PostgreSQL has no CREATE ASSERTION, so the others become
                     constraint triggers, which run the assertion's query at the end of every transaction that changes a table it reads
                     (so load rows in one transaction), or audit queries: commented queries that return the rows breaking them.</>}

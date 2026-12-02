@@ -54,7 +54,10 @@ const no = (what) => { throw new Unsupported(what) }
 
 const conjuncts = (f) => (!f ? [] : f.t === 'and' ? f.args.flatMap(conjuncts) : f.t === 'true' ? [] : [f])
 const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
-const literal = (text) => (NUMBER.test(String(text).trim()) ? String(text).trim() : `'${String(text).replace(/'/g, "''")}'`)
+// (MySQL and SQLite read 'true' as text, not a truth value.)
+const literal = (text) => (NUMBER.test(String(text).trim()) ? String(text).trim()
+  : /^(true|false)$/i.test(String(text).trim()) && ['mysql', 'sqlite'].includes(sqlDialect()) ? String(text).trim().toUpperCase()
+    : `'${String(text).replace(/'/g, "''")}'`)
 const VCMP = { '≈': '=', '≉': '<>', '<': '<', '≤': '<=', '>': '>', '≥': '>=' }
 const COUNT = { '≤': '<=', '≥': '>=', '=': '=' }
 function balanced(s) {
@@ -140,9 +143,12 @@ const negate = (s) => {
 
 // Null-safe (in)equality: PostgreSQL's IS [NOT] DISTINCT FROM; Oracle has
 // none, and DECODE treats two NULLs as equal.
+// MySQL's is <=>, SQLite's IS.
 const distinctSql = (a, b, distinct = true) => (sqlDialect() === 'oracle'
   ? `DECODE(${a}, ${b}, ${distinct ? 0 : 1}, ${distinct ? 1 : 0}) = 1`
-  : `${a} IS ${distinct ? '' : 'NOT '}DISTINCT FROM ${b}`)
+  : sqlDialect() === 'mysql' ? (distinct ? `NOT (${a} <=> ${b})` : `${a} <=> ${b}`)
+    : sqlDialect() === 'sqlite' ? `${a} IS ${distinct ? 'NOT ' : ''}${b}`
+      : `${a} IS ${distinct ? '' : 'NOT '}DISTINCT FROM ${b}`)
 // Oracle's names for some data operators and casts (the rest are the same).
 const ORACLE_CASTS = { asInteger: 'NUMBER(19)', asDecimal: 'NUMBER', asFloat: 'BINARY_DOUBLE', asBoolean: 'BOOLEAN', asDate: 'DATE', asDatetime: 'TIMESTAMP' }
 const ORACLE_FUNC = { ceiling: 'ceil', truncate: 'trunc' }
@@ -198,6 +204,51 @@ function tsqlTerm(op, args) {
   return null
 }
 
+// MySQL 8.4's (|| is OR there, so text is joined by CONCAT).
+const MYSQL_CASTS = { asInteger: 'SIGNED', asDecimal: 'DECIMAL(38, 10)', asFloat: 'DOUBLE', asDate: 'DATE', asDatetime: 'DATETIME(6)', asTime: 'TIME(6)' }
+function mysqlTerm(op, args) {
+  const [a, b] = args
+  switch (op) {
+    case 'concat': return `CONCAT(${args.join(', ')})`
+    case 'toText': return `CAST(${a} AS CHAR)`
+    case 'asBoolean': return `(${a} <> 0)`
+    case 'truncate': return `TRUNCATE(${a}, ${b ?? 0})`
+    case 'length': return `CHAR_LENGTH(${a})`
+    case 'substring': return `SUBSTRING(${args.join(', ')})`
+    case 'idiv': return `(${a} DIV ${b})`
+    case 'makeDate': return `STR_TO_DATE(CONCAT_WS('-', ${args.join(', ')}), '%Y-%m-%d')`
+    case 'dayOfWeek': return `(WEEKDAY(${a}) + 1)`
+  }
+  if (MYSQL_CASTS[op]) return `CAST(${a} AS ${MYSQL_CASTS[op]})`
+  return null
+}
+// SQLite's (3.35 or later, with its math functions): dates and times are
+// text, read by strftime.
+const SQLITE_PART = { year: '%Y', month: '%m', day: '%d', hour: '%H', minute: '%M', second: '%S' }
+function sqliteTerm(op, args) {
+  const [a, b] = args
+  switch (op) {
+    case 'toText': return `CAST(${a} AS TEXT)`
+    case 'asInteger': return `CAST(${a} AS INTEGER)`
+    case 'asDecimal': return `CAST(${a} AS NUMERIC)`
+    case 'asFloat': return `CAST(${a} AS REAL)`
+    case 'asBoolean': return `(${a} <> 0)`
+    case 'asDate': return `date(${a})`
+    case 'asDatetime': return `datetime(${a})`
+    case 'asTime': return `time(${a})`
+    case 'least': return `min(${args.join(', ')})`
+    case 'greatest': return `max(${args.join(', ')})`
+    case 'ceiling': return `ceil(${a})`
+    case 'truncate': return b == null ? `trunc(${a})` : `(trunc(${a} * power(10, ${b})) / power(10, ${b}))`
+    case 'idiv': return `CAST(${a} / ${b} AS INTEGER)`
+    case 'mod': return `(${a} % ${b})`
+    case 'makeDate': return `printf('%04d-%02d-%02d', ${args.join(', ')})`
+    case 'dayOfWeek': return `((CAST(strftime('%w', ${a}) AS INTEGER) + 6) % 7 + 1)`
+  }
+  if (SQLITE_PART[op]) return `CAST(strftime('${SQLITE_PART[op]}', ${a}) AS INTEGER)`
+  return null
+}
+
 // Data operators (dataOperators.js OPS) in PostgreSQL.
 const INFIX = { add: '+', sub: '-', mul: '*', div: '/', concat: '||' }
 const CASTS = { asInteger: 'integer', asDecimal: 'numeric', asFloat: 'double precision', asBoolean: 'boolean', asDate: 'date', asDatetime: 'timestamp', asTime: 'time' }
@@ -218,6 +269,8 @@ const merged = (g) => {
 // A data operator applied to SQL values, in the current dialect.
 export function opSql(op, args) {
   if (sqlDialect() === 'sqlserver') { const x = tsqlTerm(op, args); if (x) return x }
+  if (sqlDialect() === 'mysql') { const x = mysqlTerm(op, args); if (x) return x }
+  if (sqlDialect() === 'sqlite') { const x = sqliteTerm(op, args); if (x) return x }
   if (INFIX[op]) return args.map(paren).join(` ${INFIX[op]} `)
   if (op === 'neg') return `-${paren(args[0])}`
   if (sqlDialect() === 'oracle') {
@@ -294,7 +347,7 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
         const flat = conjuncts(t.cond).some(a => a.t === 'exists')
         const b0 = bind(t.vars, conjuncts(t.cond), env, flat)
         const b = { ...b0, where: [...b0.where, ...b0.rest.map(a => ({ sql: cond(a, b0.env) }))] }
-        if (t.fn === 'count' && sqlDialect() !== 'postgresql' && t.vars.flatMap(v => partsOf(v, b.env)).length > 1)
+        if (t.fn === 'count' && !['postgresql', 'mysql'].includes(sqlDialect()) && t.vars.flatMap(v => partsOf(v, b.env)).length > 1)
           return countRows(t.vars.flatMap(v => partsOf(v, b.env)), b)
         if (t.fn === 'count') return `(${select(`COUNT(DISTINCT ${tupleOf(t.vars, b.env)})`, b)})`
         // (A sum of nothing is 0, as in FBM logic; SQL's is NULL.)
@@ -311,11 +364,11 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
   const partsOf = (x, env) => { const b = env.get(x) ?? no('a variable is used outside its quantifier'); return b.sql != null ? [b.sql] : keyOf(b) }
   const tupleOf = (vars, env) => {
     const parts = vars.flatMap(v => { const b = env.get(v); return b.sql != null ? [b.sql] : keyOf(b) })
-    return parts.length === 1 ? parts[0] : `(${parts.join(', ')})`
+    return parts.length === 1 ? parts[0] : sqlDialect() === 'mysql' ? parts.join(', ') : `(${parts.join(', ')})`
   }
   // COUNT(DISTINCT (a, b)) is PostgreSQL's: elsewhere the distinct rows of a
   // subquery are counted (T-SQL wants names for a derived table and its columns).
-  const countRows = (parts, b) => (sqlDialect() === 'sqlserver'
+  const countRows = (parts, b) => (sqlDialect() !== 'oracle'
     ? `(SELECT COUNT(*) FROM (${select(`DISTINCT ${parts.map((p, i) => `${p} AS c${i + 1}`).join(', ')}`, b)}) AS d${++n})`
     : `(SELECT COUNT(*) FROM (${select(`DISTINCT ${parts.join(', ')}`, b)}))`)
   const select = (what, b) => {
@@ -421,7 +474,7 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
         const all = [...b.where.map(w => w.sql), ...b.rest.map(a => cond(a, b.env))]
         const parts = g.vars.flatMap(v => partsOf(v, b.env))
         const cnt = !b.from.length ? null
-          : sqlDialect() !== 'postgresql' && parts.length > 1
+          : !['postgresql', 'mysql'].includes(sqlDialect()) && parts.length > 1
             ? countRows(parts, { ...b, where: all.map(sql => ({ sql })) })
             : `(${select(`COUNT(DISTINCT ${tupleOf(g.vars, b.env)})`, { ...b, where: all.map(sql => ({ sql })) })})`
         const count = cnt ?? `(CASE WHEN ${conj(all)} THEN 1 ELSE 0 END)`   // in parentheses: negate must not reach inside
@@ -452,7 +505,8 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
       case 'dpred': {
         const [a, b] = g.args
         const s = term(a, env)
-        if (b?.t === 'const' && g.op !== 'matches' && !/[%_\\]/.test(b.text)) {
+        // (SQLite's LIKE ignores case.)
+        if (b?.t === 'const' && g.op !== 'matches' && !/[%_\\]/.test(b.text) && sqlDialect() !== 'sqlite') {
           const pat = g.op === 'startsWith' ? `${b.text}%` : g.op === 'endsWith' ? `%${b.text}` : `%${b.text}%`
           return `${s} LIKE ${literal(pat)}`
         }
@@ -467,6 +521,18 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
           case 'startsWith': return `LEFT(${s}, LEN(${t})) = ${t}`
           case 'endsWith': return `RIGHT(${s}, LEN(${t})) = ${t}`
           case 'contains': return `CHARINDEX(${t}, ${s}) > 0`
+        }
+        if (sqlDialect() === 'mysql') switch (g.op) {
+          case 'matches': return `REGEXP_LIKE(${s}, ${t}, 'c')`
+          case 'startsWith': return `LEFT(${s}, CHAR_LENGTH(${t})) = ${t}`
+          case 'endsWith': return `RIGHT(${s}, CHAR_LENGTH(${t})) = ${t}`
+          case 'contains': return `LOCATE(${t}, ${s}) > 0`
+        }
+        if (sqlDialect() === 'sqlite') switch (g.op) {
+          case 'matches': return no('a regular expression (SQLite has no REGEXP of its own)')
+          case 'startsWith': return `substr(${s}, 1, length(${t})) = ${t}`
+          case 'endsWith': return `substr(${s}, -length(${t})) = ${t}`
+          case 'contains': return `instr(${s}, ${t}) > 0`
         }
         if (sqlDialect() === 'oracle') switch (g.op) {
           case 'matches': return `REGEXP_LIKE(${s}, ${t})`
@@ -493,7 +559,10 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
         const parts = (xs, e) => xs.flatMap(x => partsOf(x, e))
         const sP = parts(s, env), tP = parts(t, env)
         const name = `tc${++n}`
-        const ora = sqlDialect() !== 'postgresql'
+        // (SQLite writes it as PostgreSQL does; MySQL as Oracle does, as it
+        // works out a recursive WITH correlated with an outer row only once.)
+        const my = sqlDialect() === 'mysql'
+        const ora = ['oracle', 'sqlserver', 'mysql'].includes(sqlDialect())
         const tsql = sqlDialect() === 'sqlserver'
         const cols = tP.map((_, i) => `r${i + 1}`)
         const sCols = sP.map((_, i) => `s${i + 1}`)
@@ -535,9 +604,9 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
           reach = `EXISTS (SELECT 1 FROM ${name} WHERE ${conj([...sP.map((p, i) => `${name}.${sCols[i]} = ${p}`), ...tP.map((p, i) => `${name}.${cols[i]} = ${p}`)])})`
         } else if (ora) {
           const all = [...sCols, ...cols]
-          const body = `${step(false)} UNION ALL ${step(true)}`
-          for (const m of body.matchAll(/\b([a-z]+\d+)\./g)) if (!local.has(m[1])) no('Oracle cannot use a parameter of a transitive closure from outside it')
-          reach = `EXISTS (WITH ${name}(${all.join(', ')}) AS (${body}) CYCLE ${all.join(', ')} SET ${name}_cycle TO 1 DEFAULT 0 SELECT 1 FROM ${name} WHERE ${conj([...sP.map((p, i) => `${name}.${sCols[i]} = ${p}`), ...tP.map((p, i) => `${name}.${cols[i]} = ${p}`)])})`
+          const body = `${step(false)} ${my ? 'UNION' : 'UNION ALL'} ${step(true)}`
+          for (const m of body.matchAll(/\b([a-z]+\d+)\./g)) if (!local.has(m[1])) no(`${my ? 'MySQL' : 'Oracle'} cannot use a parameter of a transitive closure from outside it`)
+          reach = my ? `EXISTS (WITH RECURSIVE ${name}(${all.join(', ')}) AS (${body}) SELECT 1 FROM ${name} WHERE ${conj([...sP.map((p, i) => `${name}.${sCols[i]} = ${p}`), ...tP.map((p, i) => `${name}.${cols[i]} = ${p}`)])})` : `EXISTS (WITH ${name}(${all.join(', ')}) AS (${body}) CYCLE ${all.join(', ')} SET ${name}_cycle TO 1 DEFAULT 0 SELECT 1 FROM ${name} WHERE ${conj([...sP.map((p, i) => `${name}.${sCols[i]} = ${p}`), ...tP.map((p, i) => `${name}.${cols[i]} = ${p}`)])})`
         } else reach = `EXISTS (WITH RECURSIVE ${name}(${cols.join(', ')}) AS (${step(false)} UNION ${step(true)}) SELECT 1 FROM ${name} WHERE ${conj(tP.map((p, i) => `${name}.${cols[i]} = ${p}`))})`
         return g.star ? disj([conj(sP.map((p, i) => `${p} = ${tP[i]}`)), reach]) : reach
       }
