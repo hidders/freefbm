@@ -245,87 +245,6 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
     return { rep, subst, eqAt, s }
   }
 
-  // A closure over objects with a composite identifier, its ends and values
-  // lists ⟨$y1, …⟩: the step names the rows of their type's table that hold
-  // those values in its key columns, and the closure ranges over those rows,
-  // [TC_{rv,rw} ∃… step](rs, rt), its ends rows of the same table holding
-  // the end values.
-  const compositeClosure = (a, u, parts, extra) => {
-    const { s } = u
-    const reps = (ys) => (ys ?? []).map(y => u.rep.get(y))
-    const [vs, ws] = (a.self ?? []).map(reps)
-    const froms = reps(a.from), tos = reps(a.to)
-    if (![vs, ws, froms, tos].every(xs => xs?.length && xs.every(Boolean))) { parts.push({ t: 'hole' }); return }
-    // The row of the step whose key columns hold the values xs, with those
-    // columns in order.
-    // (The row of their type's own table: a key of it, the primary key or a
-    // UNIQUE one, whose columns hold those values in order, directly or, for
-    // a column holding a surrogate of a part, through that part's row; not a
-    // row that refers to it through a foreign key.)
-    const rows = a.atoms.filter(t => t.t === 'type' && ctx.tableById.has(t.typeId))
-    const colOf = (row, factId) => a.atoms.find(f => f.t === 'fact' && f.factId === factId && f.args.length === 2 && f.args[0] === row && f.args[1])?.args[1]
-    const keysOf = (row) => { const tb = ctx.tableById.get(row.typeId); return [tb.pk, ...(tb.uniques ?? [])].filter(k => k?.length) }
-    // The value lists a row's keys hold, depth bounded, each with how its
-    // columns hold them (directly, or a part's surrogate and that part's key).
-    const held = (row, depth) => keysOf(row).flatMap(key => {
-      let alts = [{ ys: [], cols: [] }]
-      for (const c of key) {
-        const y = colOf(row.arg, c.fact.id)
-        if (!y) return []
-        const opts = [{ ys: [s(y)], col: { factId: c.fact.id, typeId: varType.get(y) } }]
-        if (depth > 0) {
-          for (const r of rows) {
-            if (r === row) continue
-            // (A column refers to a part's row by its primary key.)
-            const pk = ctx.tableById.get(r.typeId).pk ?? []
-            const k1 = pk.length === 1 && s(colOf(r.arg, pk[0].fact.id)) === s(y) ? pk : null
-            if (!k1) continue
-            for (const h of held(r, depth - 1)) opts.push({ ys: h.ys, col: { factId: c.fact.id, typeId: varType.get(y), via: { typeId: r.typeId, keyFact: k1[0].fact.id, sub: h } } })
-          }
-        }
-        alts = alts.flatMap(p => opts.map(o => ({ ys: [...p.ys, ...o.ys], cols: [...p.cols, o.col] })))
-      }
-      return alts
-    })
-    // (A row may hold both ends' values in keys, its own in its primary key
-    // and the other's in a UNIQUE foreign key of a 1:1 step: the two ends
-    // are two rows of one table.)
-    const rowsOf = (xs) => {
-      const want = xs.map(x => s(x.id))
-      return rows.flatMap(t => {
-        const hit = held(t, 3).find(h => h.ys.length === want.length && h.ys.every((y, i) => y === want[i]))
-        return hit ? [{ row: { id: s(t.arg), typeId: t.typeId }, held: hit }] : []
-      })
-    }
-    const rvs = rowsOf(vs), rws = rowsOf(ws)
-    const pair = rvs.flatMap(rv => rws.map(rw => [rv, rw])).find(([rv, rw]) => rv.row.id !== rw.row.id && rv.row.typeId === rw.row.typeId)
-    if (!pair) { parts.push({ t: 'hole' }); return }
-    const [rv, rw] = pair
-    const rowIds = new Set([rv.row.id, rw.row.id])
-    const inner = tree(a.vars.filter(v => !rowIds.has(s(v.id))), a.atoms, u)
-    // The ends: rows of that table holding the end values the same way (by
-    // value, as an end may be a value of another column type).
-    const emit = (id, typeId, h, vals) => {
-      extra.push({ id, typeId })
-      parts.push({ t: 'type', typeId, arg: id })
-      h.cols.forEach((c, i) => {
-        const z = { id: `${id}~${i}`, typeId: c.typeId }
-        extra.push(z)
-        parts.push({ t: 'fact', factId: c.factId, args: [id, z.id] })
-        if (!c.via) { parts.push(valueEq(z.id, vals.shift())); return }
-        const r2 = `${id}~${i}r`
-        parts.push({ t: 'fact', factId: c.via.keyFact, args: [r2, z.id] })
-        emit(r2, c.via.typeId, c.via.sub, vals)
-      })
-    }
-    const ends = [froms, tos].map((xs, k) => {
-      const id = `${rv.row.id}~${k ? 't' : 's'}`
-      emit(id, rv.row.typeId, rv.held, xs.map(x => s(x.id)))
-      return id
-    })
-    parts.push({ t: 'tc', star: !!a.star, vars: [rv.row, rw.row], body: inner, args: ends })
-  }
-
   // A part of the body as a rule tree, with u from unify. inline: the
   // optional part to make required (others always match, so they go);
   // quantify false gives { body, vars } with the part's free variables.
@@ -341,36 +260,56 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
         case 'not': parts.push({ t: 'not', arg: tree(a.vars, a.atoms, u) }); break
         case 'or': parts.push({ t: 'or', args: (a.parts ?? []).map(p => tree(p.vars, p.atoms, u)) }); break
         case 'tc': {
-          if (Array.isArray(a.self?.[0])) { compositeClosure(a, u, parts, extra); break }
-          // [TC_{v,w} step](s, t) over the values its step binds to $v, $w.
-          const own = (a.self ?? []).map(y => u.rep.get(y))
-          const ends = [a.from, a.to].map(y => u.rep.get(y))
-          if (own.some(x => !x) || ends.some(x => !x)) { parts.push({ t: 'hole' }); break }
+          // [TC_{v̄,w̄} step](s̄, t̄) over the values its step binds to $v̄, $w̄
+          // (one each, or lists: a closure over tuples, or over objects with
+          // a composite identifier, one value per part of their key).
+          const list = (x) => (Array.isArray(x) ? x : [x])
+          const [yv, yw] = (a.self ?? []).map(list)
+          const own = [...(yv ?? []), ...(yw ?? [])].map(y => u.rep.get(y))
+          const ends = [...list(a.from), ...list(a.to)].map(y => u.rep.get(y))
+          const n = yv?.length ?? 0
+          if (!n || yw?.length !== n || ends.length !== 2 * n || own.some(x => !x) || ends.some(x => !x)) { parts.push({ t: 'hole' }); break }
           const ownIds = new Set(own.map(x => s(x.id)))
           const inner = tree(a.vars.filter(v => !ownIds.has(s(v.id))), a.atoms, u)
-          // Rows merged by their key may make $v and $w one variable (a
-          // step from each value to itself): the binder needs two, equal.
-          const [v0, w0] = own.map(x => ({ id: s(x.id), typeId: x.typeId }))
-          // A step between columns of two value types (e10 → e11 of one
-          // fact table) needs ends of one type: $w is met by a value of
-          // $v's type, equal to it.
-          const same = v0.id === w0.id
-          const apart = !same && v0.typeId && w0.typeId && v0.typeId !== w0.typeId
-          const w1 = same || apart ? { id: `${w0.id}~w`, typeId: v0.typeId ?? w0.typeId } : w0
           const eq = (a, b) => ({ t: 'vcmp', op: '≈', left: { t: 'var', id: a }, right: { t: 'var', id: b } })
-          const body = same ? conj([inner, eq(v0.id, w1.id)])
-            : apart ? { t: 'exists', v: w0, body: conj([inner, eq(w0.id, w1.id)]) }
-            : inner
+          // Per position: rows merged by their key may make $v and $w one
+          // variable (a step from each value to itself), and a step between
+          // columns of two value types (e10 → e11 of one fact table) needs
+          // ends of one type: $w is then met by a value of $v's type, equal
+          // to it. (A value bound at two positions is one variable too.)
+          const vs = own.slice(0, n).map(x => ({ id: s(x.id), typeId: x.typeId }))
+          const ws0 = own.slice(n).map(x => ({ id: s(x.id), typeId: x.typeId }))
+          const used = new Set()
+          const conds = [], hidden = []
+          const fresh = (x, typeId, tag) => { const id = `${x.id}~${tag}`; return { id, typeId } }
+          const vb = vs.map((v, i) => {
+            if (!used.has(v.id)) { used.add(v.id); return v }
+            const v1 = fresh(v, v.typeId, `v${i}`)
+            conds.push(eq(v.id, v1.id))
+            return v1
+          })
+          const wb = ws0.map((w, i) => {
+            const v = vb[i]
+            const apart = v.typeId && w.typeId && v.typeId !== w.typeId
+            if (!used.has(w.id) && !apart) { used.add(w.id); return w }
+            const w1 = fresh(w, v.typeId ?? w.typeId, `w${i}`)
+            conds.push(eq(w.id, w1.id))
+            // (w itself is then a variable of the step, bound inside it.)
+            if (!used.has(w.id) && apart) { used.add(w.id); hidden.push(w) }
+            return w1
+          })
+          const body = hidden.reduceRight((b, v) => ({ t: 'exists', v, body: b }), conj([inner, ...conds]))
           // An end of another column type (the view's own key column) is
-          // met by a value of the step's type, equal to it.
+          // met by a value of the step's type at its position, equal to it.
           const args = ends.map((x, i) => {
-            if (!x.typeId || !v0.typeId || x.typeId === v0.typeId) return s(x.id)
-            const e = { id: `${s(x.id)}~e${i}`, typeId: v0.typeId }
+            const t = vb[i % n].typeId
+            if (!x.typeId || !t || x.typeId === t) return s(x.id)
+            const e = { id: `${s(x.id)}~e${i}`, typeId: t }
             extra.push(e)
             parts.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: e.id }, right: { t: 'var', id: s(x.id) } })
             return e.id
           })
-          parts.push({ t: 'tc', star: !!a.star, vars: [v0, w1], body, args })
+          parts.push({ t: 'tc', star: !!a.star, vars: [...vb, ...wb], body, args })
           break
         }
         case 'opt':
