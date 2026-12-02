@@ -49,8 +49,11 @@ import { relationalModel } from '../relational/relationalModel.js'
 import { formulaToSql } from '../relational/formulaSql.js'
 import { tableViews } from '../relational/viewSql.js'
 import { typeSql } from '../relational/ddlExport.js'
+import { sqlServerType } from '../relational/mssqlDdl.js'
+import { oracleType } from '../relational/oracleDdl.js'
+import { relationalView } from '../relational/relationalView.js'
 import { fkOrder } from '../relational/populationSql.js'
-import { quoteIdent as q } from '../relational/sqlNames.js'
+import { quoteIdent as q, withDialect, sqlDialect } from '../relational/sqlNames.js'
 
 class ComposeError extends Error {}
 const fail = (m) => { throw new ComposeError(m) }
@@ -781,7 +784,7 @@ function simplifyQ(qq, outer, tables, outerKeys = new Map(), outerAtoms = new Se
   return all
 }
 
-function querySql(q0, outputs0, names, model, fresh, qualify) {
+function querySql(q0, outputs0, names, model, fresh, qualify, hoisted = null) {
   const tables = new Map(model.tables.map(t => [t.id, t]))
   const renamed = simplifyQ(q0, new Map(), tables)
   const outputs = outputs0.map(t => substAtom({ t: 'vcmp', op: '≈', left: t, right: t }, renamed).left)
@@ -909,7 +912,15 @@ function querySql(q0, outputs0, names, model, fresh, qualify) {
   const r = formulaToSql(formula, model, (v) => nameOf.get(v) ?? 'value', { qualify })
   if (r.error) fail(r.error)
   if (!r.query) fail('the query could not be written')
-  return r.query
+  if (!r.with) return r.query
+  // T-SQL: the recursive queries of closures go to the top of the
+  // statement (hoisted), renamed apart from other queries' (formulaToSql
+  // numbers them per query).
+  if (!hoisted) fail('a transitive closure is read where SQL Server cannot write one')
+  const tag = fresh()
+  const ren = (text) => text.replace(/\btc(\d+)/g, `tc${tag}_$1`)
+  hoisted.push(ren(r.with.replace(/^WITH /, '')))
+  return ren(r.body)
 }
 
 // ── What the last step gives each table ─────────────────────────────────────
@@ -924,22 +935,34 @@ function naturalKey(t, given = () => true) {
 }
 // Whether an expression looks a row of table t up.
 const readsTable = (e, t) => e.t === 'lookup' && (e.table === t || e.where.some(w => readsTable(w.expr, t)))
+// A row of table t found in its key map (freefbm_map_<t>: the values a key
+// the chain invents stands for, k1…kn, and the key the database gives it).
+const mapLookup = (t, exprs) => ({ t: 'lookup', map: true, table: t, col: t.pk[0], where: exprs.map(expr => ({ col: null, expr })) })
+// (SQL Server: a #temporary table; Oracle: a private temporary table, whose
+// name starts with ORA$PTT_.)
+function mapName(t) {
+  const name = `freefbm_map_${t.name}`
+  if (sqlDialect() === 'sqlserver') return /^[A-Za-z0-9_]+$/.test(name) ? `#${name}` : `[#${name.replace(/]/g, ']]')}]`
+  if (sqlDialect() === 'oracle') return /^[a-z0-9_]+$/.test(name) ? `ora$ptt_${name}` : `"ORA$PTT_${name.replace(/"/g, '""')}"`
+  return q(name)
+}
 
 // The values (terms) an expression reads, in order: a term reads itself, a
 // lookup what its natural key reads.
 const leavesOf = (e) => (e.t === 'lookup' ? e.where.flatMap(w => leavesOf(w.expr)) : [e])
 // The column each of those values is compared with or goes into.
-const leafColumns = (e, col) => (e.t === 'lookup' ? e.where.flatMap(w => leafColumns(w.expr, w.col)) : [col])
+const leafColumns = (e, col) => (e.t === 'lookup' ? e.where.flatMap(w => leafColumns(w.expr, w.col)) : [col ?? null])
 // A constant is text to PostgreSQL once it is in a union: an output that is
 // a constant is cast to the type of the column its value goes to.
 function typedConstants(sql, types) {
   return sql.replace(/('(?:[^']|'')*') AS (\w+)/g, (m, lit, name) => (types.get(name) ? `CAST(${lit} AS ${types.get(name)}) AS ${name}` : m))
 }
 // An expression as SQL, its terms read as ref(i) in the order of leavesOf.
-function exprSql(e, ref, schema, at = { i: 0 }) {
+// tableName(name): the name as the script writes it (with its schema).
+function exprSql(e, ref, tableName, at = { i: 0 }) {
   if (e.t !== 'lookup') return ref(at.i++)
-  const name = schema ? `${q(schema)}.${q(e.table.name)}` : q(e.table.name)
-  return `(SELECT ${q(e.col.name)} FROM ${name} WHERE ${e.where.map(w => `${q(w.col.name)} = ${exprSql(w.expr, ref, schema, at)}`).join(' AND ')})`
+  if (e.map) return `(SELECT id FROM ${mapName(e.table)} WHERE ${e.where.map((w, i) => `k${i + 1} = ${exprSql(w.expr, ref, tableName, at)}`).join(' AND ')})`
+  return `(SELECT ${q(e.col.name)} FROM ${tableName(e.table.name)} WHERE ${e.where.map(w => `${q(w.col.name)} = ${exprSql(w.expr, ref, tableName, at)}`).join(' AND ')})`
 }
 
 // [{ tableId, key: [term], cols: Map(factId → term), q, label }] over the
@@ -960,17 +983,33 @@ function withInventedKeys(c, t, lastModel, slotMap) {
     })()
   // The values of columns from the natural key values, in order: a column
   // referring to a generated key looks its row up by that row's natural key.
-  const fromLeaves = (cols, take, depth = 0) => cols.map(col => {
+  // A table without a natural key is found through its key map, by the
+  // values its key stands for: those the other columns leave (one such
+  // table among the columns at most).
+  const need = (cols, depth = 0) => cols.reduce((acc, col) => {
     const fk = generatedRef(col)
-    const nat = fk && (naturalKey(fk.toTable) ?? fail(`${fk.toTable.name} has no natural key to find its rows by`))
+    if (fk && !naturalKey(fk.toTable)) return { ...acc, maps: acc.maps + 1 }
+    const nat = fk && naturalKey(fk.toTable)
+    if (!nat || depth > 6) return { ...acc, fixed: acc.fixed + 1 }
+    const r = need(nat, depth + 1)
+    return { fixed: acc.fixed + r.fixed, maps: acc.maps + r.maps }
+  }, { fixed: 0, maps: 0 })
+  const fromLeaves = (cols, take, depth = 0, mapN = 0) => cols.map(col => {
+    const fk = generatedRef(col)
+    if (fk && !naturalKey(fk.toTable)) return mapLookup(fk.toTable, Array.from({ length: mapN }, take))
+    const nat = fk && naturalKey(fk.toTable)
     if (!nat) return take()
     if (depth > 6) fail('natural keys refer to each other in a cycle')
-    return { t: 'lookup', table: fk.toTable, col: fk.to[0], where: fromLeaves(nat, take, depth + 1).map((expr, i) => ({ col: nat[i], expr })) }
+    return { t: 'lookup', table: fk.toTable, col: fk.to[0], where: fromLeaves(nat, take, depth + 1, mapN).map((expr, i) => ({ col: nat[i], expr })) }
   })
   const leavesFor = (e, cols) => {
     const xs = slotMap.get(e.id)?.map(x => x.id) ?? [e.id]
+    const { fixed, maps } = need(cols)
+    if (maps > 1) fail('a natural key refers to two tables that have no natural key')
+    const mapN = xs.length - fixed
+    if (maps && mapN < 1) fail('a key a run invents does not line up with the natural key')
     let i = 0
-    const out = fromLeaves(cols, () => (i < xs.length ? { t: 'var', id: xs[i++] } : fail('a key a run invents does not line up with the natural key')))
+    const out = fromLeaves(cols, () => (i < xs.length ? { t: 'var', id: xs[i++] } : fail('a key a run invents does not line up with the natural key')), 0, mapN)
     if (i !== xs.length) fail('a key a run invents does not line up with the natural key')
     return out
   }
@@ -979,8 +1018,10 @@ function withInventedKeys(c, t, lastModel, slotMap) {
     if (!isInvented(e)) { given.set(fid, e); continue }
     const col = lastModel.columnByFact.get(fid)
     if (col.generated && t.pk?.length === 1 && t.pk[0] === col) {
-      // Its value is the row's natural key.
-      const nat = naturalKey(t) ?? fail(`${t.name} has no natural key to find its rows by`)
+      // Its value is the row's natural key, or without one the values it
+      // stands for, which its key map gives a key.
+      const nat = naturalKey(t)
+      if (!nat) { given.set(fid, mapLookup(t, (slotMap.get(e.id)?.map(x => x.id) ?? [e.id]).map(id => ({ t: 'var', id })))); continue }
       leavesFor(e, nat).forEach((x, i) => { if (!c.given.has(nat[i].fact.id)) given.set(nat[i].fact.id, x) })
       continue
     }
@@ -1187,7 +1228,26 @@ function pruneUnion(selects) {
 
 const indent = (s, n = 2) => s.split('\n').map(l => ' '.repeat(n) + l).join('\n')
 
-export function composeExchangeSql(state, ex, { header = null, sourceSchema = '', targetSchema = '' } = {}) {
+// dialect: 'postgresql' (default), 'sqlserver' or 'oracle'. Schema names
+// may be qualified (db.schema on SQL Server).
+export function composeExchangeSql(state, ex, opts = {}) {
+  const dialect = opts.dialect ?? 'postgresql'
+  if (dialect === 'postgresql') return compose(state, ex, opts)
+  // (The relational views, cached with PostgreSQL text, before switching.)
+  for (const step of ex.steps ?? []) {
+    try {
+      const ends = stepEnds(state, step)
+      for (const id of [ends.from, ends.to]) if (state.schemas?.find(x => x.id === id)?.profile === 'relational') relationalView(state, id)
+    } catch { /* checkExchange says why */ }
+  }
+  return withDialect(dialect, () => compose(state, ex, opts))
+}
+
+function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '' } = {}) {
+  const dialect = sqlDialect()
+  const tsql = dialect === 'sqlserver', ora = dialect === 'oracle'
+  const typeFor = tsql ? (a, g) => sqlServerType(a, g)?.type ?? null : ora ? (a, g) => oracleType(a, g)?.type ?? null : typeSql
+  const as = ora ? '' : ' AS'   // (Oracle: no AS before a table alias)
   try {
     const problems = checkExchange(state, ex).filter(p => !/passes a schema twice/.test(p.message))
     if (problems.length) fail(problems[0].message)
@@ -1218,29 +1278,41 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       return qs
     }
     // SELECT texts of a contribution for some outputs.
-    const inSchema = (schema, name) => (schema ? `${q(schema)}.${q(name)}` : q(name))
+    const inSchema = (schema, name) => (schema ? `${schema.split('.').map(x => q(x.trim())).join('.')}.${q(name)}` : q(name))
     const qualify = (table) => inSchema(sourceSchema, table.name)
-    const selects = (c, qs, outputs, names) => qs.map(qq => querySql(clone(qq), outputs, names, firstModel, fresh, qualify))
+    const inTarget = (name) => inSchema(targetSchema, name)
+    // (T-SQL: the recursive queries a table's SELECTs use, written at the
+    // top of each of its statements.)
+    let hoisted = []
+    const selects = (c, qs, outputs, names) => qs.map(qq => querySql(clone(qq), outputs, names, firstModel, fresh, qualify, tsql ? hoisted : null))
+    const withHoisted = (ctes) => [...hoisted, ...ctes]
+    const option = () => (hoisted.length ? '\nOPTION (MAXRECURSION 0)' : '')
 
-    const views = tableViews(state, lastModel, typeSql)
+    const views = tableViews(state, lastModel, typeFor)
     const { order, cyclic } = fkOrder(lastModel.tables)
     const lines = []
     if (header) lines.push(...header.split('\n').map(l => `-- ${l}`), '')
     // One transaction, so assertions exported as deferred constraint triggers
-    // (ddlExport.js) are checked once, on all the rows.
-    lines.push('BEGIN;')
-    if (cyclic) lines.push('-- Foreign keys form a cycle: run with deferred constraints.', 'SET CONSTRAINTS ALL DEFERRED;')
+    // (ddlExport.js) are checked once, on all the rows. (SQL Server checks
+    // its assertion triggers after each statement; Oracle starts a
+    // transaction by itself.)
+    if (tsql) lines.push('SET XACT_ABORT ON;', 'BEGIN TRANSACTION;')
+    else if (!ora) lines.push('BEGIN;')
+    if (cyclic && tsql) lines.push('-- Foreign keys form a cycle, which SQL Server cannot defer: turn them off (ALTER TABLE … NOCHECK CONSTRAINT) and check them again afterwards (WITH CHECK CHECK CONSTRAINT).')
+    else if (cyclic) lines.push('-- Foreign keys form a cycle: run with deferred constraints.', 'SET CONSTRAINTS ALL DEFERRED;')
     lines.push('')
     const written = []
     const empty = []
+    const after = []    // statements after the COMMIT
     for (const t of order) {
+      hoisted = []
       const view = views.get(t.id)
       const mine = contribs.filter(c => c.tableId === t.id)
       if (view?.kind === 'view') { if (mine.length) notes.push(`${t.name} is a view in the last schema, so nothing is inserted into it.`); continue }
       if (!mine.length) continue
       const skip = view?.kind === 'base' ? view.derivedCols : new Set()
       const name = view?.kind === 'base' ? view.baseName : t.name
-      const full = inSchema(targetSchema, name)
+      const full = inTarget(name)
       const unfolded = []
       for (const c of mine) {
         let qs
@@ -1284,7 +1356,7 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       const keySelects = []
       const colSelects = new Map()   // factId → [select]
       const outTypes = new Map()     // output name → SQL type, for constants
-      const typeOfCol = (c) => typeSql(c?.vt?.datatypeAssignment, null)
+      const typeOfCol = (c) => (c?.vt ? typeFor(c.vt.datatypeAssignment, null) : null)
       let keyNames = null
       for (const { c, qs, colQs } of unfolded) {
         const missing = keyCols.find(k => !c.given.has(k.fact.id))
@@ -1321,7 +1393,8 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       // A column that looks up a row of this table itself is set once its
       // rows are in (an UPDATE after the INSERT).
       const later = t.columns.filter(c => colSelects.has(c.fact.id) && readsTable(shape.get(c.fact.id), t))
-      if (keyCols.some(k => readsTable(shape.get(k.fact.id), t))) { notes.push(`${t.name} is left out: its natural key refers to ${t.name} itself.`); continue }
+      const ownMap = keyCols.length === 1 && shape.get(keyCols[0].fact.id)?.map && shape.get(keyCols[0].fact.id).table === t
+      if (!ownMap && keyCols.some(k => readsTable(shape.get(k.fact.id), t))) { notes.push(`${t.name} is left out: its natural key refers to ${t.name} itself.`); continue }
       const cols = t.columns.filter(c => colSelects.has(c.fact.id) && !later.includes(c))
       const target = [...keyCols, ...cols]
       const union = (ss) => pruneUnion([...new Set(ss)]).join('\nUNION\n')
@@ -1329,30 +1402,80 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       cols.forEach((c, i) => ctes.push(`c${i + 1} AS (\n${indent(union(colSelects.get(c.fact.id)))}\n)`))
       const on = (alias) => keyNames.map(k => `${alias}.${k} = k.${k}`).join(' AND ')
       lines.push(`-- ${name}: ${mine.length} rule${mine.length === 1 ? '' : 's'}`)
+      const lit = (x) => `'${x.replace(/'/g, "''")}'`
+      if (ownMap) {
+        // No natural key finds its rows: each gets a key first, kept with
+        // the values it stands for (PostgreSQL: from the table's sequence;
+        // SQL Server and Oracle: numbered past the largest key there).
+        const ks = keyNames.map((k, i) => `k${i + 1}`)
+        const pk = q(t.pk[0].name)
+        const numbered = `COALESCE((SELECT MAX(${pk}) FROM ${full}), 0) + ROW_NUMBER() OVER (ORDER BY ${tsql ? '(SELECT NULL)' : ks.map(k => `k.${k}`).join(', ')}) AS id`
+        const keysFrom = `FROM (\n${indent(union(keySelects))}\n)${as} k`
+        lines.push(`-- ${t.pk[0].name}: a key the chain invents and ${t.name} has no natural key for, so the keys are kept in ${mapName(t)}`)
+        if (tsql) {
+          if (hoisted.length) lines.push(`WITH ${withHoisted([]).join(',\n')}`)
+          lines.push(`SELECT ${ks.map(k => `k.${k}`).join(', ')}, ${numbered}`, `INTO ${mapName(t)}`, `${keysFrom}${option()};`, '')
+          after.push(`DROP TABLE ${mapName(t)};`)
+        } else if (ora) {
+          lines.push('-- (A private temporary table belongs to the user who runs the script: run it as that user, without ALTER SESSION SET CURRENT_SCHEMA.)')
+          lines.push(`CREATE PRIVATE TEMPORARY TABLE ${mapName(t)} ON COMMIT DROP DEFINITION AS`)
+          // (It may not read a table the transaction has changed: the keys
+          // are numbered past the largest one there by an UPDATE.)
+          lines.push(`SELECT ${ks.map(k => `k.${k}`).join(', ')}, ROW_NUMBER() OVER (ORDER BY ${ks.map(k => `k.${k}`).join(', ')}) AS id`, `${keysFrom};`)
+          lines.push(`UPDATE ${mapName(t)} SET id = id + (SELECT COALESCE(MAX(${pk}), 0) FROM ${full});`, '')
+        } else {
+          lines.push(`CREATE TEMPORARY TABLE ${mapName(t)} ON COMMIT DROP AS`)
+          lines.push(`SELECT ${ks.map(k => `k.${k}`).join(', ')}, nextval(pg_get_serial_sequence(${lit(full)}, ${lit(t.pk[0].name)})) AS id`)
+          lines.push(`${keysFrom};`, '')
+        }
+      }
       if (keyCols !== t.pk) lines.push(`-- ${t.pk.map(c => c.name).join(', ')} generated by the database; rows found by ${keyCols.map(c => c.name).join(', ')}`)
-      lines.push(`INSERT INTO ${full} (${target.map(c => q(c.name)).join(', ')})`)
-      lines.push(`WITH ${ctes.join(',\n')}`)
       // A key column's value from k's values; a generated key of another
       // table is looked up by that table's natural key.
       const at = { i: 0 }
-      const keyValues = keyCols.map(k => exprSql(shape.get(k.fact.id), (i) => `k.${keyNames[i]}`, targetSchema, at))
-      const colValue = (c, i) => exprSql(shape.get(c.fact.id), (j) => `c${i + 1}.v${j + 1}`, targetSchema)
+      const keyValues = keyCols.map(k => exprSql(shape.get(k.fact.id), (i) => `k.${keyNames[i]}`, inTarget, at))
+      const colValue = (c, i) => exprSql(shape.get(c.fact.id), (j) => `c${i + 1}.v${j + 1}`, inTarget)
+      const identity = tsql && target.some(c => c.generated)
+      if (identity) lines.push(`SET IDENTITY_INSERT ${full} ON;`)
+      const insert = `INSERT INTO ${full} (${target.map(c => q(c.name)).join(', ')})`
+      if (tsql) lines.push(`WITH ${withHoisted(ctes).join(',\n')}`, insert)
+      else lines.push(insert, `WITH ${ctes.join(',\n')}`)
       lines.push(`SELECT ${[...keyValues, ...cols.map(colValue)].join(', ')}`)
-      lines.push(`FROM k${cols.map((c, i) => `\n  LEFT JOIN c${i + 1} ON ${on(`c${i + 1}`)}`).join('')};`, '')
+      lines.push(`FROM k${cols.map((c, i) => `\n  LEFT JOIN c${i + 1} ON ${on(`c${i + 1}`)}`).join('')}${option()};`)
+      if (identity) lines.push(`SET IDENTITY_INSERT ${full} OFF;`)
+      lines.push('')
       for (const c of later) {
         const keyAt = { i: 0 }
-        const keys = keyCols.map(k => exprSql(shape.get(k.fact.id), (i) => `c.${keyNames[i]}`, targetSchema, keyAt))
-        const v = exprSql(shape.get(c.fact.id), (j) => `c.v${j + 1}`, targetSchema)
+        const keys = keyCols.map(k => exprSql(shape.get(k.fact.id), (i) => `c.${keyNames[i]}`, inTarget, keyAt))
+        const v = exprSql(shape.get(c.fact.id), (j) => `c.v${j + 1}`, inTarget)
+        const cte = `c AS (\n${indent(union(colSelects.get(c.fact.id)))}\n)`
+        const u = `SELECT ${[...keys.map((x, i) => `${x} AS x${i + 1}`), `${v} AS v`].join(', ')} FROM c`
+        const match = keyCols.map((k, i) => `r.${q(k.name)} = u.x${i + 1}`).join(' AND ')
         lines.push(`-- ${t.name}.${c.name} refers to rows of ${t.name}: set once they are in`)
-        lines.push(`WITH c AS (\n${indent(union(colSelects.get(c.fact.id)))}\n)`)
-        lines.push(`UPDATE ${full} AS r SET ${q(c.name)} = u.v`)
-        lines.push(`FROM (SELECT ${[...keys.map((x, i) => `${x} AS x${i + 1}`), `${v} AS v`].join(', ')} FROM c) AS u`)
-        lines.push(`WHERE ${keyCols.map((k, i) => `r.${q(k.name)} = u.x${i + 1}`).join(' AND ')};`, '')
+        if (tsql) {
+          lines.push(`WITH ${withHoisted([cte]).join(',\n')}`)
+          lines.push(`UPDATE r SET ${q(c.name)} = u.v`, `FROM ${full} AS r JOIN (${u}) AS u ON ${match}${option()};`, '')
+        } else if (ora) {
+          lines.push(`MERGE INTO ${full} r`, `USING (WITH ${cte}\n${u}) u`, `ON (${match})`, `WHEN MATCHED THEN UPDATE SET r.${q(c.name)} = u.v;`, '')
+        } else {
+          lines.push(`WITH ${cte}`)
+          lines.push(`UPDATE ${full} AS r SET ${q(c.name)} = u.v`)
+          lines.push(`FROM (${u}) AS u`)
+          lines.push(`WHERE ${match};`, '')
+        }
       }
       written.push({ name, rules: mine.length, columns: target.length + later.length })
-      for (const c of target) if (c.generated) lines.push(`SELECT setval(pg_get_serial_sequence('${full.replace(/'/g, "''")}', '${c.name.replace(/'/g, "''")}'), COALESCE(MAX(${q(c.name)}), 0) + 1, false) FROM ${full};`, '')
+      // Generated keys given values: the database's own numbering moved
+      // past them (SQL Server does so by itself; Oracle's is DDL, so after
+      // the COMMIT).
+      for (const c of target) {
+        if (!c.generated) continue
+        if (ora) after.push(`ALTER TABLE ${full} MODIFY (${q(c.name)} GENERATED BY DEFAULT AS IDENTITY (START WITH LIMIT VALUE));`)
+        else if (!tsql) lines.push(`SELECT setval(pg_get_serial_sequence(${lit(full)}, ${lit(c.name)}), COALESCE(MAX(${q(c.name)}), 0) + 1, false) FROM ${full};`, '')
+      }
     }
-    lines.push('COMMIT;', '')
+    lines.push(tsql ? 'COMMIT TRANSACTION;' : 'COMMIT;', '')
+    if (after.length) lines.push(...after, '')
     if (empty.length) notes.push(`Nothing earlier in the chain gives rows of ${empty.length === 1 ? '' : 'these tables: '}${empty.join(', ')}${empty.length === 1 ? ', so it is left out' : ''}.`)
     if (!written.length) notes.push('No table of the last schema gets rows.')
     return { sql: lines.join('\n'), tables: written, notes }
