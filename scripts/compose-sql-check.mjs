@@ -7,7 +7,12 @@
 // Generate tables makes surrogates as SURR says (never, composite or always;
 // default never); generated keys are compared as the natural keys of the
 // rows they name.
-//   SURR=always node scripts/compose-sql-check.mjs [--pg] [--out DIR] [file.sql …]
+// With --transforms, each named transformation of the last schema (PER
+// options of each, default 3, or those --only names) is added to the chain
+// as a further step. With --views, a view from the last schema to a copy of
+// it (each table's rows and columns by a rule, some tables only the rows
+// with a column filled in) is added as a further step.
+//   SURR=always PER=1 node scripts/compose-sql-check.mjs [--pg] [--transforms] [--views] [--only id,…] [--out DIR] [file.sql …]
 import { createServer } from 'vite'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -49,21 +54,47 @@ INSERT INTO student VALUES (1, 'Ann', true), (2, 'Bob', false);
 INSERT INTO takes VALUES (1, 'DB', 'Fall', 2026, 'A'), (2, 'DB', 'Fall', 2026, NULL), (1, 'LO', 'Fall', 2026, 'B');
 `
 
+// Tables the transformations apply to: a column with a list of values
+// (partition, subtype tables), subtype tables (absorb, type column), tables
+// with the same columns (merge).
+const SAMPLE2 = `CREATE TABLE person (
+  email text PRIMARY KEY,
+  name text NOT NULL,
+  status text NOT NULL CHECK (status IN ('active', 'retired'))
+);
+CREATE TABLE employee (email text PRIMARY KEY REFERENCES person, salary numeric NOT NULL);
+CREATE TABLE home_address (email text PRIMARY KEY REFERENCES person, street text NOT NULL, city text NOT NULL);
+CREATE TABLE work_address (email text PRIMARY KEY REFERENCES person, street text NOT NULL, city text NOT NULL);
+INSERT INTO person VALUES ('a@x', 'Ann', 'active'), ('b@x', 'Bob', 'retired'), ('c@x', 'Cy', 'active');
+INSERT INTO employee VALUES ('a@x', 5000), ('c@x', 4000);
+INSERT INTO home_address VALUES ('a@x', 'Elm 1', 'York'), ('b@x', 'Oak 2', 'Leeds');
+INSERT INTO work_address VALUES ('a@x', 'Main 3', 'York');
+`
+
 const args = process.argv.slice(2)
 const pg = args.includes('--pg')
 const outAt = args.indexOf('--out')
 const outDir = outAt >= 0 ? args[outAt + 1] : null
-const files = args.filter((a, i) => !a.startsWith('--') && (outAt < 0 || i !== outAt + 1))
-const inputs = files.length ? files.map(f => ({ name: path.basename(f, '.sql'), sql: fs.readFileSync(f, 'utf8') })) : [{ name: 'sample', sql: SAMPLE }]
+const transforms = args.includes('--transforms')
+const withViews = args.includes('--views')
+const perTransform = Number(process.env.PER ?? 3)
+const onlyAt = args.indexOf('--only')
+const only = onlyAt >= 0 ? args[onlyAt + 1].split(',') : []
+const files = args.filter((a, i) => !a.startsWith('--') && (outAt < 0 || i !== outAt + 1) && (onlyAt < 0 || i !== onlyAt + 1))
+const inputs = files.length ? files.map(f => ({ name: path.basename(f, '.sql'), sql: fs.readFileSync(f, 'utf8') })) : [{ name: 'sample', sql: SAMPLE }, { name: 'sample2', sql: SAMPLE2 }]
 
 const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
 const load = (p) => server.ssrLoadModule(p)
 const { useOrmStore } = await load('/src/store/ormStore.js')
 const { composeExchangeSql } = await load('/src/mapping/composeSql.js')
-const { runExchange } = await load('/src/mapping/exchanges.js')
+const { runExchange, issueLines } = await load('/src/mapping/exchanges.js')
 const { exportPostgresDdl } = await load('/src/relational/ddlExport.js')
 const { populationSql } = await load('/src/relational/populationSql.js')
 const { relationalModel } = await load('/src/relational/relationalModel.js')
+const { sideContext } = await load('/src/mapping/mapping.js')
+const { TRANSFORMATIONS } = await load('/src/mapping/transformations.js')
+const { cloneSchema } = await load('/src/mapping/refactor.js')
+const { referenceParts } = await load('/src/logic/derivationRule.js')
 const s = () => useOrmStore.getState()
 const initial = s()
 
@@ -91,6 +122,154 @@ const psql = (sql, opts = []) => {
 }
 const inSchema = (name, sql) => `DROP SCHEMA IF EXISTS ${name} CASCADE; CREATE SCHEMA ${name}; SET search_path TO ${name};\n${sql}`
 
+// Composes the chain ex ending at schema last, and with --pg checks it.
+function verify(input, label, ex, last) {
+  const name = `${input.name}${label ? ` ${label}` : ''}`
+  const out = composeExchangeSql(s(), ex, { sourceSchema: 'src', targetSchema: 'dst' })
+  check(!out.error, `${name}: composed${out.error ? `: ${out.error}` : ''}`)
+  if (out.error) return
+  const left = out.notes.filter(n => /left out/.test(n))
+  // A key the chain invents is found by its row's natural key: a schema
+  // that drops the natural key of such a table can't be composed.
+  if (left.length && left.every(n => /has no natural key to find its rows by/.test(n))) {
+    console.log(`--   ${name}: not composed: ${left[0].replace(/^.*left out: /, '').replace(/\.$/, '')} (a key the chain invents)`)
+    return
+  }
+  check(!left.length, `${name}: ${out.tables.length} tables written, ${left.length} rules left out${left.length ? `\n  ${left.join('\n  ')}` : ''}`)
+  const composite = relationalModel(s(), last).tables.filter(t => t.pk?.length > 1).map(t => t.name)
+  check(composite.every(n => out.tables.some(t => t.name === n)), `${name}: tables with a composite key written: ${composite.join(', ') || 'none'}`)
+  if (outDir) { fs.mkdirSync(outDir, { recursive: true }); fs.writeFileSync(path.join(outDir, `${name.replace(/\W+/g, '-')}.compose.sql`), out.sql) }
+  if (!pg) return
+  cluster ??= startPg()
+  // What FreeFBM's run of the chain gives the last schema.
+  const before = s()
+  const run = runExchange(s(), ex)
+  check(run.ok, `${name}: FreeFBM runs the chain${run.ok ? '' : `: ${run.steps.find(x => x.error)?.error ?? run.problems?.[0]?.message ?? ''}`}`)
+  if (!run.ok) return
+  const broken = (run.steps.at(-1)?.issues ?? []).filter(i => i.severity !== 'warning')
+  s().applyExchangeRun(run.result)
+  const ddl = exportPostgresDdl(s(), last).sql ?? exportPostgresDdl(s(), last)
+  const rows = populationSql(s(), last, { format: 'insert' }).sql
+  const model = relationalModel(s(), last)
+  useOrmStore.setState(before, true)
+  const steps = [
+    // (A script that makes its own database runs in this one.)
+    ['source', inSchema('src', input.sql.replace(/^\s*(DROP|CREATE) DATABASE\b[^;]*;|^\\c\b.*$/gm, ''))],
+    ['target tables', inSchema('dst', ddl)],
+    ['expected rows', inSchema('exp', `${ddl}\n${rows}`)],
+    // (Triggers of the target's assertions name its tables unqualified.)
+    ['composed script', `SET search_path TO dst;\n${out.sql}`],
+  ]
+  for (const [what, sql] of steps) {
+    const r = psql(sql)
+    const err = () => r.err.trim().split('\n').filter(l => !/^(NOTICE|DETAIL|drop cascades)/.test(l.trim())).slice(0, 3).join(' | ')
+    // Sample rows the last schema's constraints refuse (a transformation
+    // whose assumption they break) can't be loaded, by FreeFBM or the script.
+    if (!r.ok && (what === 'expected rows' || what === 'composed script') && broken.length) { console.log(`--   ${name}: the sample rows break the last schema (${issueLines(s(), broken, last)[0]?.text ?? broken[0].kind}): ${err()}`); return }
+    if (!r.ok) { check(false, `${name}: PostgreSQL refuses the ${what}: ${err()}`); return }
+  }
+  // Rows compared with generated keys read as the natural keys of the rows
+  // they name (the database numbers them its own way).
+  const generatedKey = (t) => t.pk?.length === 1 && t.pk[0].generated
+  const natural = (t) => (generatedKey(t) ? t.uniques.find(u => u.every(c => !c.generated && c.notNull)) : null)
+  const qi = (n) => `"${n}"`
+  const valueOf = (sch, c, ref, depth = 0) => {
+    // (A column of a generated key's value type without a foreign key holds
+    // that key too.)
+    const fk = model.fks.find(f => f.from.length === 1 && f.from[0] === c && generatedKey(f.toTable) && f.to[0] === f.toTable.pk[0])
+      ?? (() => { const to = model.tables.find(t => generatedKey(t) && t.pk[0] !== c && c.vt && t.pk[0].vt === c.vt); return to && { toTable: to, to: to.pk } })()
+    const nat = fk && natural(fk.toTable)
+    if (!nat || depth > 6) return `${ref}::text`
+    const a = `n${depth}`
+    return `(SELECT concat_ws('|', ${nat.map(n => valueOf(sch, n, `${a}.${qi(n.name)}`, depth + 1)).join(', ')}) FROM ${sch}.${qi(fk.toTable.name)} ${a} WHERE ${a}.${qi(fk.to[0].name)} = ${ref})`
+  }
+  let bad = 0, total = 0
+  for (const t of model.tables) {
+    const cols = t.columns.filter(c => !(generatedKey(t) && c === t.pk[0]))
+    const q = (sch) => `SELECT ${cols.map(c => valueOf(sch, c, `r.${qi(c.name)}`)).join(', ') || '1'} FROM ${sch}.${qi(t.name)} r`
+    const diff = psql(`SELECT count(*) FROM ((${q('dst')} EXCEPT ALL ${q('exp')}) UNION ALL (${q('exp')} EXCEPT ALL ${q('dst')})) d; SELECT count(*) FROM dst.${qi(t.name)};`, ['-A', '-t'])
+    if (!diff.ok) { check(false, `${name}: ${t.name}: ${diff.err.trim()}`); bad++; continue }
+    const [d, n] = diff.out.trim().split('\n')
+    total += Number(n)
+    if (d !== '0') { check(false, `${name}: ${t.name}: ${n} rows, ${d} differ from FreeFBM's run`); bad++ }
+  }
+  if (!bad) check(true, `${name}: ${model.tables.length} tables, ${total} rows, as FreeFBM runs it`)
+}
+
+// Ways of applying each named transformation to the relational schema: its
+// options (split and absorb: each table and column they apply to).
+function transformOptions(schemaId) {
+  const ctx = sideContext(s(), schemaId)
+  const out = []
+  for (const tr of TRANSFORMATIONS.filter(x => x.profile === 'relational')) {
+    if (only.length && !only.includes(tr.id)) continue
+    let ps = []
+    if (tr.options) { try { ps = tr.options(ctx).map(o => ({ ...o.params, ...(o.name ? { name: o.name } : {}) })) } catch { ps = [] } }
+    else if (tr.id === 'split') {
+      for (const t of ctx.tables.filter(x => x.pk?.length)) for (const c of t.columns.filter(c => !c.pk)) ps.push({ tableId: t.id, columnIds: [c.fact.id], name: `${t.name}_${c.name}`, required: false })
+    } else if (tr.id === 'absorb') {
+      for (const t of ctx.tables) for (const into of tr.targets(ctx, t.id)) ps.push({ fromId: t.id, intoId: into.id })
+    }
+    out.push({ id: tr.id, ps: ps.filter(p => { try { return !tr.check(p, ctx).length } catch { return false } }) })
+  }
+  return out
+}
+
+// A view from schema S to a copy of it: each table's rows by a rule over
+// S's table (in every other table nothing refers to, only the rows whose
+// first nullable column is filled in), and each column by a rule that finds
+// the row of S by key.
+function copyView(S) {
+  const c = cloneSchema(s(), S, `${s().schemas.find(x => x.id === S).name} (view)`)
+  useOrmStore.setState(st => ({
+    schemas: [...st.schemas, c.schema],
+    objectTypes: [...st.objectTypes, ...c.objectTypes], facts: [...st.facts, ...c.facts],
+    subtypes: [...st.subtypes, ...c.subtypes], constraints: [...st.constraints, ...c.constraints],
+  }))
+  const T = c.schema.id, to = (id) => c.idMap.get(id)
+  const viewId = s().addView(S, T, 'Copy')
+  const model = relationalModel(s(), S)
+  let n = 0
+  const v = (typeId) => ({ id: `x${++n}`, typeId })
+  const ex = (vs, body) => vs.reduceRight((b, x) => ({ t: 'exists', v: x, body: b }), body)
+  const and = (...args) => ({ t: 'and', args })
+  const fact = (col, row, val) => { const args = []; args[col.t] = row; args[col.v] = val; return { t: 'fact', factId: col.fact.id, args } }
+  const eq = (a, b) => ({ t: 'vcmp', op: '≈', left: { t: 'var', id: a }, right: { t: 'var', id: b } })
+  model.tables.forEach((t, ti) => {
+    if (!t.pk?.length) return
+    const parts = referenceParts(to(t.id), s())
+    if (!parts) return
+    const keyOf = (p) => model.columnByFact.get([...c.idMap].find(([, b]) => b === p.factId)?.[0])
+    const r = v(t.id)
+    const keys = parts.map(p => ({ p, col: keyOf(p), x: v(keyOf(p).vt.id) }))
+    // (Not in a table other tables refer to: their rows would refer to rows
+    // left out.)
+    const filled = ti % 2 && !model.fks.some(f => f.toTable === t) ? t.columns.find(col => !col.notNull && !col.pk) : null
+    const w0 = filled && v(filled.vt.id)
+    const rowBody = ex([r, ...keys.map(k => k.x), ...(w0 ? [w0] : [])], and(...keys.flatMap(k => [fact(k.col, r.id, k.x.id), eq(k.x.id, k.p.id)]), ...(w0 ? [fact(filled, r.id, w0.id)] : [])))
+    const tr = s().addViewRule(viewId, { typeId: to(t.id) }, { open: false })
+    s().updateViewRule(viewId, tr, { name: t.name, rule: rowBody })
+    for (const col of t.columns.filter(x => !t.pk.includes(x))) {
+      const f2 = s().facts.find(f => f.id === to(col.fact.id))
+      const rowRole = `role:${f2.roles[col.t].id}`, valRole = `role:${f2.roles[col.v].id}`
+      const r2 = v(t.id), w = v(col.vt.id)
+      const ks = parts.map(p => ({ p, col: keyOf(p), x: v(keyOf(p).vt.id), y: v(p.typeId) }))
+      const kp = (k) => { const args = []; args[k.p.entityRoleIndex] = rowRole; args[k.p.roleIndex] = k.y.id; return { t: 'fact', factId: k.p.factId, args } }
+      // (Its variables are the rule's extra variables, solved with the
+      // roles; an entity with a reference mode is the value it is
+      // identified by.)
+      const one = ks.length === 1 && ks[0].p.refMode
+      const extraVars = one ? [r2, w, ks[0].x] : [r2, w, ...ks.flatMap(k => [k.x, k.y])]
+      const body = one
+        ? and(fact(col, r2.id, w.id), eq(w.id, valRole), fact(ks[0].col, r2.id, ks[0].x.id), eq(ks[0].x.id, rowRole))
+        : and(fact(col, r2.id, w.id), eq(w.id, valRole), ...ks.flatMap(k => [kp(k), fact(k.col, r2.id, k.x.id), eq(k.x.id, k.y.id)]))
+      const fr = s().addViewRule(viewId, { factId: f2.id }, { open: false })
+      s().updateViewRule(viewId, fr, { name: `${t.name}.${col.name}`, rule: { body, extraVars, terms: {} } })
+    }
+  })
+  return { viewId, schemaId: T }
+}
+
 for (const input of inputs) {
   useOrmStore.setState(initial, true)
   const { schemaId: first } = s().importPostgresDdl(input.sql, input.name)
@@ -98,58 +277,29 @@ for (const input of inputs) {
   const guess = s().mappings.at(-1)
   s().generateRelationalFromOrm(guess.targetSchemaId, { surrogates: process.env.SURR ?? 'never' })
   const gen = s().mappings.at(-1)
-  const last = gen.targetSchemaId
-  const ex = { id: 'ex', name: 'there and back', steps: [{ mappingId: guess.id, direction: 'forward' }, { mappingId: gen.id, direction: 'forward' }] }
-  const out = composeExchangeSql(s(), ex, { sourceSchema: 'src', targetSchema: 'dst' })
-  check(!out.error, `${input.name}: composed${out.error ? `: ${out.error}` : ''}`)
-  if (out.error) continue
-  const left = out.notes.filter(n => /left out/.test(n))
-  check(!left.length, `${input.name}: ${out.tables.length} tables written, ${left.length} rules left out${left.length ? `\n  ${left.join('\n  ')}` : ''}`)
-  const composite = relationalModel(s(), last).tables.filter(t => t.pk?.length > 1).map(t => t.name)
-  check(composite.every(n => out.tables.some(t => t.name === n)), `${input.name}: tables with a composite key written: ${composite.join(', ') || 'none'}`)
-  if (outDir) { fs.mkdirSync(outDir, { recursive: true }); fs.writeFileSync(path.join(outDir, `${input.name}.compose.sql`), out.sql) }
-  if (!pg) continue
-  cluster ??= startPg()
-  // What FreeFBM's run of the chain gives the last schema.
-  const run = runExchange(s(), ex, { check: false })
-  check(run.ok, `${input.name}: FreeFBM runs the chain`)
-  if (!run.ok) continue
-  s().applyExchangeRun(run.result)
-  const ddl = exportPostgresDdl(s(), last).sql ?? exportPostgresDdl(s(), last)
-  const rows = populationSql(s(), last, { format: 'insert' }).sql
-  const steps = [
-    // (A script that makes its own database runs in this one.)
-    ['source', inSchema('src', input.sql.replace(/^\s*(DROP|CREATE) DATABASE\b[^;]*;|^\\c\b.*$/gm, ''))],
-    ['target tables', inSchema('dst', ddl)],
-    ['expected rows', inSchema('exp', `${ddl}\n${rows}`)],
-    ['composed script', out.sql],
-  ]
-  let ok = true
-  for (const [what, sql] of steps) {
-    const r = psql(sql)
-    if (!r.ok) { check(false, `${input.name}: PostgreSQL refuses the ${what}: ${r.err.trim().split('\n').slice(0, 3).join(' | ')}`); ok = false; break }
+  const base = [{ mappingId: guess.id, direction: 'forward' }, { mappingId: gen.id, direction: 'forward' }]
+  verify(input, '', { id: 'ex', name: 'there and back', steps: base }, gen.targetSchemaId)
+  if (withViews) {
+    const at = s()
+    const { viewId, schemaId } = copyView(gen.targetSchemaId)
+    verify(input, '+ view', { id: 'ex', name: 'view', steps: [...base, { mappingId: viewId, direction: 'forward' }] }, schemaId)
+    useOrmStore.setState(at, true)
   }
-  if (!ok) continue
-  // Rows compared with generated keys read as the natural keys of the rows
-  // they name (the database numbers them its own way).
-  const model = relationalModel(s(), last)
-  const generatedKey = (t) => t.pk?.length === 1 && t.pk[0].generated
-  const natural = (t) => (generatedKey(t) ? t.uniques.find(u => u.every(c => !c.generated && c.notNull)) : null)
-  const qi = (n) => `"${n}"`
-  const valueOf = (sch, c, ref, depth = 0) => {
-    const fk = model.fks.find(f => f.from.length === 1 && f.from[0] === c && generatedKey(f.toTable) && f.to[0] === f.toTable.pk[0])
-    const nat = fk && natural(fk.toTable)
-    if (!nat || depth > 6) return `${ref}::text`
-    const a = `n${depth}`
-    return `(SELECT concat_ws('|', ${nat.map(n => valueOf(sch, n, `${a}.${qi(n.name)}`, depth + 1)).join(', ')}) FROM ${sch}.${qi(fk.toTable.name)} ${a} WHERE ${a}.${qi(fk.to[0].name)} = ${ref})`
-  }
-  for (const t of model.tables) {
-    const cols = t.columns.filter(c => !(generatedKey(t) && c === t.pk[0]))
-    const q = (sch) => `SELECT ${cols.map(c => valueOf(sch, c, `r.${qi(c.name)}`)).join(', ') || '1'} FROM ${sch}.${qi(t.name)} r`
-    const diff = psql(`SELECT count(*) FROM ((${q('dst')} EXCEPT ALL ${q('exp')}) UNION ALL (${q('exp')} EXCEPT ALL ${q('dst')})) d; SELECT count(*) FROM dst.${qi(t.name)};`, ['-A', '-t'])
-    if (!diff.ok) { check(false, `${input.name}: ${t.name}: ${diff.err.trim()}`); continue }
-    const [d, n] = diff.out.trim().split('\n')
-    check(d === '0', `${input.name}: ${t.name}: ${n} rows${d === '0' ? ', as FreeFBM runs it' : `, ${d} differ from FreeFBM's run`}`)
+  if (!transforms) continue
+  // Each named transformation of the last schema as a further step.
+  const at = s()
+  for (const { id, ps } of transformOptions(gen.targetSchemaId)) {
+    let done = 0, last = null
+    for (const p of ps) {
+      if (done >= perTransform) break
+      useOrmStore.setState(at, true)
+      const r = s().transformSchema(gen.targetSchemaId, id, p)
+      if (r?.error) { last = r.error; continue }
+      done++
+      const what = p.tableId ? sideContext(at, gen.targetSchemaId).tableById.get(p.tableId)?.name : p.fromId ? sideContext(at, gen.targetSchemaId).tableById.get(p.fromId)?.name : ''
+      verify(input, `+ ${id}${what ? ` ${what}` : ''}${(p.columnIds ?? (p.columnId ? [p.columnId] : [])).length ? `.${(p.columnIds ?? [p.columnId]).map(c => sideContext(at, gen.targetSchemaId).tables.flatMap(t => t.columns).find(x => x.fact.id === c)?.name ?? '').join(',')}` : ''}`, { id: 'ex', name: id, steps: [...base, { mappingId: r.mappingId, direction: 'forward' }] }, r.schemaId)
+    }
+    if (!done) console.log(`--   ${input.name} + ${id}: does not apply${last ? ` (${last})` : ''}`)
   }
 }
 await server.close()

@@ -733,6 +733,13 @@ export function makeTermEvaluator({ sorts, params, varValue, holds, aggregate })
         return a != null && b != null && compareRaw(a, b, n.op)
       }
       const a = value(n.left), b = value(n.right)
+      // Two stored values that don't read as the sort (a sample row's date
+      // written 2021/1/1) are the same value when they are the same text.
+      if (a === undefined && b === undefined && n.left?.t === 'var' && n.right?.t === 'var' && (n.op === '≈' || n.op === '≉')) {
+        const x = raw(n.left), y = raw(n.right)
+        if (x == null || y == null) return false
+        return n.op === '≈' ? x === y : x !== y
+      }
       return a !== undefined && b !== undefined && compareUnder(s, a, b, n.op)
     },
     predicate(n) {
