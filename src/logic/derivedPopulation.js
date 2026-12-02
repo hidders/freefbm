@@ -304,8 +304,27 @@ export function makePopulationEvaluator(rawData) {
       let body = n.body
       const inner = []
       while (body?.t === 'exists' && !env.has(body.v.id)) { inner.push({ id: body.v.id, typeIds: [body.v.typeId] }); body = body.body }
+      // A step over tuples that falls apart into parts sharing no variable,
+      // each about some positions of v̄ and the same positions of w̄ (a closure
+      // over pairs whose step is a step of each part at once), is a product of
+      // the parts' graphs: kept as those (adj.factors), since the product may
+      // have hundreds of thousands of edges where each part has a thousand.
+      const factors = v.length > 1 ? tcFactors(body, v, w, inner, env) : null
+      if (factors) {
+        const out = new Map()
+        out.factors = factors.map(f => ({ pos: f.pos, adj: stepGraph(f.body, f.pos.map(i => v[i]), f.pos.map(i => w[i]), f.inner, env) }))
+        s.byParams.set(pk, out)
+        return out
+      }
+      const g = stepGraph(body, v, w, inner, env)
+      s.byParams.set(pk, g)
+      return g
+    }
+    // The graph of a closure's step: start key → [end key], with the objects
+    // of each node (adj.objs, for binding a closure's ends).
+    const stepGraph = (body, v, w, inner, env) => {
+      const adj = new Map()
       const own = [...v, ...w]
-      // (The objects of each node too, for binding a closure's ends.)
       const objs = new Map()
       for (const e of solve(body, [...own.map(x => ({ id: x.id, typeIds: [x.typeId] })), ...inner], env, 0, own.map(x => x.id))) {
         const from = tcKey(v.map(x => x.id), e), to = tcKey(w.map(x => x.id), e)
@@ -315,8 +334,95 @@ export function makePopulationEvaluator(rawData) {
         if (!objs.has(to)) objs.set(to, w.map(x => e.get(x.id)))
       }
       adj.objs = objs
-      s.byParams.set(pk, adj)
       return adj
+    }
+    // The parts of a step that falls apart by positions (see tcSteps), or null.
+    const tcFactors = (body, v, w, inner, env) => {
+      const conjuncts = body.t === 'and' ? body.args : [body]
+      const ids = [...v, ...w].map(x => x.id)
+      if (new Set(ids).size !== ids.length) return null
+      const local = new Set([...ids, ...inner.map(x => x.id)])
+      const parent = new Map([...local].map(id => [id, id]))
+      const find = (id) => { while (parent.get(id) !== id) id = parent.get(id); return id }
+      const varsOf = conjuncts.map(c => [...local].filter(id => JSON.stringify(c).includes(`"${id}"`)))
+      if (varsOf.some(vs => !vs.length)) return null
+      for (const vs of varsOf) for (const id of vs.slice(1)) parent.set(find(id), find(vs[0]))
+      for (let i = 0; i < v.length; i++) parent.set(find(w[i].id), find(v[i].id))
+      const groups = new Map()
+      v.forEach((x, i) => { const r = find(x.id); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(i) })
+      if (groups.size < 2) return null
+      return [...groups].map(([r, pos]) => {
+        const cs = conjuncts.filter((c, k) => find(varsOf[k][0]) === r)
+        return { pos, body: cs.length === 1 ? cs[0] : { t: 'and', args: cs }, inner: inner.filter(x => find(x.id) === r) }
+      })
+    }
+    // The keys a closure's step graph reaches from the node from (in one step
+    // or more; with star also from itself). A product of parts (adj.factors)
+    // is followed part by part, n steps in every part at once: the nodes each
+    // part reaches in exactly n steps, until those sets repeat.
+    const reaches = new WeakMap()
+    const tcReach = (adj, from, star) => {
+      if (!reaches.has(adj)) reaches.set(adj, new Map())
+      const memo = reaches.get(adj), mk = `${star ? 1 : 0}${from}`
+      if (!memo.has(mk)) memo.set(mk, reachOf(adj, from, star))
+      return memo.get(mk)
+    }
+    const reachOf = (adj, from, star) => {
+      const reach = new Set(star ? [from] : [])
+      if (!adj.factors) {
+        const todo = [from], visited = new Set([from])
+        while (todo.length) for (const k of adj.get(todo.pop()) ?? []) { reach.add(k); if (!visited.has(k)) { visited.add(k); todo.push(k) } }
+        return reach
+      }
+      const keys = JSON.parse(from)
+      const partKey = (pos, ks) => (pos.length === 1 ? ks[pos[0]] : JSON.stringify(pos.map(i => ks[i])))
+      let cur = adj.factors.map(f => [partKey(f.pos, keys)])
+      const seen = new Set()
+      for (;;) {
+        cur = adj.factors.map((f, j) => [...new Set(cur[j].flatMap(k => f.adj.get(k) ?? []))].sort())
+        if (cur.some(c => !c.length)) return reach
+        const state = JSON.stringify(cur)
+        if (seen.has(state)) return reach
+        seen.add(state)
+        let tuples = [new Array(keys.length)]
+        adj.factors.forEach((f, j) => {
+          tuples = tuples.flatMap(t => cur[j].map(k => {
+            const u = t.slice()
+            const ks = f.pos.length === 1 ? [k] : JSON.parse(k)
+            f.pos.forEach((i, m) => { u[i] = ks[m] })
+            return u
+          }))
+        })
+        for (const t of tuples) reach.add(JSON.stringify(t))
+      }
+    }
+    // The objects of a node of a closure's step graph (undefined when the
+    // node is in none of its steps).
+    const tcObjs = (adj, key) => {
+      if (!adj.factors) return adj.objs.get(key)
+      const keys = JSON.parse(key)
+      const out = new Array(keys.length)
+      for (const f of adj.factors) {
+        const o = f.adj.objs.get(f.pos.length === 1 ? keys[f.pos[0]] : JSON.stringify(f.pos.map(i => keys[i])))
+        if (!o) return undefined
+        f.pos.forEach((i, m) => { out[i] = o[m] })
+      }
+      return out
+    }
+    // The number of nodes of a closure's step graph with a step from them.
+    const tcNodes = (adj) => (adj.factors ? adj.factors.reduce((a, f) => a * f.adj.size, 1) : adj.size)
+    // The nodes of a closure's step graph with a step from them.
+    const tcStarts = (adj) => {
+      if (!adj.factors) return [...adj.keys()]
+      let tuples = [[]]
+      for (const f of adj.factors) {
+        tuples = tuples.flatMap(t => [...f.adj.keys()].map(k => [...t, [f.pos, f.pos.length === 1 ? [k] : JSON.parse(k)]]))
+      }
+      return tuples.map(parts => {
+        const u = []
+        for (const [pos, ks] of parts) pos.forEach((i, m) => { u[i] = ks[m] })
+        return JSON.stringify(u)
+      })
     }
     const tupleKeys = (factId) => {
       const r = factTuples(factId)
@@ -399,6 +505,7 @@ export function makePopulationEvaluator(rawData) {
           const from = tcKey(ss, env), to = tcKey(ts, env)
           if (n.star && from === to) return true
           const adj = tcSteps(n, env)
+          if (adj.factors) return tcReach(adj, from, false).has(to)
           const seen = new Set([from]), todo = [from]
           while (todo.length) {
             for (const k of adj.get(todo.pop()) ?? []) {
@@ -515,13 +622,14 @@ export function makePopulationEvaluator(rawData) {
           const k = JSON.stringify(project.map(id => env.get(id)?.key))
           if (seen.has(k)) return
           seen.add(k)
-          out.push(env)
+          out.push(new Map(env))
           return
         }
+        // (One binding, its variables set in turn: a copy is made only of a
+        // binding that is an answer.)
         for (const e of parts[i].envs) {
-          const inner = new Map(env)
-          for (const id of parts[i].ids) inner.set(id, e.get(id))
-          combine(i + 1, inner)
+          for (const id of parts[i].ids) env.set(id, e.get(id))
+          combine(i + 1, env)
         }
       }
       combine(0, new Map(env0))
@@ -542,6 +650,11 @@ export function makePopulationEvaluator(rawData) {
       const { s: ss, t: ts } = tcParts(n)
       const adj = tcSteps(n, env0)
       if (state.failure) return []
+      // A large graph whose ends the rule's facts bind anyway (a closure over
+      // pairs may have hundreds of thousands of pairs of nodes, the facts a
+      // few rows): solved from the facts, the closure tested as a condition.
+      const inFacts = new Set(conjuncts.filter(c => c.t === 'fact').flatMap(c => c.args))
+      if (n.args.every(id => inFacts.has(id)) && tcNodes(adj) > 1000) return null
       // The objects of a node as values of the variables ids, or null when
       // one is not of its variable's type.
       const asVars = (ids, objs) => {
@@ -554,7 +667,7 @@ export function makePopulationEvaluator(rawData) {
         }
         return out
       }
-      const starts = new Map([...adj.keys()].map(k => [k, adj.objs.get(k)]))
+      const starts = new Map(tcStarts(adj).map(k => [k, tcObjs(adj, k)]))
       if (n.star) {
         // (Every tuple of the ends' types reaches itself.)
         let tuples = [[]]
@@ -567,11 +680,10 @@ export function makePopulationEvaluator(rawData) {
       for (const [from, objs] of starts) {
         const sv = asVars(ss, objs)
         if (!sv) continue
-        const reach = new Set(n.star ? [from] : [])
-        const todo = [from], visited = new Set([from])
-        while (todo.length) for (const k of adj.get(todo.pop()) ?? []) { reach.add(k); if (!visited.has(k)) { visited.add(k); todo.push(k) } }
+        const reach = tcReach(adj, from, n.star)
         for (const to of reach) {
-          const tv = asVars(ts, to === from && !adj.objs.has(to) ? objs : adj.objs.get(to))
+          const tobjs = tcObjs(adj, to)
+          const tv = asVars(ts, to === from && !tobjs ? objs : tobjs)
           if (!tv) continue
           const env = new Map(env0)
           ss.forEach((id, i) => env.set(id, sv[i]))
@@ -1167,15 +1279,17 @@ export function derivedInOwnCells(data, id) {
 // types, for population validation.
 // report, if given, collects what could not be computed: report.errors
 // (element id → message) and report.failures (fact id → [{ tuple, message }]).
-export function withDerivedPopulations(data, report = null) {
-  const derivedTypes = (data.objectTypes ?? []).filter(o => o.derivation === 'derived')
-  const derivedFacts = (data.facts ?? []).filter(f => f.derivation === 'derived')
+// With only (a set of ids), just those derived elements (what they read is
+// still derived as far as needed).
+export function withDerivedPopulations(data, report = null, { only = null } = {}) {
+  const derivedTypes = (data.objectTypes ?? []).filter(o => o.derivation === 'derived' && (!only || only.has(o.id)))
+  const derivedFacts = (data.facts ?? []).filter(f => f.derivation === 'derived' && (!only || only.has(f.id)))
   if (!derivedTypes.length && !derivedFacts.length) return data
   const T = ownIdentified(data)
   if (T) {
     // On the copy, then back: the derived elements' populations (and the
     // value types computed values join) in the own cells.
-    const r = withDerivedPopulations(T.state, report)
+    const r = withDerivedPopulations(T.state, report, { only })
     const b = T.back(r)
     const base = canonicalizePopulationData(data)
     const values = new Set((data.objectTypes ?? []).filter(o => o.kind === 'value').map(o => o.id))

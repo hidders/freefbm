@@ -111,13 +111,23 @@ function matchSide(side, ev, limit = 100000, players = new Map()) {
 
   // Yields [env, y] for each way atoms hold, extending env (varId → cell) and
   // y (name → value | null). Atoms are taken cheapest first.
-  function* solve(atoms, vars, env, y) {
+  // What is matched is the frontier assignments y only: a state seen before
+  // (the same atoms left, the same values of the variables they name, the
+  // same y) gives nothing new (memo, per enumeration that runs to its end),
+  // so a join through rows that multiply on a broken key follows each value
+  // once.
+  function* solve(atoms, vars, env, y, memo = new Set()) {
     if (!atoms.length) {
-      const free = vars.find(v => !env.has(v.id))
-      if (!free) { yield [env, y]; return }
-      // A variable no atom binds ranges over its type.
-      for (const cell of domain(free.typeId)) yield* solve(atoms, vars, new Map(env).set(free.id, cell), y)
+      // A variable no atom binds ranges over its type: y is the same for
+      // each of its instances.
+      if (vars.every(v => env.has(v.id) || domain(v.typeId).length)) yield [env, y]
       return
+    }
+    {
+      const named = new Set(atoms.flatMap(namesOf))
+      const k = `${atoms.map(atomId).join(',')}|${[...named].map(id => (env.has(id) ? keyOf(env.get(id)) : '')).join('\u0001')}|${JSON.stringify(Object.keys(y).sort().map(n => [n, y[n]]))}`
+      if (memo.has(k)) return
+      memo.add(k)
     }
     let best = -1, bestScore = Infinity
     atoms.forEach((a, i) => {
@@ -130,15 +140,15 @@ function matchSide(side, ev, limit = 100000, players = new Map()) {
       // Only atoms waiting on an unbound variable: enumerate one.
       const v = waitingVar(a, env, vars)
       if (!v) return
-      for (const cell of domain(v.typeId)) yield* solve(atoms, vars, new Map(env).set(v.id, cell), y)
+      for (const cell of domain(v.typeId)) yield* solve(atoms, vars, new Map(env).set(v.id, cell), y, memo)
       return
     }
     switch (a.t) {
       case 'type': {
         if (env.has(a.arg)) {
           const k = keyOf(env.get(a.arg))
-          if (domainKeys(a.typeId).has(k)) yield* solve(rest, vars, env, y)
-        } else for (const cell of domain(a.typeId)) yield* solve(rest, vars, new Map(env).set(a.arg, cell), y)
+          if (domainKeys(a.typeId).has(k)) yield* solve(rest, vars, env, y, memo)
+        } else for (const cell of domain(a.typeId)) yield* solve(rest, vars, new Map(env).set(a.arg, cell), y, memo)
         return
       }
       case 'fact': {
@@ -160,23 +170,23 @@ function matchSide(side, ev, limit = 100000, players = new Map()) {
               else next.set(id, t[i])
             }
           })
-          if (ok) yield* solve(rest, vars, next, y)
+          if (ok) yield* solve(rest, vars, next, y, memo)
         }
         return
       }
       case 'bind': {
         if (env.has(a.v)) {
           const val = valueOf(env.get(a.v))
-          if (a.y in y) { if (y[a.y] === val) yield* solve(rest, vars, env, y) }
-          else yield* solve(rest, vars, env, { ...y, [a.y]: val })
+          if (a.y in y) { if (y[a.y] === val) yield* solve(rest, vars, env, y, memo) }
+          else yield* solve(rest, vars, env, { ...y, [a.y]: val }, memo)
         } else if (y[a.y] != null) {
-          yield* solve(rest, vars, new Map(env).set(a.v, y[a.y]), y)
+          yield* solve(rest, vars, new Map(env).set(a.v, y[a.y]), y, memo)
         }
         return
       }
       case 'const': {
-        if (!env.has(a.v)) yield* solve(rest, vars, new Map(env).set(a.v, constValue(a.text)), y)
-        else if (valueOf(env.get(a.v)) === constValue(a.text)) yield* solve(rest, vars, env, y)
+        if (!env.has(a.v)) yield* solve(rest, vars, new Map(env).set(a.v, constValue(a.text)), y, memo)
+        else if (valueOf(env.get(a.v)) === constValue(a.text)) yield* solve(rest, vars, env, y, memo)
         return
       }
       case 'opt': {
@@ -187,21 +197,35 @@ function matchSide(side, ev, limit = 100000, players = new Map()) {
           if (vals.size > 50) break
         }
         if (a.y in y) {
-          if (vals.has(y[a.y]) || (y[a.y] === null && !vals.size)) yield* solve(rest, vars, env, y)
+          if (vals.has(y[a.y]) || (y[a.y] === null && !vals.size)) yield* solve(rest, vars, env, y, memo)
           return
         }
-        if (!vals.size) yield* solve(rest, vars, env, { ...y, [a.y]: null })
-        else for (const val of vals) yield* solve(rest, vars, env, { ...y, [a.y]: val })
+        if (!vals.size) yield* solve(rest, vars, env, { ...y, [a.y]: null }, memo)
+        else for (const val of vals) yield* solve(rest, vars, env, { ...y, [a.y]: val }, memo)
         return
       }
       case 'not': {
         const it = solve(a.atoms ?? [], [...vars, ...(a.vars ?? [])], env, y)
-        if (it.next().done) yield* solve(rest, vars, env, y)
+        if (it.next().done) yield* solve(rest, vars, env, y, memo)
         return
       }
       default:
-        yield* solve(rest, vars, env, y)
+        yield* solve(rest, vars, env, y, memo)
     }
+  }
+  // An atom's number, and the variables it names (inside an optional or
+  // negated part too).
+  const atomIds = new WeakMap()
+  let atomCount = 0
+  const atomId = (a) => { if (!atomIds.has(a)) atomIds.set(a, atomCount++); return atomIds.get(a) }
+  const names = new WeakMap()
+  const namesOf = (a) => {
+    if (!names.has(a)) {
+      const out = a.t === 'fact' ? a.args.filter(id => id != null) : a.t === 'type' ? [a.arg] : a.t === 'bind' || a.t === 'const' ? [a.v]
+        : a.t === 'opt' || a.t === 'not' ? (a.atoms ?? []).flatMap(namesOf) : []
+      names.set(a, out)
+    }
+    return names.get(a)
   }
   // Lower is cheaper; ≥ 50 means it waits for a variable.
   function score(a, env, y) {
@@ -684,9 +708,11 @@ export function executeRun(prep, pops, { limit, fresh = null } = {}) {
   const pop = { types: new Map(), facts: new Map(), inventKeys: prep.inventKeys, fresh }
   const log = []
   const matches = new Map()
+  let truncated = false
   for (const r of prep.rules) {
     if (r.skipped) continue
     const m = matchSide(r.fromSide, ev, limit, prep.players)
+    if (m.truncated) truncated = true
     for (const e of m.errors) log.push({ level: 'error', text: `${r.name}: ${e}` })
     if (m.truncated) log.push({ level: 'warning', text: `${r.name}: stopped after ${m.tuples.length} matches` })
     const unknown = new Map()
@@ -751,7 +777,7 @@ export function executeRun(prep, pops, { limit, fresh = null } = {}) {
     const add = populations[id].filter(c => typeof c === 'string' && !have.has(JSON.stringify(c)))
     if (add.length) populations[vt] = [...(populations[vt] ?? []), ...add]
   }
-  return { populations, factPopulations, nestedEntityMappings, matches, invented, log }
+  return { populations, factPopulations, nestedEntityMappings, matches, invented, log, ...(truncated ? { truncated } : {}) }
 }
 
 // An invented ⟨values⟩ for an entity that another rule built with its real
