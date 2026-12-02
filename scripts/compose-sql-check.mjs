@@ -218,15 +218,28 @@ function verify(input, label, ex, last) {
     // that key too.)
     const fk = model.fks.find(f => f.from.length === 1 && f.from[0] === c && generatedKey(f.toTable) && f.to[0] === f.toTable.pk[0])
       ?? (() => { const to = model.tables.find(t => generatedKey(t) && t.pk[0] !== c && c.vt && t.pk[0].vt === c.vt); return to && { toTable: to, to: to.pk } })()
-    const nat = fk && natural(fk.toTable)
-    if (!nat || depth > 6) return `${ref}::text`
+    if (!fk || depth > 6) return `${ref}::text`
+    const nat = natural(fk.toTable)
     const a = `n${depth}`
-    return `(SELECT concat_ws('|', ${nat.map(n => valueOf(sch, n, `${a}.${qi(n.name)}`, depth + 1)).join(', ')}) FROM ${sch}.${qi(fk.toTable.name)} ${a} WHERE ${a}.${qi(fk.to[0].name)} = ${ref})`
+    if (nat) return `(SELECT concat_ws('|', ${nat.map(n => valueOf(sch, n, `${a}.${qi(n.name)}`, depth + 1)).join(', ')}) FROM ${sch}.${qi(fk.toTable.name)} ${a} WHERE ${a}.${qi(fk.to[0].name)} = ${ref})`
+    // Without a natural key, a row is what it and the rows keyed by its key
+    // say (its other columns, and those of tables whose key refers to it).
+    return `(${signature(sch, fk.toTable, ref, depth + 1)})`
+  }
+  const signature = (sch, t, ref, depth) => {
+    const a = `s${depth}`
+    const own = t.columns.filter(c => c !== t.pk[0]).map(c => valueOf(sch, c, `${a}.${qi(c.name)}`, depth + 1))
+    const ext = model.tables.filter(u => u !== t && u.pk?.length === 1 && model.fks.some(f => f.from.length === 1 && f.from[0] === u.pk[0] && f.toTable === t))
+      .flatMap(u => u.columns.filter(c => c !== u.pk[0]).map(c => `(SELECT ${valueOf(sch, c, `e.${qi(c.name)}`, depth + 1)} FROM ${sch}.${qi(u.name)} e WHERE e.${qi(u.pk[0].name)} = ${ref})`))
+    return `SELECT concat_ws('|', ${[...own, ...ext].join(', ') || "''"}) FROM ${sch}.${qi(t.name)} ${a} WHERE ${a}.${qi(t.pk[0].name)} = ${ref}`
   }
   let bad = 0, total = 0
   for (const t of model.tables) {
     const cols = t.columns.filter(c => !(generatedKey(t) && c === t.pk[0]))
-    const q = (sch) => `SELECT ${cols.map(c => valueOf(sch, c, `r.${qi(c.name)}`)).join(', ') || '1'} FROM ${sch}.${qi(t.name)} r`
+    // (A generated key that no natural key finds is read through the rows
+    // keyed by it, the tables split off from this one.)
+    const own = generatedKey(t) && !natural(t) ? [`(${signature('SCH', t, `r.${qi(t.pk[0].name)}`, 0)})`] : []
+    const q = (sch) => `SELECT ${[...own.map(x => x.replaceAll('SCH', sch)), ...cols.map(c => valueOf(sch, c, `r.${qi(c.name)}`))].join(', ') || '1'} FROM ${sch}.${qi(t.name)} r`
     const diff = psql(`SELECT count(*) FROM ((${q('dst')} EXCEPT ALL ${q('exp')}) UNION ALL (${q('exp')} EXCEPT ALL ${q('dst')})) d; SELECT count(*) FROM dst.${qi(t.name)};`, ['-A', '-t'])
     if (!diff.ok) { check(false, `${name}: ${t.name}: ${diff.err.trim()}`); bad++; continue }
     const [d, n] = diff.out.trim().split('\n')
