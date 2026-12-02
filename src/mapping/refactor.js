@@ -33,9 +33,13 @@ export function cloneSchema(state, schemaId, name) {
   // Every id the parts define: elements, roles, constraints inside fact
   // types, table rules, occurrences.
   const idMap = new Map([[schemaId, schema.id]])
+  // (A rule's variable, { id, typeId }, is named within its rule only: its
+  // id, such as 't', is no element's and must not be renamed, else every
+  // node's 't' key would be.)
+  const isVariable = (x) => typeof x.typeId === 'string' && Object.keys(x).every(k => k === 'id' || k === 'typeId' || k === 'name')
   const collect = (x) => {
     if (Array.isArray(x)) { x.forEach(collect); return }
-    if (!x || typeof x !== 'object') return
+    if (!x || typeof x !== 'object' || isVariable(x)) return
     for (const [k, v] of Object.entries(x)) {
       if ((k === 'id' || k === 'mandatoryId') && typeof v === 'string' && !idMap.has(v)) idMap.set(v, uid())
       else if (v && typeof v === 'object') collect(v)

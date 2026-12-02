@@ -285,6 +285,22 @@ export function runView(state, view) {
       if (add.length) pops[vt.id] = [...(pops[vt.id] ?? []), ...add]
     })
   }
+  // So do the values the views' facts give to roles of value types.
+  for (const f of target.filter(x => factIds.has(x.id))) {
+    const tuples = done.factPopulations?.[f.id] ?? []
+    f.roles.forEach((role, i) => {
+      const vt = vs.objectTypes.find(x => x.id === role.objectTypeId)
+      if (vt?.kind !== 'value' || vt.schemaId !== view.targetSchemaId) return
+      const have = new Set((pops[vt.id] ?? []).map(x => JSON.stringify(x)))
+      const add = []
+      for (const t of tuples) {
+        const v = t[i]
+        if (v == null || have.has(JSON.stringify(v))) continue
+        have.add(JSON.stringify(v)); add.push(v)
+      }
+      if (add.length) pops[vt.id] = [...(pops[vt.id] ?? []), ...add]
+    })
+  }
   const populations = {}, factPopulations = {}, counts = []
   for (const x of target) {
     const isFact = factIds.has(x.id)

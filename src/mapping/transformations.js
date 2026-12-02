@@ -687,8 +687,8 @@ function addTable(api, S, name, near) {
 
 // A copy of column c (of the new version) in table tableId: the same value
 // type, NOT NULL, generation and value range.
-function copyColumn(api, S, tableId, c, { name = c.name, notNull = c.notNull } = {}) {
-  const f = addColumnTo(api, S, tableId, name, c.vt.id, { notNull, generated: c.generated })
+function copyColumn(api, S, tableId, c, { name = c.name, notNull = c.notNull, generated = c.generated } = {}) {
+  const f = addColumnTo(api, S, tableId, name, c.vt.id, { notNull, generated })
   const vr = c.fact.roles[c.v].valueRange
   if (vr?.length) api.setState(st => ({ facts: st.facts.map(x => (x.id === f ? { ...x, roles: x.roles.map((r, i) => (i === 1 ? { ...r, valueRange: vr } : r)) } : x)) }))
   return f
@@ -995,7 +995,8 @@ const toSubtypeTables = {
     const parts = [], rules = []
     for (const v of listValues(d)) {
       const uid2 = addTable(api, S, slug(v), tN.entity)
-      const ks = tN.pk.map(c => copyColumn(api, S, uid2, c, { notNull: true }))
+      // (Keys referring to T's rows: never generated themselves.)
+      const ks = tN.pk.map(c => copyColumn(api, S, uid2, c, { notNull: true, generated: false }))
       setPk(api, uid2, ks)
       const c2 = ctxOf(api, S)
       const u = c2.tableById.get(uid2)

@@ -174,15 +174,61 @@ function stepContext(state, step, slotMap, fresh) {
   const ends = stepEnds(state, step)
   const ctxTo = sideContext(state, ends.to)
   const els = { objectTypes: ctxTo.objectTypes, facts: ctxTo.facts, subtypes: ctxTo.subtypes, constraints: ctxTo.constraints }
-  const cx = { state, sm, ends, ctxTo, ctxFrom: sideContext(state, ends.from), els, isView: sm.isView }
+  const cx = { state, sm, ends, ctxTo, ctxFrom: sideContext(state, ends.from), els, isView: sm.isView, slotMap }
   // An instance of an entity type with a composite identifier is the list of
   // its key values (its type's key leaves, in order): a variable of such a
   // type stands for variables of those values, its slots, made once per
   // composition (slotMap). Other variables are their own one slot.
+  //
+  // A generated key that no rule of a two-way step gives a value is one a
+  // run invents: it stands for the natural key of its row (the database
+  // makes its own, found by that key), so a row of its table, and a value
+  // of the key, is the list of the natural key's values.
+  const toModel = !sm.isView && state.schemas?.find(x => x.id === ends.to)?.profile === 'relational' ? relationalModel(state, ends.to) : null
+  const toSide = step.direction === 'backward' ? 'source' : 'target'
+  const expanded = sm.isView ? [] : sm.m.rules.map(rule => {
+    let ex
+    try { ex = expandSide(asSide(rule[toSide]), ctxTo) } catch { return null }
+    const binds = new Map(), consts = new Map()
+    for (const a of ex.atoms) {
+      if (a.t === 'bind') binds.set(a.v, a.y)
+      if (a.t === 'const') consts.set(a.v, String(a.text ?? '').trim().replace(/^'(.*)'$/s, '$1'))
+    }
+    return { rule, ex, facts: ex.atoms.filter(a => a.t === 'fact'), binds, consts }
+  }).filter(Boolean)
+  const inventedPk = new Map()   // factId → col
+  for (const t of toModel?.tables ?? []) {
+    const col = t.pk?.length === 1 && t.pk[0].generated ? t.pk[0] : null
+    if (!col || expanded.some(({ facts, binds, consts }) => facts.some(a => a.factId === col.fact.id && (binds.has(a.args[col.v]) || consts.has(a.args[col.v]))))) continue
+    inventedPk.set(col.fact.id, col)
+  }
+  cx.inventedTypes = new Set([...inventedPk.values()].map(col => col.vt?.id).filter(Boolean))
+  const standsFor = new Map()    // typeId → natural key columns
+  for (const col of inventedPk.values()) {
+    const nat = naturalKey(col.table)
+    if (!nat) continue
+    standsFor.set(col.table.id, nat)
+    if (col.vt) standsFor.set(col.vt.id, nat)
+  }
   const leaves = new Map()
   const leavesOf = (typeId) => {
-    if (!leaves.has(typeId)) leaves.set(typeId, keyLeaves(typeId, ctxTo, els))
+    if (!leaves.has(typeId)) {
+      leaves.set(typeId, null)
+      const nat = standsFor.get(typeId)
+      let out
+      if (nat) out = nat.map(c => leavesOf(c.vt?.id))
+      else if (standsFor.size && ctxTo.otById.get(typeId)?.kind === 'entity') out = schemeParts(typeId, ctxTo, els)?.map(p => leavesOf(p.player)) ?? [null]
+      else out = [keyLeaves(typeId, ctxTo, els)]
+      leaves.set(typeId, out.some(x => !x) ? null : out.flat())
+    }
     return leaves.get(typeId)
+  }
+  // The parts of a type's identifier, with the key leaves each gives.
+  const partsOf = (typeId) => {
+    const ps = schemeParts(typeId, ctxTo, els)
+    if (!ps || !standsFor.size) return ps
+    let from = 0
+    return ps.map(p => { const n = leavesOf(p.player)?.length ?? 1; const o = { ...p, from, n }; from += n; return o })
   }
   cx.composite = (typeId) => (leavesOf(typeId)?.length ?? 0) > 1
   // [{ id, typeId }] or null for a variable that is its own slot.
@@ -201,9 +247,11 @@ function stepContext(state, step, slotMap, fresh) {
     if (idents.has(factId)) return idents.get(factId)
     const f = ctxTo.factById.get(factId)
     let out = null
+    const inv = inventedPk.get(factId)
+    if (inv && standsFor.has(inv.table.id)) out = { e: inv.t, v: inv.v, player: inv.table.id, from: 0, n: leavesOf(inv.table.id)?.length ?? 0, part: inv.vt?.id }
     for (let e = 0; f && f.roles.length === 2 && e < 2 && !out; e++) {
       const player = f.roles[e].objectTypeId
-      const p = schemeParts(player, ctxTo, els)?.find(x => x.factId === f.id && x.entityRoleIndex === e)
+      const p = partsOf(player)?.find(x => x.factId === f.id && x.entityRoleIndex === e)
       if (!p) continue
       if (!leavesOf(player)?.length) out = { composite: ctxTo.otById.get(player)?.name ?? 'an entity type' }
       else out = { e, v: p.roleIndex, player, from: p.from, n: p.n, part: p.player }
@@ -234,11 +282,63 @@ function stepContext(state, step, slotMap, fresh) {
     cx.toSide = back ? 'source' : 'target'
     cx.fromSide = back ? 'target' : 'source'
     cx.atomics = atomicRules(sm.m, cx.toSide, ctxTo, els)
+    // What each rule's side in the schema the step ends in builds: its
+    // fact atoms (outside optional parts and negations) and variables, each
+    // argument given by key leaves ({ y } or { c }) when it can be.
+    const built = expanded.map(({ rule, ex, facts, binds, consts }) => {
+      const types = new Map(ex.vars.map(v => [v.id, v.typeId]))
+      const memo = new Map()
+      const keyOf = (id, depth = 0) => {
+        if (memo.has(id)) return memo.get(id)
+        let out = null
+        // A key the run invents stands for the natural key of its row (the
+        // database makes its own, found by that key).
+        const generatedPk = (factId) => (standsFor.has(inventedPk.get(factId)?.table.id) ? inventedPk.get(factId) : null)
+        const naturalOf = (col, row, depth) => {
+          const parts = []
+          for (const c of standsFor.get(col.table.id)) {
+            const a = facts.find(x => x.factId === c.fact.id && x.args[c.t] === row)
+            const sub = a && keyOf(a.args[c.v], depth + 1)
+            if (!sub) return null
+            parts.push(...sub)
+          }
+          return parts
+        }
+        const gen = !binds.has(id) && !consts.has(id) && facts.find(a => generatedPk(a.factId)?.v !== undefined && a.args[generatedPk(a.factId).v] === id)
+        if (binds.has(id)) out = [{ y: binds.get(id) }]
+        else if (consts.has(id)) out = [{ c: consts.get(id) }]
+        else if (gen && depth < 6) {
+          const col = generatedPk(gen.factId)
+          out = naturalOf(col, gen.args[col.t], depth)
+        } else if (depth < 6) {
+          const parts = schemeParts(types.get(id), ctxTo, els)
+          if (parts) {
+            out = []
+            for (const p of parts) {
+              const a = facts.find(x => x.factId === p.factId && x.args[p.entityRoleIndex] === id && x.args[p.roleIndex])
+              const pk = !a && generatedPk(p.factId)
+              const sub = a ? keyOf(a.args[p.roleIndex], depth + 1) : pk ? naturalOf(pk, id, depth) : null
+              if (!sub) { out = null; break }
+              out.push(...sub)
+            }
+          }
+        }
+        memo.set(id, out)
+        return out
+      }
+      return { rule, ex, facts, keyOf }
+    })
+    cx.building = (factId) => built.flatMap(({ rule, facts, keyOf }) => facts.filter(a => a.factId === factId).map(a => ({ rule, roles: a.args.map(u => (u ? keyOf(u) : null)) })))
+      .filter(x => x.roles.every(Boolean))
+    cx.buildingType = (typeId) => built.flatMap(({ rule, ex, keyOf }) => ex.vars.filter(v => subOf(cx, v.typeId, typeId)).map(v => ({ rule, atomic: { key: keyOf(v.id) } })))
+      .filter(x => x.atomic.key)
   }
   return cx
 }
 
 const subOf = (cx, sub, sup) => sub === sup || cx.ctxTo.subtypes.some(st => st.subId === sub && subOf(cx, st.superId, sup))
+
+const oneOrUnion = (alts0) => { const alts = alts0.length > 1 ? pruneAlts(alts0) : alts0; if (process.env.CDBG && alts.length > 1) console.log('ALTS', alts0.length, alts.length, JSON.stringify(alts.map(a => a.atoms.map(x => x.factId ?? x.typeId ?? x.t)))); return alts.length === 1 ? { q: alts[0] } : { alts } }
 
 // One atom of the schema the step ends in, rewritten: { q } (a conjunction
 // to put in its place), { alts: [q] } (a union) or { none: true } (false).
@@ -274,13 +374,24 @@ function rewriteAtom(cx, a, fresh) {
       return { q: qq }
     }
     const entries = cx.atomics.facts.get(f.id) ?? []
-    if (!entries.length) return { none: true }
+    if (!entries.length) {
+      // No rule maps the fact type on its own: it holds where a rule that
+      // builds more builds it too (a run's population is what the rules
+      // build).
+      const alts = cx.building(f.id).map(({ rule, roles }) => {
+        const { q: qq, front } = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
+        roles.forEach((leaves, i) => leafAtoms(qq, front, cx.slots(a.args[i], f.roles[i].objectTypeId), leaves))
+        return qq
+      })
+      if (!alts.length) return { none: true }
+      return oneOrUnion(alts)
+    }
     const alts = entries.map(({ rule, atomic }) => {
       const { q: qq, front } = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
       atomic.roles.forEach((leaves, i) => leafAtoms(qq, front, cx.slots(a.args[i], f.roles[i].objectTypeId), leaves))
       return qq
     })
-    return alts.length === 1 ? { q: alts[0] } : { alts }
+    return oneOrUnion(alts)
   }
   if (a.t === 'type') {
     const t = ctxTo.otById.get(a.typeId)
@@ -322,21 +433,76 @@ function rewriteAtom(cx, a, fresh) {
         qq.atoms.push({ t: 'fact', factId: fact.id, args })
         return qq
       })
-      return alts.length === 1 ? { q: alts[0] } : { alts }
+      return oneOrUnion(alts)
     }
-    const entries = cx.atomics.types.get(t.id) ?? []
+    let entries = cx.atomics.types.get(t.id) ?? []
     if (!entries.length) {
       if (t.kind === 'value') return { q: newQ() }
-      return { none: true }
+      // Instances that rules building more build.
+      entries = cx.buildingType(t.id)
+      if (!entries.length) return { none: true }
     }
     const alts = entries.map(({ rule, atomic }) => {
       const { q: qq, front } = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
       leafAtoms(qq, front, cx.slots(a.arg, t.id), atomic.key)
       return qq
     })
-    return alts.length === 1 ? { q: alts[0] } : { alts }
+    return oneOrUnion(alts)
   }
   return fail(`a ${a.t} atom`)
+}
+
+// A union without the cases another case contains: a case B goes when a
+// case A maps into it (A's own variables onto B's terms, the variables they
+// share kept), since then every answer of B is one of A. Only conjunctions
+// of fact, type and ≈ atoms are compared.
+function homomorphic(a, b) {
+  const simple = (qq) => qq.atoms.every(x => x.t === 'fact' || x.t === 'type' || (x.t === 'vcmp' && x.op === '≈'))
+  if (!simple(a) || !simple(b)) return false
+  // (A variable no atom of A reads still says its type has an instance.)
+  const read = new Set(a.atoms.flatMap(x => (x.t === 'fact' ? x.args : x.t === 'type' ? [x.arg] : [])))
+  if ([...a.vars.keys()].some(x => !read.has(x))) return false
+  const h = new Map()
+  const term = (t) => (t.t === 'var' ? (a.vars.has(t.id) ? h.get(t.id) ?? null : t.id) : null)
+  const bind = (x, y, undo) => {
+    if (!a.vars.has(x)) return x === y
+    if (h.has(x)) return h.get(x) === y
+    h.set(x, y); undo.push(x); return true
+  }
+  const termEq = (s, t, undo) => {
+    if (s.t === 'const' || t.t === 'const') return s.t === 'const' && t.t === 'const' && s.text === t.text
+    if (s.t !== 'var' || t.t !== 'var') return false
+    return bind(s.id, t.id, undo)
+  }
+  const matches = (x, y, undo) => {
+    if (x.t !== y.t) return false
+    if (x.t === 'fact') return x.factId === y.factId && x.args.every((u, i) => bind(u, y.args[i], undo))
+    if (x.t === 'type') return x.typeId === y.typeId && bind(x.arg, y.arg, undo)
+    return (termEq(x.left, y.left, undo) && termEq(x.right, y.right, undo))
+  }
+  // ≈ between a variable and itself always holds.
+  const trivial = (x) => x.t === 'vcmp' && x.left.t === 'var' && x.right.t === 'var' && term(x.left) && term(x.left) === term(x.right)
+  const go = (i) => {
+    if (i === a.atoms.length) return true
+    const x = a.atoms[i]
+    const ys = x.t === 'vcmp' ? [...b.atoms, ...b.atoms.filter(y => y.t === 'vcmp').map(y => ({ ...y, left: y.right, right: y.left }))] : b.atoms
+    for (const y of ys) {
+      const undo = []
+      if (matches(x, y, undo) && go(i + 1)) return true
+      for (const u of undo) h.delete(u)
+    }
+    if (trivial(x)) return go(i + 1)
+    return false
+  }
+  return a.atoms.length <= 40 && b.atoms.length <= 60 && go(0)
+}
+function pruneAlts(alts) {
+  const out = []
+  alts.forEach((b, j) => {
+    const gone = alts.some((a, i) => i !== j && homomorphic(a, b) && (i < j || !homomorphic(b, a)))
+    if (!gone) out.push(b)
+  })
+  return out
 }
 
 // Whether an atom is about the schema the step ends in.
@@ -366,8 +532,16 @@ function rewrite(cx, q0, fresh, depth = 0) {
     const a = todo.shift()
     // Two such instances equal: their key values equal.
     if (a.t === 'vcmp' && a.op === '≈' && a.left.t === 'var' && a.right.t === 'var' && (slotMap(cx, a.left.id) || slotMap(cx, a.right.id))) {
-      const xs = cx.slots(a.left.id, null), ys = cx.slots(a.right.id, null)
-      if (xs.length !== ys.length) fail('two instances with identifiers of different lengths are compared')
+      let xs = cx.slots(a.left.id, null), ys = cx.slots(a.right.id, null)
+      // A value equal to a key a run invents is that key: it takes the
+      // key's slots (its natural key's values).
+      if (xs.length !== ys.length) {
+        const [one, other] = !slotMap(cx, a.left.id) ? [a.left.id, a.right.id] : !slotMap(cx, a.right.id) ? [a.right.id, a.left.id] : []
+        if (!one || !cx.slotMap.has(other)) fail('two instances with identifiers of different lengths are compared')
+        cx.slotMap.set(one, cx.slotMap.get(other))
+        cx.slotMap.adopted.add(one)
+        continue
+      }
       todo.unshift(...xs.map((x, j) => eqv(x, ys[j])))
       continue
     }
@@ -451,16 +625,23 @@ function simplifyQ(qq, outer, tables, outerKeys = new Map(), outerAtoms = new Se
     }
     // Rows of one table with the same key value.
     const keyOf = new Map(outerKeys)
+    // (A row's key: the values of all its key columns.)
+    const keyCols = new Map()   // row → Map(factId → value)
     for (const a of qq.atoms) {
       if (a.t !== 'fact') continue
       for (const t of tables.values()) {
-        const pk = t.pk?.length === 1 ? t.pk[0] : null
-        if (!pk || pk.fact.id !== a.factId) continue
-        const r = a.args[pk.t], k = find(a.args[pk.v])
-        const key = `${t.id}|${k}`
-        if (keyOf.has(key)) union(keyOf.get(key), r)
-        else keyOf.set(key, r)
+        const pk = t.pk?.find(c => c.fact.id === a.factId)
+        if (!pk) continue
+        const r = a.args[pk.t]
+        if (!keyCols.has(r)) keyCols.set(r, { t, vals: new Map() })
+        keyCols.get(r).vals.set(a.factId, a.args[pk.v])
       }
+    }
+    for (const [r, { t, vals }] of keyCols) {
+      if (!t.pk.every(c => vals.has(c.fact.id))) continue
+      const key = `${t.id}|${t.pk.map(c => find(vals.get(c.fact.id))).join('|')}`
+      if (keyOf.has(key)) union(keyOf.get(key), r)
+      else keyOf.set(key, r)
     }
     const sub = new Map()
     for (const x of new Set([...parent.keys()])) sub.set(x, find(x))
@@ -607,6 +788,13 @@ const readsTable = (e, t) => e.t === 'lookup' && (e.table === t || e.where.some(
 // The values (terms) an expression reads, in order: a term reads itself, a
 // lookup what its natural key reads.
 const leavesOf = (e) => (e.t === 'lookup' ? e.where.flatMap(w => leavesOf(w.expr)) : [e])
+// The column each of those values is compared with or goes into.
+const leafColumns = (e, col) => (e.t === 'lookup' ? e.where.flatMap(w => leafColumns(w.expr, w.col)) : [col])
+// A constant is text to PostgreSQL once it is in a union: an output that is
+// a constant is cast to the type of the column its value goes to.
+function typedConstants(sql, types) {
+  return sql.replace(/('(?:[^']|'')*') AS (\w+)/g, (m, lit, name) => (types.get(name) ? `CAST(${lit} AS ${types.get(name)}) AS ${name}` : m))
+}
 // An expression as SQL, its terms read as ref(i) in the order of leavesOf.
 function exprSql(e, ref, schema, at = { i: 0 }) {
   if (e.t !== 'lookup') return ref(at.i++)
@@ -616,7 +804,67 @@ function exprSql(e, ref, schema, at = { i: 0 }) {
 
 // [{ tableId, key: [term], cols: Map(factId → term), q, label }] over the
 // schema the last step starts from (views: may still name its target).
-function contributions(state, step, lastModel, fresh, notes, cx) {
+// A contribution whose values are keys a run invents in a schema in between
+// (read as the natural keys of their rows): its table's own generated key is
+// left to the database, and a column referring to a generated key looks the
+// row up by its natural key.
+function withInventedKeys(c, t, lastModel, slotMap) {
+  const isInvented = (e) => e?.t === 'var' && (e.inv || slotMap.adopted?.has(e.id))
+  if (![...c.given.values()].some(isInvented)) return c
+  // (A column of a generated key's value type without a foreign key holds
+  // that key too.)
+  const generatedRef = (col) => lastModel.fks.find(f => f.from.length === 1 && f.from[0] === col && f.toTable.pk?.length === 1 && f.to[0] === f.toTable.pk[0] && f.toTable.pk[0].generated)
+    ?? (() => {
+      const to = lastModel.tables.find(t2 => t2.pk?.length === 1 && t2.pk[0].generated && t2.pk[0] !== col && col.vt && t2.pk[0].vt === col.vt)
+      return to && { toTable: to, to: to.pk }
+    })()
+  // The values of columns from the natural key values, in order: a column
+  // referring to a generated key looks its row up by that row's natural key.
+  const fromLeaves = (cols, take, depth = 0) => cols.map(col => {
+    const fk = generatedRef(col)
+    const nat = fk && (naturalKey(fk.toTable) ?? fail(`${fk.toTable.name} has no natural key to find its rows by`))
+    if (!nat) return take()
+    if (depth > 6) fail('natural keys refer to each other in a cycle')
+    return { t: 'lookup', table: fk.toTable, col: fk.to[0], where: fromLeaves(nat, take, depth + 1).map((expr, i) => ({ col: nat[i], expr })) }
+  })
+  const leavesFor = (e, cols) => {
+    const xs = slotMap.get(e.id)?.map(x => x.id) ?? [e.id]
+    let i = 0
+    const out = fromLeaves(cols, () => (i < xs.length ? { t: 'var', id: xs[i++] } : fail('a key a run invents does not line up with the natural key')))
+    if (i !== xs.length) fail('a key a run invents does not line up with the natural key')
+    return out
+  }
+  const given = new Map()
+  for (const [fid, e] of c.given) {
+    if (!isInvented(e)) { given.set(fid, e); continue }
+    const col = lastModel.columnByFact.get(fid)
+    if (col.generated && t.pk?.length === 1 && t.pk[0] === col) {
+      // Its value is the row's natural key.
+      const nat = naturalKey(t) ?? fail(`${t.name} has no natural key to find its rows by`)
+      leavesFor(e, nat).forEach((x, i) => { if (!c.given.has(nat[i].fact.id)) given.set(nat[i].fact.id, x) })
+      continue
+    }
+    if (!generatedRef(col)) fail(`it gives ${t.name}.${col.name} a key a run invents`)
+    given.set(fid, leavesFor(e, [col])[0])
+  }
+  return { ...c, given }
+}
+
+// A view's values equal (≈) to a key the step before invents are such keys.
+function markInvented(qq, given, prev) {
+  if (!prev?.inventedTypes?.size) return given
+  const parent = new Map()
+  const find = (x) => { while (parent.has(x)) x = parent.get(x); return x }
+  for (const a of qq.atoms) {
+    if (a.t !== 'vcmp' || a.op !== '≈' || a.left.t !== 'var' || a.right.t !== 'var') continue
+    const x = find(a.left.id), y = find(a.right.id)
+    if (x !== y) parent.set(x, y)
+  }
+  const roots = new Set([...qq.vars].filter(([, typeId]) => prev.inventedTypes.has(typeId)).map(([id]) => find(id)))
+  return new Map([...given].map(([fid, e]) => [fid, e?.t === 'var' && roots.has(find(e.id)) ? { ...e, inv: true } : e]))
+}
+
+function contributions(state, step, lastModel, fresh, notes, cx, prev) {
   const sm = stepMapping(state, step)
   const ends = stepEnds(state, step)
   const ctxTo = sideContext(state, ends.to)
@@ -628,16 +876,32 @@ function contributions(state, step, lastModel, fresh, notes, cx) {
     const ctxFrom = sideContext(state, ends.from)
     for (const rule of sm.m.rules) {
       try {
-        const to = expandSide(asSide(rule[toSide]), ctxTo)
+        const to0 = expandSide(asSide(rule[toSide]), ctxTo)
+        // What the side builds: a negation builds nothing (it says a row is
+        // not there, which the rows the rules build give), and an optional
+        // part [$y](…) its row's columns, NULL where $y is.
+        const to = { vars: [...to0.vars], atoms: [] }
+        const flat = (atoms) => {
+          for (const a of atoms) {
+            if (a.t === 'not') continue
+            if (a.t === 'opt') { to.vars.push(...(a.vars ?? [])); flat(a.atoms ?? []); continue }
+            to.atoms.push(a)
+          }
+        }
+        flat(to0.atoms)
         const { q: qq, front } = sideQuery(expandSide(asSide(rule[fromSide]), ctxFrom), fresh)
+        // Values of keys the step before invents.
+        const inventedVars = new Set([...qq.vars].filter(([, typeId]) => prev?.inventedTypes?.has(typeId)).map(([id]) => id))
         const valueOf = (v) => {
           const b = to.atoms.find(a => a.t === 'bind' && a.v === v)
-          if (b) return { t: 'var', id: front.get(b.y) ?? fail(`it gives ${b.y} a value its other side does not read (a run invents it)`) }
+          if (b) {
+            const id = front.get(b.y) ?? fail(`it gives ${b.y} a value its other side does not read (a run invents it)`)
+            return inventedVars.has(id) ? { t: 'var', id, inv: true } : { t: 'var', id }
+          }
           const c = to.atoms.find(a => a.t === 'const' && a.v === v)
           if (c) return { t: 'const', text: String(c.text ?? '').trim().replace(/^'(.*)'$/s, '$1') }
           return null
         }
-        if (to.atoms.some(a => a.t === 'opt' || a.t === 'not')) fail('its side in the last schema has an optional part or a negation')
         const varType = new Map(to.vars.map(v => [v.id, v.typeId]))
         // The column atoms of each row variable: row → [{ col, arg }].
         const rowCols = new Map()
@@ -705,7 +969,7 @@ function contributions(state, step, lastModel, fresh, notes, cx) {
         addTree(qq, upgradeRule(r.rule), ren, fresh)
         // The key columns in the table's key order.
         const byFact = new Map(parts.map(p => [p.factId, { t: 'var', id: ren.get(p.id) }]))
-        out.push({ tableId: t.id, given: new Map(t.pk.map(c => [c.fact.id, byFact.get(c.fact.id) ?? fail(`the rows of ${t.name} are not given by its key`)])), q: qq, label: r.name || t.name })
+        out.push({ tableId: t.id, given: markInvented(qq, new Map(t.pk.map(c => [c.fact.id, byFact.get(c.fact.id) ?? fail(`the rows of ${t.name} are not given by its key`)])), prev), q: qq, label: r.name || t.name })
         continue
       }
       const col = lastModel.columnByFact.get(r.head.factId)
@@ -738,7 +1002,7 @@ function contributions(state, step, lastModel, fresh, notes, cx) {
           return { t: 'var', id: xs[p.from] }
         })
       }
-      out.push({ tableId: t.id, given: new Map([...t.pk.map((c, i) => [c.fact.id, key[i]]), [f.id, roleTerm(col.v)]]), q: qq, label: r.name || `${t.name}.${col.name}` })
+      out.push({ tableId: t.id, given: markInvented(qq, new Map([...t.pk.map((c, i) => [c.fact.id, key[i]]), [f.id, roleTerm(col.v)]]), prev), q: qq, label: r.name || `${t.name}.${col.name}` })
     } catch (e) {
       if (!(e instanceof ComposeError)) throw e
       notes.push(`A rule of ${sm.m.name} is left out: ${e.message}.`)
@@ -782,8 +1046,9 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
     const lastModel = relationalModel(state, last)
     const lastStep = steps.length - 1
     const slotMap = new Map()
+    slotMap.adopted = new Set()
     const cxs = steps.map(s => stepContext(state, s, slotMap, fresh))
-    const contribs = contributions(state, steps[lastStep], lastModel, fresh, notes, cxs[lastStep])
+    const contribs = contributions(state, steps[lastStep], lastModel, fresh, notes, cxs[lastStep], cxs[lastStep - 1])
 
     // Each contribution, unfolded to the first schema: [q].
     const unfold = (c) => {
@@ -828,7 +1093,12 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
           continue
         }
         if (!qs.length) continue
-        unfolded.push({ c, qs })
+        // (A value that took a key's slots is only their name.)
+        for (const qq of qs) for (const id of slotMap.adopted) if (qq.vars.has(id) && !JSON.stringify(qq.atoms).includes(`"${id}"`)) qq.vars.delete(id)
+        try { unfolded.push({ c: withInventedKeys(c, t, lastModel, slotMap), qs }) } catch (e) {
+          if (!(e instanceof ComposeError)) throw e
+          notes.push(`${c.label} (rows of ${t.name}) is left out: ${e.message}.`)
+        }
       }
       // The rows are keyed by their primary key when every rule gives it,
       // else (a key the database generates) by their natural key.
@@ -847,7 +1117,8 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       }
       const keySelects = []
       const colSelects = new Map()   // factId → [select]
-      const computed = new Set()     // factIds given a constant or a computed value somewhere
+      const outTypes = new Map()     // output name → SQL type, for constants
+      const typeOfCol = (c) => typeSql(c?.vt?.datatypeAssignment, null)
       let keyNames = null
       for (const { c, qs } of unfolded) {
         const missing = keyCols.find(k => !c.given.has(k.fact.id))
@@ -855,7 +1126,8 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
         if (!keyCols.every(k => fits(k.fact.id, c.given.get(k.fact.id)))) { notes.push(`${c.label} (rows of ${t.name}) is left out: it gives the key of ${t.name} in another form than the other rules.`); continue }
         const keyLeaves = keyCols.flatMap(k => leavesOf(c.given.get(k.fact.id)))
         keyNames ??= keyLeaves.map((_, i) => `k${i + 1}`)
-        try { keySelects.push(...selects(c, qs, keyLeaves, keyNames)) } catch (e) {
+        keyCols.flatMap(k => leafColumns(c.given.get(k.fact.id), k)).forEach((col, i) => outTypes.set(keyNames[i], typeOfCol(col)))
+        try { keySelects.push(...selects(c, qs, keyLeaves, keyNames).map(x => typedConstants(x, outTypes))) } catch (e) {
           if (!(e instanceof ComposeError)) throw e
           notes.push(`${c.label} (rows of ${t.name}) is left out: ${e.message}.`)
           continue
@@ -866,10 +1138,10 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
           try {
             if (!fits(fid, expr)) fail('its rules give it in different forms')
             const vs = leavesOf(expr)
-            const s = selects(c, qs, [...keyLeaves, ...vs], [...keyNames, ...vs.map((_, i) => `v${i + 1}`)])
+            const colTypes = new Map([...outTypes, ...leafColumns(expr, col).map((x, i) => [`v${i + 1}`, typeOfCol(x)])])
+            const s = selects(c, qs, [...keyLeaves, ...vs], [...keyNames, ...vs.map((_, i) => `v${i + 1}`)]).map(x => typedConstants(x, colTypes))
             if (!colSelects.has(fid)) colSelects.set(fid, [])
             colSelects.get(fid).push(...s)
-            if (expr.t !== 'var' && expr.t !== 'lookup') computed.add(fid)
           } catch (e) {
             if (!(e instanceof ComposeError)) throw e
             notes.push(`${t.name}.${col?.name} from ${c.label} is left out: ${e.message}.`)
@@ -898,13 +1170,7 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       // table is looked up by that table's natural key.
       const at = { i: 0 }
       const keyValues = keyCols.map(k => exprSql(shape.get(k.fact.id), (i) => `k.${keyNames[i]}`, targetSchema, at))
-      // A constant is text to PostgreSQL once it is in a union: cast it to
-      // its column's type.
-      const colValue = (c, i) => {
-        const v = exprSql(shape.get(c.fact.id), (j) => `c${i + 1}.v${j + 1}`, targetSchema)
-        const ty = computed.has(c.fact.id) && typeSql(c.vt?.datatypeAssignment, null)
-        return ty ? `CAST(${v} AS ${ty})` : v
-      }
+      const colValue = (c, i) => exprSql(shape.get(c.fact.id), (j) => `c${i + 1}.v${j + 1}`, targetSchema)
       lines.push(`SELECT ${[...keyValues, ...cols.map(colValue)].join(', ')}`)
       lines.push(`FROM k${cols.map((c, i) => `\n  LEFT JOIN c${i + 1} ON ${on(`c${i + 1}`)}`).join('')};`, '')
       for (const c of later) {
