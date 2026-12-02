@@ -316,15 +316,16 @@ function specOnce(state, S, { surrogates = 'never', overrides = {} } = {}) {
   // Whether a view can list the instances of an entity type without a table
   // for a TC* end: they play stored roles besides their identification (the
   // type is not independent), each with a rule of its own (not in another
-  // type's identifier, unless that type has a table); through a mandatory one, the only one, or, at the
-  // top of the rule (not in a negation or an aggregate), a union of them.
-  const instancesListed = (E, top) => {
+  // type's identifier, unless that type has a table); through a mandatory
+  // one, the only one, or a union of them (in the part of the rule that
+  // holds the closure: the top, a negation or an aggregate).
+  const instancesListed = (E) => {
     const X = kr(E), own = new Set(X === E ? (partsOf(E) ?? []).map(p => `${p.factId}#${p.entityRi}`) : [])
     const roles = []
     for (const g of sc.facts) if (!g._link && g.derivation !== 'derived') g.roles.forEach((r, i) => { if (r.objectTypeId === E && !own.has(`${g.id}#${i}`)) roles.push({ g, r }) })
     // (A role in another type's identifier: that type's rows, when it has a table.)
     if (!roles.length || roles.some(x => ident.has(x.g.id) && !(x.g.roles.length === 2 && Tab.has(x.g.roles.find(r => r !== x.r)?.objectTypeId)))) return false
-    return roles.length === 1 || roles.some(x => x.r.mandatory) || top
+    return true
   }
   for (const f of placed) {
     if (f.derivation !== 'derived') continue
@@ -343,7 +344,7 @@ function specOnce(state, S, { surrogates = 'never', overrides = {} } = {}) {
       // (A TC* end over such a type needs its instances: a view lists them
       // when the rule binds the end in a fact atom outside the closure, else
       // through the roles its instances play, instancesListed; else no view.)
-      if (n.t === 'tc' && n.star && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)) && !boundOutside(f.derivationRule?.body, a) && !instancesListed(types.get(a), !deep))) noView.add(f.id)
+      if (n.t === 'tc' && n.star && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)) && !boundOutside(f.derivationRule?.body, a) && !instancesListed(types.get(a)))) noView.add(f.id)
       // (Nor one over a type with a composite identifier and no table: the
       // view's closure ranges over the rows of the type's table.)
       if (n.t === 'tc' && (n.vars ?? []).some(v => isEntity(v.typeId) && (leaves(v.typeId)?.length ?? 1) > 1 && !Tab.has(v.typeId))) noView.add(f.id)

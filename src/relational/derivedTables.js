@@ -84,6 +84,11 @@ export function checkTableRule(state, table, rule, ctx = sideContext(state, tabl
     // A $y of the query that the row does not give is only matched (a
     // projection), which is fine while columns are being added.
     const onlyQuery = /occurs in the source pattern only/.test(i.text)
+    // A $y bound only inside a negation and not in the row is the
+    // negation's own (a closure's end there, bound by the roles its objects
+    // play): NOT EXISTS reads it inside.
+    const negY = /\$(\S+) is bound only inside a negation/.exec(i.text)?.[1]
+    if (negY && !JSON.stringify(rule.head ?? {}).includes(`"${negY}"`)) continue
     const text = i.text.replace(/^Source: /, 'Query: ').replace(/^Target: /, 'Row: ')
       .replace('occurs in the source pattern only', 'is not in the row: add a column for it, or it is only matched').replace('occurs in the target pattern only', 'is not given by the query')
       .replace('the pattern is empty', 'no columns are given')
