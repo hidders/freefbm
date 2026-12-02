@@ -924,12 +924,16 @@ function naturalKey(t, given = () => true) {
 }
 // Whether an expression looks a row of table t up.
 const readsTable = (e, t) => e.t === 'lookup' && (e.table === t || e.where.some(w => readsTable(w.expr, t)))
+// A row of table t found in its key map (freefbm_map_<t>: the values a key
+// the chain invents stands for, k1…kn, and the key the database gives it).
+const mapLookup = (t, exprs) => ({ t: 'lookup', map: true, table: t, col: t.pk[0], where: exprs.map(expr => ({ col: null, expr })) })
+const mapName = (t) => q(`freefbm_map_${t.name}`)
 
 // The values (terms) an expression reads, in order: a term reads itself, a
 // lookup what its natural key reads.
 const leavesOf = (e) => (e.t === 'lookup' ? e.where.flatMap(w => leavesOf(w.expr)) : [e])
 // The column each of those values is compared with or goes into.
-const leafColumns = (e, col) => (e.t === 'lookup' ? e.where.flatMap(w => leafColumns(w.expr, w.col)) : [col])
+const leafColumns = (e, col) => (e.t === 'lookup' ? e.where.flatMap(w => leafColumns(w.expr, w.col)) : [col ?? null])
 // A constant is text to PostgreSQL once it is in a union: an output that is
 // a constant is cast to the type of the column its value goes to.
 function typedConstants(sql, types) {
@@ -938,6 +942,7 @@ function typedConstants(sql, types) {
 // An expression as SQL, its terms read as ref(i) in the order of leavesOf.
 function exprSql(e, ref, schema, at = { i: 0 }) {
   if (e.t !== 'lookup') return ref(at.i++)
+  if (e.map) return `(SELECT id FROM ${mapName(e.table)} WHERE ${e.where.map((w, i) => `k${i + 1} = ${exprSql(w.expr, ref, schema, at)}`).join(' AND ')})`
   const name = schema ? `${q(schema)}.${q(e.table.name)}` : q(e.table.name)
   return `(SELECT ${q(e.col.name)} FROM ${name} WHERE ${e.where.map(w => `${q(w.col.name)} = ${exprSql(w.expr, ref, schema, at)}`).join(' AND ')})`
 }
@@ -960,17 +965,33 @@ function withInventedKeys(c, t, lastModel, slotMap) {
     })()
   // The values of columns from the natural key values, in order: a column
   // referring to a generated key looks its row up by that row's natural key.
-  const fromLeaves = (cols, take, depth = 0) => cols.map(col => {
+  // A table without a natural key is found through its key map, by the
+  // values its key stands for: those the other columns leave (one such
+  // table among the columns at most).
+  const need = (cols, depth = 0) => cols.reduce((acc, col) => {
     const fk = generatedRef(col)
-    const nat = fk && (naturalKey(fk.toTable) ?? fail(`${fk.toTable.name} has no natural key to find its rows by`))
+    if (fk && !naturalKey(fk.toTable)) return { ...acc, maps: acc.maps + 1 }
+    const nat = fk && naturalKey(fk.toTable)
+    if (!nat || depth > 6) return { ...acc, fixed: acc.fixed + 1 }
+    const r = need(nat, depth + 1)
+    return { fixed: acc.fixed + r.fixed, maps: acc.maps + r.maps }
+  }, { fixed: 0, maps: 0 })
+  const fromLeaves = (cols, take, depth = 0, mapN = 0) => cols.map(col => {
+    const fk = generatedRef(col)
+    if (fk && !naturalKey(fk.toTable)) return mapLookup(fk.toTable, Array.from({ length: mapN }, take))
+    const nat = fk && naturalKey(fk.toTable)
     if (!nat) return take()
     if (depth > 6) fail('natural keys refer to each other in a cycle')
-    return { t: 'lookup', table: fk.toTable, col: fk.to[0], where: fromLeaves(nat, take, depth + 1).map((expr, i) => ({ col: nat[i], expr })) }
+    return { t: 'lookup', table: fk.toTable, col: fk.to[0], where: fromLeaves(nat, take, depth + 1, mapN).map((expr, i) => ({ col: nat[i], expr })) }
   })
   const leavesFor = (e, cols) => {
     const xs = slotMap.get(e.id)?.map(x => x.id) ?? [e.id]
+    const { fixed, maps } = need(cols)
+    if (maps > 1) fail('a natural key refers to two tables that have no natural key')
+    const mapN = xs.length - fixed
+    if (maps && mapN < 1) fail('a key a run invents does not line up with the natural key')
     let i = 0
-    const out = fromLeaves(cols, () => (i < xs.length ? { t: 'var', id: xs[i++] } : fail('a key a run invents does not line up with the natural key')))
+    const out = fromLeaves(cols, () => (i < xs.length ? { t: 'var', id: xs[i++] } : fail('a key a run invents does not line up with the natural key')), 0, mapN)
     if (i !== xs.length) fail('a key a run invents does not line up with the natural key')
     return out
   }
@@ -979,8 +1000,10 @@ function withInventedKeys(c, t, lastModel, slotMap) {
     if (!isInvented(e)) { given.set(fid, e); continue }
     const col = lastModel.columnByFact.get(fid)
     if (col.generated && t.pk?.length === 1 && t.pk[0] === col) {
-      // Its value is the row's natural key.
-      const nat = naturalKey(t) ?? fail(`${t.name} has no natural key to find its rows by`)
+      // Its value is the row's natural key, or without one the values it
+      // stands for, which its key map gives a key.
+      const nat = naturalKey(t)
+      if (!nat) { given.set(fid, mapLookup(t, (slotMap.get(e.id)?.map(x => x.id) ?? [e.id]).map(id => ({ t: 'var', id })))); continue }
       leavesFor(e, nat).forEach((x, i) => { if (!c.given.has(nat[i].fact.id)) given.set(nat[i].fact.id, x) })
       continue
     }
@@ -1284,7 +1307,7 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       const keySelects = []
       const colSelects = new Map()   // factId → [select]
       const outTypes = new Map()     // output name → SQL type, for constants
-      const typeOfCol = (c) => typeSql(c?.vt?.datatypeAssignment, null)
+      const typeOfCol = (c) => (c?.vt ? typeSql(c.vt.datatypeAssignment, null) : null)
       let keyNames = null
       for (const { c, qs, colQs } of unfolded) {
         const missing = keyCols.find(k => !c.given.has(k.fact.id))
@@ -1321,7 +1344,8 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       // A column that looks up a row of this table itself is set once its
       // rows are in (an UPDATE after the INSERT).
       const later = t.columns.filter(c => colSelects.has(c.fact.id) && readsTable(shape.get(c.fact.id), t))
-      if (keyCols.some(k => readsTable(shape.get(k.fact.id), t))) { notes.push(`${t.name} is left out: its natural key refers to ${t.name} itself.`); continue }
+      const ownMap = keyCols.length === 1 && shape.get(keyCols[0].fact.id)?.map && shape.get(keyCols[0].fact.id).table === t
+      if (!ownMap && keyCols.some(k => readsTable(shape.get(k.fact.id), t))) { notes.push(`${t.name} is left out: its natural key refers to ${t.name} itself.`); continue }
       const cols = t.columns.filter(c => colSelects.has(c.fact.id) && !later.includes(c))
       const target = [...keyCols, ...cols]
       const union = (ss) => pruneUnion([...new Set(ss)]).join('\nUNION\n')
@@ -1329,6 +1353,17 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       cols.forEach((c, i) => ctes.push(`c${i + 1} AS (\n${indent(union(colSelects.get(c.fact.id)))}\n)`))
       const on = (alias) => keyNames.map(k => `${alias}.${k} = k.${k}`).join(' AND ')
       lines.push(`-- ${name}: ${mine.length} rule${mine.length === 1 ? '' : 's'}`)
+      if (ownMap) {
+        // No natural key finds its rows: each gets a key from the
+        // database's sequence first, kept with the values it stands for.
+        const ks = keyNames.map((k, i) => `k${i + 1}`)
+        lines.push(`-- ${t.pk[0].name}: a key the chain invents and ${t.name} has no natural key for, so the keys are kept in ${mapName(t)}`)
+        lines.push(`CREATE TEMPORARY TABLE ${mapName(t)} ON COMMIT DROP AS`)
+        lines.push(`SELECT ${ks.map(k => `k.${k}`).join(', ')}, nextval(pg_get_serial_sequence('${full.replace(/'/g, "''")}', '${t.pk[0].name.replace(/'/g, "''")}')) AS id`)
+        lines.push(`FROM (
+${indent(union(keySelects))}
+) AS k;`, '')
+      }
       if (keyCols !== t.pk) lines.push(`-- ${t.pk.map(c => c.name).join(', ')} generated by the database; rows found by ${keyCols.map(c => c.name).join(', ')}`)
       lines.push(`INSERT INTO ${full} (${target.map(c => q(c.name)).join(', ')})`)
       lines.push(`WITH ${ctes.join(',\n')}`)
