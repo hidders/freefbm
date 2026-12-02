@@ -605,8 +605,13 @@ export function withPrimaryKey(state, table, columnFactIds) {
     if (!isCol.has(f.id)) return f
     const col = colOf.get(f.id)
     let { uniqueness = [], preferredUniqueness = [] } = f
+    const wasKey = preferredUniqueness.some(u => u.length === 1 && u[0] === col.v)
     preferredUniqueness = preferredUniqueness.filter(u => !(u.length === 1 && u[0] === col.v))
     const single = keys.length === 1 && keys[0] === f.id
+    // A column that was the key alone and is now part of a larger key: its
+    // value need not be unique any more (a split table's key grows column
+    // by column). A former key that is no key column stays UNIQUE.
+    if (wasKey && !single && keys.includes(f.id)) uniqueness = uniqueness.filter(u => !(u.roles?.length === 1 && u.roles[0] === col.v))
     if (single) {
       if (!uniqueness.some(u => u.roles?.length === 1 && u.roles[0] === col.v)) uniqueness = [...uniqueness, mkUniqueness([col.v])]
       preferredUniqueness = [...preferredUniqueness, [col.v]]

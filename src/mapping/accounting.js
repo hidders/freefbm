@@ -662,6 +662,26 @@ const POSITIVE_PART = new Set(['true', 'fact', 'type', 'exists', 'and', 'vcmp'])
 const positivePart = (n) => !!n && POSITIVE_PART.has(n.t) && (n.t !== 'vcmp' || n.op === '≈')
   && (n.t !== 'exists' || positivePart(n.body)) && (n.t !== 'and' || n.args.every(positivePart))
 const hasFormulaQueries = (c) => (c.queries ?? []).some(q => q && !q.atoms && q.body)
+// A disjunction with negated positive parts, (¬P1 ∧ ¬P2) ∨ … ∨ R, read as
+// implications (P1 → R, P2 → R): CHECK (a IS NULL AND b IS NULL OR a IS NOT
+// NULL AND b IS NOT NULL), all of a composite reference filled in or none,
+// asks for the other column once one is filled in. Other parts as they are.
+function asImplications(part) {
+  if (part?.t !== 'or') return [part]
+  const negOf = (n) => (n.t === 'not' && positivePart(n.arg) ? [n.arg]
+    : n.t === 'and' && n.args.every(a => a.t === 'not' && positivePart(a.arg)) ? n.args.map(a => a.arg) : null)
+  const negs = [], pos = []
+  for (const a of part.args) { const n = negOf(a); if (n) negs.push(n); else pos.push(a) }
+  if (!negs.length || !pos.length || !pos.every(positivePart)) return [part]
+  // (∧_k ∨_j P_kj) → R: one implication per choice of j for each k.
+  let lefts = [[]]
+  for (const ps of negs) {
+    lefts = lefts.flatMap(l => ps.map(p => [...l, p]))
+    if (lefts.length > 16) return [part]
+  }
+  const right = pos.length === 1 ? pos[0] : { t: 'or', args: pos }
+  return lefts.map(l => ({ t: 'implies', left: l.length === 1 ? l[0] : { t: 'and', args: l }, right }))
+}
 function tgdsOf(w) {
   if (w.tgds) return w.tgds
   const out = []
@@ -690,7 +710,7 @@ function tgdsOf(w) {
       else parts.push({ vars, part: n })
     }
     split(rule, [])
-    for (const { vars, part } of parts) {
+    for (const { vars, part: whole } of parts) for (const part of asImplications(whole)) {
       // L → R, L → R1 ∨ … ∨ Rn, or R1 ∨ … ∨ Rn (a choice of R).
       const left = part?.t === 'implies' ? part.left : { t: 'true' }
       const right = part?.t === 'implies' ? part.right : part
