@@ -12,7 +12,11 @@
 // as a further step. With --views, a view from the last schema to a copy of
 // it (each table's rows and columns by a rule, some tables only the rows
 // with a column filled in) is added as a further step.
-//   SURR=always PER=1 node scripts/compose-sql-check.mjs [--pg] [--transforms] [--views] [--only id,…] [--out DIR] [file.sql …]
+// With --mssql and --oracle, the same in SQL Server 2022 and Oracle 23 (the
+// script composed for that DBMS, the first schema's tables and rows exported
+// for it), in Docker containers named mssql and oracle (MSSQL_SA_PASSWORD,
+// ORACLE_PASSWORD; see the --help text).
+//   SURR=always PER=1 node scripts/compose-sql-check.mjs [--pg] [--mssql] [--oracle] [--transforms] [--views] [--only id,…] [--out DIR] [file.sql …]
 import { createServer } from 'vite'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -110,6 +114,13 @@ const AGG_TARGET = `CREATE TABLE course_stats (
 
 const args = process.argv.slice(2)
 const pg = args.includes('--pg')
+const dbms = ['mssql', 'oracle'].filter(d => args.includes(`--${d}`))
+if (args.includes('--help')) {
+  console.log(`--mssql: docker run -d --name mssql -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=… mcr.microsoft.com/mssql/server:2022-latest
+--oracle: docker run -d --name oracle -e ORACLE_PASSWORD=… gvenzl/oracle-free:23-slim
+(the passwords in MSSQL_SA_PASSWORD and ORACLE_PASSWORD here too)`)
+  process.exit(0)
+}
 const outAt = args.indexOf('--out')
 const outDir = outAt >= 0 ? args[outAt + 1] : null
 const transforms = args.includes('--transforms')
@@ -130,6 +141,9 @@ const { composeExchangeSql } = await load('/src/mapping/composeSql.js')
 const { runExchange, issueLines } = await load('/src/mapping/exchanges.js')
 const { exportPostgresDdl } = await load('/src/relational/ddlExport.js')
 const { populationSql } = await load('/src/relational/populationSql.js')
+const { exportSqlDdl } = await load('/src/relational/sqlExport.js')
+const { withDialect, quoteIdent } = await load('/src/relational/sqlNames.js')
+const { stepEnds } = await load('/src/mapping/exchanges.js')
 const { relationalModel } = await load('/src/relational/relationalModel.js')
 const { sideContext } = await load('/src/mapping/mapping.js')
 const { TRANSFORMATIONS } = await load('/src/mapping/transformations.js')
@@ -162,6 +176,128 @@ const psql = (sql, opts = []) => {
 }
 const inSchema = (name, sql) => `DROP SCHEMA IF EXISTS ${name} CASCADE; CREATE SCHEMA ${name}; SET search_path TO ${name};\n${sql}`
 
+// SQL Server and Oracle in Docker containers: three databases (SQL Server)
+// or users (Oracle) for the source, the composed script's target and the
+// rows FreeFBM expects.
+const DBMS = {
+  mssql: {
+    dialect: 'sqlserver', target: 'sqlserver', src: 'cs_src.dbo', dst: '',
+    run(db, sql, opts0 = []) {
+      const opts = Array.isArray(opts0) ? opts0 : []
+      const res = spawnSync('docker', ['exec', '-i', 'mssql', '/opt/mssql-tools18/bin/sqlcmd', '-S', 'localhost', '-U', 'sa', '-P', process.env.MSSQL_SA_PASSWORD ?? '', '-C', '-I', '-b', '-d', db, '-i', '/dev/stdin', ...opts],
+        { input: `SET NOCOUNT ON;\n${sql}`, encoding: 'utf8', maxBuffer: 1 << 28 })
+      const msgs = (res.stdout + res.stderr).split('\n').filter(l => /^Msg \d+/.test(l) || /^\s*\S/.test(l) && res.status !== 0)
+      return { ok: res.status === 0, out: res.stdout, err: msgs.slice(0, 4).join(' | ') }
+    },
+    reset() {
+      const r = this.run('master', ['cs_src', 'cs_dst', 'cs_exp'].map(d => `IF DB_ID(N'${d}') IS NOT NULL BEGIN ALTER DATABASE ${d} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ${d}; END;\nCREATE DATABASE ${d};`).join('\n'))
+      if (!r.ok) throw new Error(`SQL Server: ${r.err}`)
+    },
+    db: { src: 'cs_src', dst: 'cs_dst', exp: 'cs_exp' },
+    table: (sch, name) => `cs_${sch}.dbo.${name}`,
+    text: (x) => `CAST(${x} AS NVARCHAR(MAX))`,
+    join: (xs) => (xs.length > 1 ? `CONCAT_WS('|', ${xs.map(x => `COALESCE(${x}, '<null>')`).join(', ')})` : xs.length ? `COALESCE(${xs[0]}, '<null>')` : "''"),
+    rows(sch, query) {
+      const r = this.run(this.db[sch], query, ['-h', '-1', '-y', '8000'])
+      return r.ok ? { ok: true, rows: r.out.split('\n').map(l => l.trimEnd()).filter(l => l !== '') } : r
+    },
+  },
+  oracle: {
+    dialect: 'oracle', target: 'oracle', src: 'src', dst: '',
+    // (The composed script runs as dst itself: a private temporary table
+    // belongs to the user who makes it.)
+    run(user, sql, { login = false } = {}) {
+      const head = `SET DEFINE OFF\nSET SQLBLANKLINES ON\nSET HEADING OFF\nSET PAGESIZE 0\nSET FEEDBACK OFF\nSET LINESIZE 32767\nSET TRIMOUT ON\nSET LONG 1000000\nSET SERVEROUTPUT ON\nWHENEVER SQLERROR EXIT FAILURE ROLLBACK\n${user && !login ? `ALTER SESSION SET CURRENT_SCHEMA = ${user};\n` : ''}`
+      const who = login ? `${user}/"Cs_${user}_1"` : `system/${process.env.ORACLE_PASSWORD ?? ''}`
+      const res = spawnSync('docker', ['exec', '-i', 'oracle', 'sqlplus', '-s', '-L', `${who}@//localhost/FREEPDB1`],
+        { input: `${head}${sql}\nEXIT SUCCESS\n`, encoding: 'utf8', maxBuffer: 1 << 28 })
+      const msgs = res.stdout.split('\n').filter(l => /^(ORA|SP2|PLS)-\d+/.test(l.trim()) || /^ERROR/.test(l))
+      return { ok: res.status === 0, out: res.stdout, err: msgs.slice(0, 4).join(' | ') || res.stdout.trim().split('\n').slice(-3).join(' | ') }
+    },
+    reset() {
+      const r = this.run(null, ['src', 'dst', 'exp'].map(u => `BEGIN EXECUTE IMMEDIATE 'DROP USER ${u} CASCADE'; EXCEPTION WHEN OTHERS THEN NULL; END;\n/\nCREATE USER ${u} IDENTIFIED BY "Cs_${u}_1" QUOTA UNLIMITED ON USERS;\nGRANT CREATE SESSION, CREATE TABLE, SELECT ANY TABLE TO ${u};`).join('\n'))
+      if (!r.ok) throw new Error(`Oracle: ${r.err}`)
+    },
+    db: { src: 'src', dst: 'dst', exp: 'exp' },
+    table: (sch, name) => `${sch}.${name}`,
+    text: (x) => `TO_CHAR(${x})`,
+    join: (xs) => xs.map(x => `NVL(${x}, '<null>')`).join(` || '|' || `),
+    rows(sch, query) {
+      const r = this.run(null, `${query};`)
+      return r.ok ? { ok: true, rows: r.out.split('\n').map(l => l.trimEnd()).filter(l => l !== '') } : r
+    },
+  },
+}
+let dbmsReady = {}
+
+// The chain composed for SQL Server or Oracle, run on the first schema's
+// tables and rows exported for it, gives the rows FreeFBM's run gives.
+function verifyIn(key, name, ex, last) {
+  const D = DBMS[key]
+  const label = `${name} [${key}]`
+  const first = stepEnds(s(), ex.steps[0]).from
+  const out = composeExchangeSql(s(), ex, { dialect: D.dialect, sourceSchema: D.src, targetSchema: D.dst })
+  if (out.error) { check(false, `${label}: composed: ${out.error}`); return }
+  if (outDir) fs.writeFileSync(path.join(outDir, `${name.replace(/\W+/g, '-')}.compose.${key}.sql`), out.sql)
+  const ddlOf = (id) => { const r = exportSqlDdl(s(), id, { target: D.target }); return r.sql ?? r }
+  const srcSql = `${ddlOf(first)}\n${populationSql(s(), first, { dialect: D.dialect }).sql}`
+  const before = s()
+  const run = runExchange(s(), ex)
+  if (!run.ok) return
+  const broken = (run.steps.at(-1)?.issues ?? []).filter(i => i.severity !== 'warning')
+  s().applyExchangeRun(run.result)
+  const ddl = ddlOf(last)
+  const rows = populationSql(s(), last, { dialect: D.dialect }).sql
+  const model = relationalModel(s(), last)
+  useOrmStore.setState(before, true)
+  if (!dbmsReady[key]) dbmsReady[key] = true
+  D.reset()
+  const steps = [['source', 'src', srcSql], ['target tables', 'dst', ddl], ['expected rows', 'exp', `${ddl}\n${rows}`], ['composed script', 'dst', out.sql]]
+  for (const [what, db, sql] of steps) {
+    if (outDir && what !== 'composed script') fs.writeFileSync(path.join(outDir, `${name.replace(/\W+/g, '-')}.${db}${what === 'target tables' ? '-ddl' : ''}.${key}.sql`), sql)
+    const r = D.run(D.db[db], sql, { login: what === 'composed script' })
+    if (!r.ok && (what === 'expected rows' || what === 'composed script') && broken.length) { console.log(`--   ${label}: the sample rows break the last schema: ${r.err}`); return }
+    if (!r.ok) { check(false, `${label}: ${key} refuses the ${what}: ${r.err}`); return }
+  }
+  const qi = (n) => withDialect(D.dialect, () => quoteIdent(n))
+  const generatedKey = (t) => t.pk?.length === 1 && t.pk[0].generated
+  const natural = (t) => (generatedKey(t) ? t.uniques.find(u => u.every(c => !c.generated && c.notNull)) : null)
+  const valueOf = (sch, c, ref, depth = 0) => {
+    const fk = model.fks.find(f => f.from.length === 1 && f.from[0] === c && generatedKey(f.toTable) && f.to[0] === f.toTable.pk[0])
+      ?? (() => { const to = model.tables.find(t => generatedKey(t) && t.pk[0] !== c && c.vt && t.pk[0].vt === c.vt); return to && { toTable: to, to: to.pk } })()
+    if (!fk || depth > 6) return D.text(ref)
+    const nat = natural(fk.toTable)
+    const a = `n${depth}`
+    if (nat) return `(SELECT ${D.join(nat.map(n => valueOf(sch, n, `${a}.${qi(n.name)}`, depth + 1)))} FROM ${D.table(sch, qi(fk.toTable.name))} ${a} WHERE ${a}.${qi(fk.to[0].name)} = ${ref})`
+    return `(${signature(sch, fk.toTable, ref, depth + 1)})`
+  }
+  const signature = (sch, t, ref, depth) => {
+    const a = `s${depth}`
+    const own = t.columns.filter(c => c !== t.pk[0]).map(c => valueOf(sch, c, `${a}.${qi(c.name)}`, depth + 1))
+    const ext = model.tables.filter(u => u !== t && u.pk?.length === 1 && model.fks.some(f => f.from.length === 1 && f.from[0] === u.pk[0] && f.toTable === t))
+      .flatMap(u => u.columns.filter(c => c !== u.pk[0]).map(c => `(SELECT ${valueOf(sch, c, `e.${qi(c.name)}`, depth + 1)} FROM ${D.table(sch, qi(u.name))} e WHERE e.${qi(u.pk[0].name)} = ${ref})`))
+    return `SELECT ${[...own, ...ext].length ? D.join([...own, ...ext]) : "''"} FROM ${D.table(sch, qi(t.name))} ${a} WHERE ${a}.${qi(t.pk[0].name)} = ${ref}`
+  }
+  let bad = 0, total = 0
+  for (const t of model.tables) {
+    const cols = t.columns.filter(c => !(generatedKey(t) && c === t.pk[0]))
+    const own = generatedKey(t) && !natural(t) ? [`(${signature('SCH', t, `r.${qi(t.pk[0].name)}`, 0)})`] : []
+    const q = (sch) => `SELECT ${D.join([...own.map(x => x.replace(/\b(cs_)?SCH\b/g, (m) => (m.startsWith('cs_') ? `cs_${sch}` : sch))), ...cols.map(c => valueOf(sch, c, `r.${qi(c.name)}`))]) || "'1'"} FROM ${D.table(sch, qi(t.name))} r`
+    const got = D.rows('dst', q('dst')), want = D.rows('exp', q('exp'))
+    if (!got.ok || !want.ok) { check(false, `${label}: ${t.name}: ${(got.ok ? want : got).err}`); bad++; continue }
+    const count = (xs) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map())
+    const g = count(got.rows), w = count(want.rows)
+    const extra = [...g].flatMap(([x, n]) => Array(Math.max(0, n - (w.get(x) ?? 0))).fill(x))
+    const missing = [...w].flatMap(([x, n]) => Array(Math.max(0, n - (g.get(x) ?? 0))).fill(x))
+    total += got.rows.length
+    if (extra.length || missing.length) {
+      check(false, `${label}: ${t.name}: ${got.rows.length} rows, ${extra.length + missing.length} differ from FreeFBM's run`); bad++
+      if (args.includes('--verbose')) console.log(`  script:  ${extra.join('\n           ')}\n  FreeFBM: ${missing.join('\n           ')}`)
+    }
+  }
+  if (!bad) check(true, `${label}: ${model.tables.length} tables, ${total} rows, as FreeFBM runs it`)
+}
+
 // Composes the chain ex ending at schema last, and with --pg checks it.
 function verify(input, label, ex, last) {
   const name = `${input.name}${label ? ` ${label}` : ''}`
@@ -179,6 +315,7 @@ function verify(input, label, ex, last) {
   const composite = relationalModel(s(), last).tables.filter(t => t.pk?.length > 1).map(t => t.name)
   check(composite.every(n => out.tables.some(t => t.name === n)), `${name}: tables with a composite key written: ${composite.join(', ') || 'none'}`)
   if (outDir) { fs.mkdirSync(outDir, { recursive: true }); fs.writeFileSync(path.join(outDir, `${name.replace(/\W+/g, '-')}.compose.sql`), out.sql) }
+  for (const key of dbms) verifyIn(key, name, ex, last)
   if (!pg) return
   cluster ??= startPg()
   // What FreeFBM's run of the chain gives the last schema.
