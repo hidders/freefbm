@@ -67,18 +67,18 @@ export function sqlSettings(schema) {
   }
 }
 
-// MySQL and SQLite have no deferred triggers: an assertion that asks for
-// rows is checked after each row, except while the transaction holds a row
-// of this table (other transactions do not see it); deleting that row checks
-// them all once (a trigger on it). Scripts that load rows (populationSql,
-// composed scripts) do so.
+// SQL Server, MySQL and SQLite have no deferred triggers: an assertion that
+// asks for rows is checked after each statement (SQL Server) or row, except
+// while the transaction holds a row of this table (other transactions do not
+// see it); deleting that row checks them all once (a trigger on it). Scripts
+// that load rows (populationSql, composed scripts) do so.
 export const DEFER_TABLE = 'freefbm_deferred'
-const ROW_TRIGGERS = new Set(['mysql', 'sqlite'])
-export const defersAssertions = (plan) => ROW_TRIGGERS.has(plan?.target?.id) && (plan.items ?? []).some(x => x.technique === 'trigger' && x.entry?.mustHave)
+const DEFERRING = new Set(['sqlserver', 'mysql', 'sqlite'])
+export const defersAssertions = (plan) => DEFERRING.has(plan?.target?.id) && (plan.items ?? []).some(x => x.technique === 'trigger' && x.entry?.mustHave)
 // The statements around a load: [after the start of the transaction, before its end].
 // (name: the table as the script writes it.)
 export function deferLines(state, schemaId, target, name = DEFER_TABLE) {
-  if (!ROW_TRIGGERS.has(target)) return null
+  if (!DEFERRING.has(target)) return null
   const schema = (state.schemas ?? []).find(x => x.id === schemaId)
   if (!defersAssertions(planEnforcement(state, schemaId, { ...sqlSettings(schema), target }))) return null
   return [[`INSERT INTO ${name} VALUES (1);   -- assertions that ask for rows are checked once, at the end`],
@@ -287,8 +287,7 @@ export function planEnforcement(state, schemaId, settings0 = null) {
       const viaViews = read.some(id => views.get(id)?.kind === 'view' || views.get(id)?.kind === 'base')
       item({ ...base, technique: 'trigger', choice, status: 'enforced', entry: { ...entry, mustHave },
         note: [why ?? null, viaViews ? `on the stored tables behind the views it reads (${stored.map(id => views.get(id)?.kind === 'base' ? views.get(id).baseName : model.tables.find(t => t.id === id)?.name).filter(Boolean).join(', ')})` : null,
-          mustHave ? (ROW_TRIGGERS.has(target.id) ? `checked after each row, as ${target.name.replace(/ \(.*/, '')} has no deferred triggers, or once at the end of a load that defers it (a row in ${DEFER_TABLE})`
-            : `checked after each statement, as ${target.name.replace(/ \(.*/, '')} has no deferred triggers`) : null].filter(Boolean).join('; ') || null })
+          mustHave ? `checked after each ${target.id === 'sqlserver' ? 'statement' : 'row'}, as ${target.name.replace(/ \(.*/, '')} has no deferred triggers, or once at the end of a load that defers it (a row in ${DEFER_TABLE})` : null].filter(Boolean).join('; ') || null })
     })
   }
 

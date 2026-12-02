@@ -253,6 +253,8 @@ function tsqlStatements(tokens) {
 //            twice is a query of two rows with the same key and another c
 // → { kind: 'empty', query } | { kind: 'unique', key: [{ alias }], twice } | null
 const TWO_ROWS = /^freefbm_two_rows(_\d+)?$/i
+// The table whose row defers FreeFBM's assertion triggers during a load.
+const DEFERRED = /^freefbm_deferred$/i
 const word = (v) => ({ t: 'id', v: v.toLowerCase(), raw: v })
 function readIndexedView(tokens0, pkOf = () => null) {
   const tks = tokens0.filter(t => t.t !== 'semi')
@@ -653,7 +655,11 @@ function parseScript(sql0, dialect, oracle) {
           s.eatWord('on')
           const q = s.qname()
           const rest = s.tk.slice(s.i)
-          const ex = rest.findIndex((t, i) => t.t === 'id' && t.v === 'if' && rest[i + 1]?.v === 'exists' && rest[i + 2]?.v === '(')
+          // (Not IF EXISTS (SELECT 1 FROM freefbm_deferred) RETURN, and not
+          // the trigger on that table, which checks the assertions again.)
+          if (q && DEFERRED.test(q.name)) { skip('CREATE TRIGGER (FreeFBM\'s deferred assertion check)'); return }
+          const ex = rest.findIndex((t, i) => t.t === 'id' && t.v === 'if' && rest[i + 1]?.v === 'exists' && rest[i + 2]?.v === '('
+            && !(rest[i + 3]?.v === 'select' && rest[i + 5]?.v === 'from' && DEFERRED.test(rest[i + 6]?.v ?? '')))
           if (tq && q && ex >= 0 && rest.some(t => t.t === 'id' && (t.v === 'throw' || t.v === 'raiserror'))) {
             const g = new Stream(rest.slice(ex + 2)).group()
             const name = tq.name.endsWith(`_on_${q.name}`) ? tq.name.slice(0, -(q.name.length + 4)) : tq.name
@@ -853,6 +859,10 @@ function parseScript(sql0, dialect, oracle) {
         for (let i = inserts.length - 1; i >= 0; i--) if (TWO_ROWS.test(inserts[i].table?.name ?? '')) inserts.splice(i, 1)
       }
     caseFold([...tables.values()], inserts, domains)
+  }
+  for (const [k, t] of tables) if (DEFERRED.test(t.name)) {
+    tables.delete(k)
+    for (let i = inserts.length - 1; i >= 0; i--) if (DEFERRED.test(inserts[i].table?.name ?? '')) inserts.splice(i, 1)
   }
   // Partitions of a partitioned table hold its rows; they are not tables of their own.
   for (const k of partitions) if (tables.delete(k)) skip('partition (ALTER TABLE ... ATTACH PARTITION)')

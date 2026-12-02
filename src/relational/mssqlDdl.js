@@ -32,7 +32,7 @@ import { relationalModel } from './relationalModel.js'
 import { quoteIdent, withDialect, nativeType } from './sqlNames.js'
 import { constraintsAsSql } from './formulaSql.js'
 import { rangeSql } from './ddlExport.js'
-import { planEnforcement, sqlSettings, impliedComment } from './enforcement.js'
+import { planEnforcement, sqlSettings, impliedComment, DEFER_TABLE } from './enforcement.js'
 import { relationalView } from './relationalView.js'
 
 const snakeName = (name) => String(name ?? '').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase()
@@ -133,16 +133,26 @@ function write(state, schemaId, plan) {
   }
   const named = (n) => (n?.explicit ? `CONSTRAINT ${q(fresh(n.name))} ` : '')
 
-  // Columns in a key or a foreign key: SQL Server can't index (MAX) types.
-  const keyCols = new Set()
+  // Columns in a key or a foreign key: SQL Server can't index (MAX) types,
+  // and a clustered index holds at most 900 bytes: each key's (MAX) columns
+  // share 450 characters (900 bytes).
+  const keyCols = new Map()   // fact id → share of the 900 bytes
+  const inKey = (ids) => { for (const id of ids) keyCols.set(id, Math.min(keyCols.get(id) ?? 900, Math.max(64, Math.floor(900 / ids.length / 2) * 2))) }
   for (const t of tables) {
-    for (const c of t.pk ?? []) keyCols.add(c.fact.id)
-    for (const u of t.uniques) for (const c of u) keyCols.add(c.fact.id)
+    inKey((t.pk ?? []).map(c => c.fact.id))
+    for (const u of t.uniques) inKey(u.map(c => c.fact.id))
   }
-  for (const fk of fks) for (const c of [...fk.from, ...fk.to]) keyCols.add(c.fact.id)
+  for (const fk of fks) { inKey(fk.from.map(c => c.fact.id)); inKey(fk.to.map(c => c.fact.id)) }
   // … nor index them in a view.
   const viewed = queries.filter(x => x.technique === 'indexedView')
-  for (const x of viewed) if (x.view.kind === 'unique') for (const id of x.view.keyCols) keyCols.add(id)
+  for (const x of viewed) if (x.view.kind === 'unique') inKey(x.view.keyCols)
+  // (Columns of a foreign key and those it refers to have the same length.)
+  const parent = new Map()
+  const find = (id) => { while (parent.has(id) && parent.get(id) !== id) id = parent.get(id); return id }
+  for (const fk of fks) fk.from.forEach((c, i) => { const a = find(c.fact.id), b = find(fk.to[i].fact.id); if (a !== b) parent.set(a, b) })
+  const least = new Map()
+  for (const [id, n] of keyCols) least.set(find(id), Math.min(least.get(find(id)) ?? n, n))
+  for (const id of keyCols.keys()) keyCols.set(id, least.get(find(id)))
   const typeOf = (a, g) => sqlServerType(a, g)?.type ?? null
 
   const lines = ['-- SQL Server DDL (2022 or later) written by FreeFBM',
@@ -172,7 +182,8 @@ function write(state, schemaId, plan) {
       let type = ty?.type
       if (!type) { type = 'NVARCHAR(MAX)'; warnings.push(`${t.name}.${col.name}: ${col.vt.name} has no datatype SQL Server knows; written as NVARCHAR(MAX)`) }
       if (keyCols.has(col.fact.id) && /\((MAX)\)/i.test(type)) {
-        const short = type.replace(/^N?VARCHAR\(MAX\)/i, 'NVARCHAR(450)').replace(/^VARBINARY\(MAX\)/i, 'VARBINARY(900)')
+        const bytes = keyCols.get(col.fact.id)
+        const short = type.replace(/^N?VARCHAR\(MAX\)/i, `NVARCHAR(${bytes / 2})`).replace(/^VARBINARY\(MAX\)/i, `VARBINARY(${bytes})`)
         if (short !== type) { shortened.push(`${t.name}.${col.name}`); type = short }
       }
       let line = `  ${q(col.name)} ${type}`
@@ -199,7 +210,7 @@ function write(state, schemaId, plan) {
     if (view?.kind === 'base') lines.push(`-- ${t.name} is a view (below) over its stored part ${storedName(t)}.`)
     lines.push(`CREATE TABLE ${q(storedName(t))} (`, items.join(',\n'), ');', '')
   }
-  if (shortened.length) warnings.push(`SQL Server can't index NVARCHAR(MAX) or VARBINARY(MAX), so these key columns are NVARCHAR(450) or VARBINARY(900): ${shortened.length > 12 ? `${shortened.slice(0, 12).join(', ')} and ${shortened.length - 12} more` : shortened.join(', ')}`)
+  if (shortened.length) warnings.push(`SQL Server can't index NVARCHAR(MAX) or VARBINARY(MAX), so these key columns are NVARCHAR(450) or VARBINARY(900), or shorter in keys of several columns: ${shortened.length > 12 ? `${shortened.slice(0, 12).join(', ')} and ${shortened.length - 12} more` : shortened.join(', ')}`)
   if (filtered.length) {
     lines.push('-- UNIQUE over columns that may be NULL: SQL Server\'s UNIQUE would allow only one',
       '-- NULL, so these are unique indexes over the rows where the columns are not NULL.', '')
@@ -255,6 +266,8 @@ function write(state, schemaId, plan) {
       const from = v.from.map(({ table, alias }) => `dbo.${q(storedName(table))} ${alias}`)
       const where = v.where.length ? [`  WHERE ${v.where.join('\n    AND ')}`] : []
       lines.push(`-- ${x.label}`, `--   ${x.text}`)
+      // (No row can break it: SQL Server refuses to index such a view.)
+      if (v.kind === 'empty' && v.where.some(w => /^\(?1 = 0\)?$/.test(w.trim()))) { lines.push('-- No row can break it, so it needs no view.', ''); return }
       if (v.kind === 'empty') {
         const body = ['  SELECT two.one', `  FROM ${[...from, `dbo.${q(two)} two`].join(', ')}`, ...where]
         body[body.length - 1] += ';'
@@ -273,14 +286,19 @@ function write(state, schemaId, plan) {
   const indent = (text, pad) => text.split('\n').map(l => `${pad}${l}`)
   const tsqlString = (s) => `N'${String(s).replace(/'/g, "''")}'`
   const triggerSql = (x, base, table) => {
+    const head = [`CREATE TRIGGER ${q(fresh(`${base}_on_${table}`))} ON ${q(table)}`, 'AFTER INSERT, UPDATE, DELETE AS', 'BEGIN', '  SET NOCOUNT ON;',
+      // (One that asks for rows waits while the transaction holds a row of
+      // DEFER_TABLE, and is checked when that row is deleted.)
+      ...(x.mustHave ? [`  IF EXISTS (SELECT 1 FROM ${q(DEFER_TABLE)}) RETURN;`] : []), ...(x.with ? ['  DECLARE @violated INT;'] : [])]
+    return [...head, ...checkSql(x), 'END;', 'GO'].join('\n')
+  }
+  // A recursive WITH can't be inside EXISTS: the violations are counted.
+  const checkSql = (x) => {
     const what = `assertion ${x.name ? `${x.name} (${x.kind})` : x.kind} is violated`.slice(0, 2000)
-    const head = [`CREATE TRIGGER ${q(fresh(`${base}_on_${table}`))} ON ${q(table)}`, 'AFTER INSERT, UPDATE, DELETE AS', 'BEGIN', '  SET NOCOUNT ON;']
-    // A recursive WITH can't be inside EXISTS: the violations are counted.
-    const check = x.with
-      ? ['  DECLARE @violated INT;', ...indent(x.with, '  '), '  SELECT @violated = COUNT(*) FROM (', ...indent(x.body, '    '), '  ) AS v OPTION (MAXRECURSION 0);',
+    return x.with
+      ? [...indent(x.with, '  '), '  SELECT @violated = COUNT(*) FROM (', ...indent(x.body, '    '), '  ) AS v OPTION (MAXRECURSION 0);',
         `  IF @violated > 0 THROW 50001, ${tsqlString(what)}, 1;`]
       : ['  IF EXISTS (', ...indent(x.query, '    '), `  ) THROW 50001, ${tsqlString(what)}, 1;`]
-    return [...head, ...check, 'END;', 'GO'].join('\n')
   }
   const onTables = (x) => [...new Set(storedTablesOf(x.tables, views).map(id => tableById.get(id)).filter(Boolean).map(storedName))]
   const triggered = queries.filter(x => x.technique === 'trigger')
@@ -289,7 +307,16 @@ function write(state, schemaId, plan) {
     lines.push('-- Assertions, enforced by triggers: each statement that changes a table an',
       '-- assertion reads runs its query and fails (THROW, rolling the statement back)',
       '-- when it finds a row breaking it. SQL Server has no deferred triggers, so the',
-      '-- check is after each statement: insert rows in an order that keeps it true.', '')
+      '-- check is after each statement.', '')
+    const waiting = triggered.filter(x => x.mustHave)
+    if (waiting.length) {
+      lines.push(`-- Assertions that ask for rows wait while the transaction holds a row of ${DEFER_TABLE}`,
+        '-- (other transactions do not see it), and deleting that row checks them, so a load can',
+        `-- put rows in any order: INSERT INTO ${DEFER_TABLE} VALUES (1); … DELETE FROM ${DEFER_TABLE};`,
+        `CREATE TABLE ${q(DEFER_TABLE)} (${q('deferred')} INT PRIMARY KEY);`, 'GO',
+        `CREATE TRIGGER ${q(fresh(`${DEFER_TABLE}_check`))} ON ${q(DEFER_TABLE)}`, 'AFTER DELETE AS', 'BEGIN', '  SET NOCOUNT ON;',
+        ...(waiting.some(x => x.with) ? ['  DECLARE @violated INT;'] : []), ...waiting.flatMap(checkSql), 'END;', 'GO', '')
+    }
     triggered.forEach((x) => {
       const base = snakeName(x.name) || unnamed.get(x)
       lines.push(`-- ${x.label}`, `--   ${x.text}`)
