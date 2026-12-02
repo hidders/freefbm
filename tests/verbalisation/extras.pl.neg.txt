@@ -70,6 +70,10 @@ Niemożliwe jest, że istnieją jakiś Przedmiot i jakiś EnrolmentCount takie, 
 ¬(∃ Student ∃ Course ∃ Credits ((Student assists in Course) ∧ (Course is worth Credits) ∧ ¬(∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))))
 Niemożliwe jest, że istnieją jakiś Student, jakiś Przedmiot i jakaś Punktacja takie, że ten Student asystuje przy tym Przedmiocie i ten Przedmiot ma tę Punktację i nieprawda, że ten Student has credit load jakiś TotalCredits, który wynosi (ta Punktacja plus 5) razy 2.
 
+# Derivation rule · Course is eventually followed by Course
+∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
+Przedmiot₁ is eventually followed by Przedmiot₂ wtedy i tylko wtedy, gdy istnieją jakiś Semestr₁ i jakiś Semestr₂ takie, że kombinacja Przedmiotu₁ i Semestru₁ jest połączona z kombinacją Przedmiotu₂ i Semestru₂ przez jeden lub więcej kroków, każdy od kombinacji jakiegoś Przedmiotu₃ i jakiegoś Semestru₃ do kombinacji jakiegoś Przedmiotu₄ i jakiegoś Semestru₄, takich, że Przedmiot₃ in Semestr₃ leads to Przedmiot₄ in Semestr₄.
+
 # Uniqueness (deontic) · StaffMember mentors Student
 F(∃ Student ∃^{>1} StaffMember (StaffMember mentors Student))
 Niedopuszczalne jest, że więcej niż jeden Pracownik mentors tego samego Studenta.

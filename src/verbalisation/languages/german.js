@@ -447,10 +447,23 @@ const functions = {
   sameVP: (h, op, r) => verbPhrase(h, 'ist', [op === '=' ? [] : kw('nicht'), h.ref(r)]),
   predicateVP: (h, f) => predicate(h, f, []),
   predicateClause: (h, f) => predicate(h, f, h.term(f.args[0])),
-  closure: (h, f) => seq(h.ref(f.args[0]), kw('ist über'),
-    kw(f.star ? 'null oder mehr Schritte' : 'einen oder mehrere Schritte'), kw('mit'), h.ref(f.args[1], 'dat'),
-    kw('verbunden'), punct(','), kw('jeweils von'), np(h, f.vars[0], 'some', 'dat'), kw('zu'),
-    np(h, f.vars[1], 'some', 'dat'), kw('derart'), punct(','), kw('dass'), h.clause(f.body, { form: 'sub' })),
+  // "Kurs₁ ist über einen oder mehrere Schritte mit Kurs₂ verbunden, jeweils
+  // von einem Kurs zu einem Kurs, derart, dass …", in the environment's word
+  // order; over tuples "die Kombination von Kurs₁ und Semester₁ ist … mit der
+  // Kombination von Kurs₂ und Semester₂ verbunden, jeweils von einer
+  // Kombination von … zu einer Kombination von …".
+  closure: (h, f) => {
+    const k = f.vars.length / 2
+    const subj = k > 1 ? [kw('die Kombination von'), joinList(f.args.slice(0, k).map(x => h.ref(x, 'dat')), 'und')] : h.ref(f.args[0])
+    const obj = k > 1 ? [kw('der Kombination von'), joinList(f.args.slice(k).map(x => h.ref(x, 'dat')), 'und')] : h.ref(f.args[1], 'dat')
+    const each = (vs) => (k > 1 ? [kw('einer Kombination von'), joinList(vs.map(v => np(h, v, 'some', 'dat')), 'und')] : np(h, vs[0], 'some', 'dat'))
+    const middle = [kw('über'), kw(f.star ? 'null oder mehr Schritte' : 'einen oder mehrere Schritte'), kw('mit'), obj, kw('verbunden')]
+    const tail = [punct(','), kw('jeweils von'), each(f.vars.slice(0, k)), kw('zu'), each(f.vars.slice(k)),
+      kw('derart'), punct(','), kw('dass'), h.clause(f.body, { form: 'sub' })]
+    if (h.env.form === 'sub') return seq(subj, middle, kw('ist'), tail)
+    if (h.env.form === 'inv') return seq(kw('ist'), subj, middle, tail)
+    return seq(subj, kw('ist'), middle, tail)
+  },
   directlyOrIndirectly: (h, f, x, t) => {
     const [v, w] = f.vars
     const sub = (a) => (a === v ? x : a === w ? t : a)

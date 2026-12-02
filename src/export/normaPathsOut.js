@@ -636,7 +636,7 @@ export function openRecursion(fact, rule) {
   const tcs = conj.filter(a => a.t === 'tc')
   if (tcs.length !== 1) return null
   const c = tcs[0], rest = conj.filter(a => a !== c)
-  if (rest.some(a => JSON.stringify(a).includes('"tc"')) || !c.vars?.length || !c.args?.every(Boolean)) return null
+  if (rest.some(a => JSON.stringify(a).includes('"tc"')) || c.vars?.length !== 2 || !c.args?.every(Boolean)) return null
   const [a, b] = c.args
   const forward = roleVar.includes(a) && locals.some(v => v.id === b)
   const backward = !forward && roleVar.includes(b) && locals.some(v => v.id === a)

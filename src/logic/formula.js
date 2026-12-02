@@ -35,7 +35,9 @@
 //       cond and term; count has no term: Count{v₁, …, vₙ : φ}
 //   { t: 'tc', star, vars: [Var, Var], body, args: [Var, Var] }
 //       transitive closure [TC_{v,w} φ](s, t), or with star the
-//       reflexive-transitive closure [TC*_{v,w} φ](s, t); binds vars in body only
+//       reflexive-transitive closure [TC*_{v,w} φ](s, t); binds vars in body only.
+//       Over tuples of n positions vars is v₁ … vₙ w₁ … wₙ and args s₁ … sₙ t₁ … tₙ:
+//       [TC_{(v₁,…,vₙ),(w₁,…,wₙ)} φ]((s₁, …, sₙ), (t₁, …, tₙ)) (tcArity, tcParts)
 
 // A variable ranges over the population of its type (an object type id, or
 // the id of an objectified fact type).
@@ -63,6 +65,16 @@ export const fn = (op, args) => ({ t: 'fn', op, args })
 export const ite = (cond, then, otherwise) => ({ t: 'ite', cond, then, else: otherwise })
 export const agg = (fn, distinct, vars, cond, term) => ({ t: 'agg', fn, distinct, vars, cond, term })
 export const tc  = (vars, body, args, star = false) => ({ t: 'tc', star, vars, body, args })
+
+// The number of positions of a transitive closure (of a formula or a rule
+// tree): its vars are the n binders of the start tuple, then the n of the
+// end tuple, and its args the n start variables, then the n end ones.
+export const tcArity = (n) => Math.max(1, Math.floor((n?.vars?.length ?? 2) / 2))
+// A closure's binders and ends split into tuples: { k, v, w, s, t }.
+export function tcParts(n) {
+  const k = tcArity(n), vars = n?.vars ?? [], args = n?.args ?? []
+  return { k, v: vars.slice(0, k), w: vars.slice(k, 2 * k), s: args.slice(0, k), t: args.slice(k, 2 * k) }
+}
 
 function nary(t, args) {
   const flat = []

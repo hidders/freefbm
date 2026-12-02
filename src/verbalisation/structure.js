@@ -83,7 +83,7 @@ export function subjectOf(f) {
     case 'type': return f.arg
     case 'vcmp': case 'cmp': return isVar(f.left) ? f.left : null
     case 'dpred': return isVar(f.args[0]) ? f.args[0] : null
-    case 'tc': return isVar(f.args[0]) ? f.args[0] : null
+    case 'tc': return f.vars?.length === 2 && isVar(f.args[0]) ? f.args[0] : null
     default: return null
   }
 }

@@ -231,15 +231,30 @@ export function renderFormula(formula, ctx, names = new Map()) {
       }
       case 'tc': {
         // [TC_{v,w} φ](s, t): v and w are bound inside the brackets only.
+        // Over tuples [TC_{(v₁,v₂),(w₁,w₂)} φ]((s₁, s₂), (t₁, t₂)).
+        const k = Math.max(1, Math.floor(f.vars.length / 2))
         push('['); push('TC', 'op')
         if (f.star) push('*', 'op', { sup: true })
-        f.vars.forEach((v, i) => { if (i) push(',', 'punct', { sub: true }); bind(v); push(nameOf(v), 'var', { sub: true }) })
+        f.vars.forEach((v, i) => {
+          if (k > 1 && i % k === 0) push(i ? ',(' : '(', 'punct', { sub: true })
+          else if (i) push(',', 'punct', { sub: true })
+          bind(v); push(nameOf(v), 'var', { sub: true })
+          if (k > 1 && i % k === k - 1) push(')', 'punct', { sub: true })
+        })
         push(' ')
         const b = f.body
         if (ATOMIC.has(b.t) || QUANTIFIERS.has(b.t)) render(b)
         else wrapped(b)
         unbind(f.vars.length)
-        push(']('); pushVar(f.args[0]); push(', '); pushVar(f.args[1]); push(')')
+        push('](')
+        if (k === 1) { pushVar(f.args[0]); push(', '); pushVar(f.args[1]) }
+        else [0, k].forEach((from, j) => {
+          if (j) push(', ')
+          push('(')
+          f.args.slice(from, from + k).forEach((a, i) => { if (i) push(', '); pushVar(a) })
+          push(')')
+        })
+        push(')')
         return
       }
       default:

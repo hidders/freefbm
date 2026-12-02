@@ -396,10 +396,16 @@ const functions = {
   dataPredicate: (h, f) => f.args.length === 2
     ? [h.term(f.args[0]), kw(PREDICATES[f.op] ?? f.op), h.term(f.args[1])]
     : [kw(PREDICATES[f.op] ?? f.op), punct('('), joinList(f.args.map(a => h.term(a)), 'i'), punct(')')],
-  closure: (h, f) => seq(h.ref(f.args[0]), kw('jest połączony z'), h.ref(f.args[1], 'ins'),
+  // Over tuples: "kombinacja … jest połączona z kombinacją …"
+  closure: (h, f) => (f.vars.length > 2 ? seq(kw('kombinacja'), joinList(f.args.slice(0, f.vars.length / 2).map(x => h.ref(x, 'gen')), 'i'),
+    kw('jest połączona z kombinacją'), joinList(f.args.slice(f.vars.length / 2).map(x => h.ref(x, 'gen')), 'i'),
+    kw(f.star ? 'przez zero lub więcej kroków, każdy od kombinacji' : 'przez jeden lub więcej kroków, każdy od kombinacji'),
+    joinList(f.vars.slice(0, f.vars.length / 2).map(v => np(h, v, 'some', 'gen')), 'i'), kw('do kombinacji'),
+    joinList(f.vars.slice(f.vars.length / 2).map(v => np(h, v, 'some', 'gen')), 'i'), punct(','),
+    kw('takich'), punct(','), kw('że'), h.clause(f.body)) : seq(h.ref(f.args[0]), kw('jest połączony z'), h.ref(f.args[1], 'ins'),
     kw(f.star ? 'przez zero lub więcej kroków, każdy od' : 'przez jeden lub więcej kroków, każdy od'),
     np(h, f.vars[0], 'some', 'gen'), kw('do'), np(h, f.vars[1], 'some', 'gen'), punct(','),
-    kw('takich'), punct(','), kw('że'), h.clause(f.body)),
+    kw('takich'), punct(','), kw('że'), h.clause(f.body))),
   directlyOrIndirectly: (h, f, x, t) => {
     const [v, w] = f.vars
     const sub = (a) => (a === v ? x : a === w ? t : a)
