@@ -4,7 +4,10 @@
 // no rule is left out and, with --pg, that PostgreSQL 16 running the script
 // on the first schema's rows fills the last schema's tables with exactly the
 // rows FreeFBM's own run of the chain gives.
-//   node scripts/compose-sql-check.mjs [--pg] [--out DIR] [file.sql …]
+// Generate tables makes surrogates as SURR says (never, composite or always;
+// default never); generated keys are compared as the natural keys of the
+// rows they name.
+//   SURR=always node scripts/compose-sql-check.mjs [--pg] [--out DIR] [file.sql …]
 import { createServer } from 'vite'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -93,7 +96,7 @@ for (const input of inputs) {
   const { schemaId: first } = s().importPostgresDdl(input.sql, input.name)
   s().guessOrmFromRelational(first)
   const guess = s().mappings.at(-1)
-  s().generateRelationalFromOrm(guess.targetSchemaId)
+  s().generateRelationalFromOrm(guess.targetSchemaId, { surrogates: process.env.SURR ?? 'never' })
   const gen = s().mappings.at(-1)
   const last = gen.targetSchemaId
   const ex = { id: 'ex', name: 'there and back', steps: [{ mappingId: guess.id, direction: 'forward' }, { mappingId: gen.id, direction: 'forward' }] }
@@ -127,9 +130,23 @@ for (const input of inputs) {
     if (!r.ok) { check(false, `${input.name}: PostgreSQL refuses the ${what}: ${r.err.trim().split('\n').slice(0, 3).join(' | ')}`); ok = false; break }
   }
   if (!ok) continue
-  for (const t of relationalModel(s(), last).tables) {
-    const q = (sch) => `SELECT * FROM ${sch}."${t.name}"`
-    const diff = psql(`SELECT count(*) FROM ((${q('dst')} EXCEPT ${q('exp')}) UNION ALL (${q('exp')} EXCEPT ${q('dst')})) d; SELECT count(*) FROM dst."${t.name}";`, ['-A', '-t'])
+  // Rows compared with generated keys read as the natural keys of the rows
+  // they name (the database numbers them its own way).
+  const model = relationalModel(s(), last)
+  const generatedKey = (t) => t.pk?.length === 1 && t.pk[0].generated
+  const natural = (t) => (generatedKey(t) ? t.uniques.find(u => u.every(c => !c.generated && c.notNull)) : null)
+  const qi = (n) => `"${n}"`
+  const valueOf = (sch, c, ref, depth = 0) => {
+    const fk = model.fks.find(f => f.from.length === 1 && f.from[0] === c && generatedKey(f.toTable) && f.to[0] === f.toTable.pk[0])
+    const nat = fk && natural(fk.toTable)
+    if (!nat || depth > 6) return `${ref}::text`
+    const a = `n${depth}`
+    return `(SELECT concat_ws('|', ${nat.map(n => valueOf(sch, n, `${a}.${qi(n.name)}`, depth + 1)).join(', ')}) FROM ${sch}.${qi(fk.toTable.name)} ${a} WHERE ${a}.${qi(fk.to[0].name)} = ${ref})`
+  }
+  for (const t of model.tables) {
+    const cols = t.columns.filter(c => !(generatedKey(t) && c === t.pk[0]))
+    const q = (sch) => `SELECT ${cols.map(c => valueOf(sch, c, `r.${qi(c.name)}`)).join(', ') || '1'} FROM ${sch}.${qi(t.name)} r`
+    const diff = psql(`SELECT count(*) FROM ((${q('dst')} EXCEPT ALL ${q('exp')}) UNION ALL (${q('exp')} EXCEPT ALL ${q('dst')})) d; SELECT count(*) FROM dst.${qi(t.name)};`, ['-A', '-t'])
     if (!diff.ok) { check(false, `${input.name}: ${t.name}: ${diff.err.trim()}`); continue }
     const [d, n] = diff.out.trim().split('\n')
     check(d === '0', `${input.name}: ${t.name}: ${n} rows${d === '0' ? ', as FreeFBM runs it' : `, ${d} differ from FreeFBM's run`}`)
