@@ -593,6 +593,27 @@ function querySql(q0, outputs0, names, model, fresh, qualify) {
 
 // ── What the last step gives each table ─────────────────────────────────────
 
+// The columns a table's rows are found by when its key is generated: its
+// first UNIQUE of columns that are not generated (Rmap keeps the natural key
+// so); null when it has none.
+// given(col) says whether a rule gives a column: the first such key it gives.
+function naturalKey(t, given = () => true) {
+  if (t.pk?.length && !t.pk.some(c => c.generated)) return t.pk.every(given) ? t.pk : null
+  return (t.uniques ?? []).find(u => u.length && u.every(c => !c.generated && c.notNull && given(c))) ?? null
+}
+// Whether an expression looks a row of table t up.
+const readsTable = (e, t) => e.t === 'lookup' && (e.table === t || e.where.some(w => readsTable(w.expr, t)))
+
+// The values (terms) an expression reads, in order: a term reads itself, a
+// lookup what its natural key reads.
+const leavesOf = (e) => (e.t === 'lookup' ? e.where.flatMap(w => leavesOf(w.expr)) : [e])
+// An expression as SQL, its terms read as ref(i) in the order of leavesOf.
+function exprSql(e, ref, schema, at = { i: 0 }) {
+  if (e.t !== 'lookup') return ref(at.i++)
+  const name = schema ? `${q(schema)}.${q(e.table.name)}` : q(e.table.name)
+  return `(SELECT ${q(e.col.name)} FROM ${name} WHERE ${e.where.map(w => `${q(w.col.name)} = ${exprSql(w.expr, ref, schema, at)}`).join(' AND ')})`
+}
+
 // [{ tableId, key: [term], cols: Map(factId → term), q, label }] over the
 // schema the last step starts from (views: may still name its target).
 function contributions(state, step, lastModel, fresh, notes, cx) {
@@ -617,23 +638,54 @@ function contributions(state, step, lastModel, fresh, notes, cx) {
           return null
         }
         if (to.atoms.some(a => a.t === 'opt' || a.t === 'not')) fail('its side in the last schema has an optional part or a negation')
+        const varType = new Map(to.vars.map(v => [v.id, v.typeId]))
+        // The column atoms of each row variable: row → [{ col, arg }].
+        const rowCols = new Map()
+        for (const a of to.atoms) {
+          if (a.t !== 'fact') continue
+          const col = lastModel.columnByFact.get(a.factId)
+          if (!col || varType.get(a.args[col.t]) !== col.table.id) continue
+          if (!rowCols.has(a.args[col.t])) rowCols.set(a.args[col.t], [])
+          rowCols.get(a.args[col.t]).push({ col, arg: a.args[col.v] })
+        }
+        // A value the rule does not give is a generated key the database
+        // makes: the row it is the key of is found by its natural key
+        // (a lookup in the table, filled before this one: tables go in
+        // foreign key order).
+        const exprOf = (arg, row, depth = 0) => {
+          const val = valueOf(arg)
+          if (val) return val
+          if (depth > 8) return null
+          for (const [r, cs] of rowCols) {
+            if (r === row) continue
+            const t2 = tables.get(varType.get(r))
+            const own = cs.find(c => c.arg === arg && t2.pk?.length === 1 && t2.pk[0] === c.col && c.col.generated)
+            if (!own) continue
+            const nat = naturalKey(t2, c => cs.some(x => x.col === c))
+            if (!nat) return null
+            const where = nat.map(c => {
+              const at = cs.find(x => x.col === c)
+              return at && { col: c, expr: exprOf(at.arg, r, depth + 1) }
+            })
+            if (where.some(w => !w?.expr)) return null
+            return { t: 'lookup', table: t2, col: own.col, where }
+          }
+          return null
+        }
         for (const v of to.vars) {
           const t = tables.get(v.typeId)
           if (!t) continue
-          const cols = new Map()
-          for (const a of to.atoms) {
-            if (a.t !== 'fact') continue
-            const col = lastModel.columnByFact.get(a.factId)
-            if (!col || a.args[col.t] !== v.id) continue
-            const val = valueOf(a.args[col.v])
-            if (!val) fail(`it does not say what goes in ${t.name}.${col.name}`)
-            cols.set(col.fact.id, val)
+          const given = new Map()
+          for (const { col, arg } of rowCols.get(v.id) ?? []) {
+            const val = exprOf(arg, v.id)
+            if (val) { given.set(col.fact.id, val); continue }
+            // The row's own generated key.
+            if (col.generated && t.pk?.includes(col)) continue
+            fail(`it does not say what goes in ${t.name}.${col.name}`)
           }
           if (!t.pk?.length) fail(`${t.name} has no primary key`)
-          const key = t.pk.map(c => cols.get(c.fact.id) ?? fail(`it does not give the primary key of ${t.name} (a run invents it)`))
-          for (const c of t.pk) cols.delete(c.fact.id)
           // Each table row of the side gets the whole match.
-          out.push({ tableId: t.id, key, cols, q: clone(qq), label: rule.name || 'a rule' })
+          out.push({ tableId: t.id, given, q: clone(qq), label: rule.name || 'a rule' })
         }
       } catch (e) {
         if (!(e instanceof ComposeError)) throw e
@@ -653,7 +705,7 @@ function contributions(state, step, lastModel, fresh, notes, cx) {
         addTree(qq, upgradeRule(r.rule), ren, fresh)
         // The key columns in the table's key order.
         const byFact = new Map(parts.map(p => [p.factId, { t: 'var', id: ren.get(p.id) }]))
-        out.push({ tableId: t.id, key: t.pk.map(c => byFact.get(c.fact.id) ?? fail(`the rows of ${t.name} are not given by its key`)), cols: new Map(), q: qq, label: r.name || t.name })
+        out.push({ tableId: t.id, given: new Map(t.pk.map(c => [c.fact.id, byFact.get(c.fact.id) ?? fail(`the rows of ${t.name} are not given by its key`)])), q: qq, label: r.name || t.name })
         continue
       }
       const col = lastModel.columnByFact.get(r.head.factId)
@@ -686,7 +738,7 @@ function contributions(state, step, lastModel, fresh, notes, cx) {
           return { t: 'var', id: xs[p.from] }
         })
       }
-      out.push({ tableId: t.id, key, cols: new Map([[f.id, roleTerm(col.v)]]), q: qq, label: r.name || `${t.name}.${col.name}` })
+      out.push({ tableId: t.id, given: new Map([...t.pk.map((c, i) => [c.fact.id, key[i]]), [f.id, roleTerm(col.v)]]), q: qq, label: r.name || `${t.name}.${col.name}` })
     } catch (e) {
       if (!(e instanceof ComposeError)) throw e
       notes.push(`A rule of ${sm.m.name} is left out: ${e.message}.`)
@@ -767,11 +819,6 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       const skip = view?.kind === 'base' ? view.derivedCols : new Set()
       const name = view?.kind === 'base' ? view.baseName : t.name
       const full = inSchema(targetSchema, name)
-      const keyNames = t.pk.map((c, i) => `k${i + 1}`)
-      // The keys: every contribution's rows.
-      const keySelects = []
-      const colSelects = new Map()   // factId → [select]
-      const computed = new Set()     // factIds given a constant or a computed value somewhere
       const unfolded = []
       for (const c of mine) {
         let qs
@@ -783,22 +830,49 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
         if (!qs.length) continue
         unfolded.push({ c, qs })
       }
+      // The rows are keyed by their primary key when every rule gives it,
+      // else (a key the database generates) by their natural key.
+      const keyCols = unfolded.every(({ c }) => t.pk.every(k => c.given.has(k.fact.id))) ? t.pk
+        : naturalKey(t, col => unfolded.every(({ c }) => c.given.has(col.fact.id)))
+      if (!keyCols) {
+        if (unfolded.length) notes.push(`${t.name} is left out: its rules do not give its primary key, and it has no natural key to find its rows by.`)
+        continue
+      }
+      // Each expression's shape (how many values it reads) as the first
+      // rule that gives it writes it; the other rules must read as many.
+      const shape = new Map()
+      const fits = (fid, e) => {
+        if (!shape.has(fid)) shape.set(fid, e)
+        return leavesOf(shape.get(fid)).length === leavesOf(e).length && (shape.get(fid).t === 'lookup') === (e.t === 'lookup')
+      }
+      const keySelects = []
+      const colSelects = new Map()   // factId → [select]
+      const computed = new Set()     // factIds given a constant or a computed value somewhere
+      let keyNames = null
       for (const { c, qs } of unfolded) {
-        try { keySelects.push(...selects(c, qs, c.key, keyNames)) } catch (e) {
+        const missing = keyCols.find(k => !c.given.has(k.fact.id))
+        if (missing) { notes.push(`${c.label} (rows of ${t.name}) is left out: it does not give ${t.name}.${missing.name}.`); continue }
+        if (!keyCols.every(k => fits(k.fact.id, c.given.get(k.fact.id)))) { notes.push(`${c.label} (rows of ${t.name}) is left out: it gives the key of ${t.name} in another form than the other rules.`); continue }
+        const keyLeaves = keyCols.flatMap(k => leavesOf(c.given.get(k.fact.id)))
+        keyNames ??= keyLeaves.map((_, i) => `k${i + 1}`)
+        try { keySelects.push(...selects(c, qs, keyLeaves, keyNames)) } catch (e) {
           if (!(e instanceof ComposeError)) throw e
           notes.push(`${c.label} (rows of ${t.name}) is left out: ${e.message}.`)
           continue
         }
-        for (const [fid, term] of c.cols) {
-          if (skip.has(fid)) continue
+        for (const [fid, expr] of c.given) {
+          if (skip.has(fid) || keyCols.some(k => k.fact.id === fid)) continue
+          const col = lastModel.columnByFact.get(fid)
           try {
-            const s = selects(c, qs, [...c.key, term], [...keyNames, 'v'])
+            if (!fits(fid, expr)) fail('its rules give it in different forms')
+            const vs = leavesOf(expr)
+            const s = selects(c, qs, [...keyLeaves, ...vs], [...keyNames, ...vs.map((_, i) => `v${i + 1}`)])
             if (!colSelects.has(fid)) colSelects.set(fid, [])
             colSelects.get(fid).push(...s)
-            if (term.t !== 'var') computed.add(fid)
+            if (expr.t !== 'var' && expr.t !== 'lookup') computed.add(fid)
           } catch (e) {
             if (!(e instanceof ComposeError)) throw e
-            notes.push(`${t.name}.${lastModel.columnByFact.get(fid)?.name} from ${c.label} is left out: ${e.message}.`)
+            notes.push(`${t.name}.${col?.name} from ${c.label} is left out: ${e.message}.`)
           }
         }
       }
@@ -806,25 +880,45 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
         if (!unfolded.length && !notes.some(n => n.includes(`rows of ${t.name})`))) empty.push(name)
         continue
       }
-      const cols = t.columns.filter(c => colSelects.has(c.fact.id))
-      const target = [...t.pk, ...cols]
+      // A column that looks up a row of this table itself is set once its
+      // rows are in (an UPDATE after the INSERT).
+      const later = t.columns.filter(c => colSelects.has(c.fact.id) && readsTable(shape.get(c.fact.id), t))
+      if (keyCols.some(k => readsTable(shape.get(k.fact.id), t))) { notes.push(`${t.name} is left out: its natural key refers to ${t.name} itself.`); continue }
+      const cols = t.columns.filter(c => colSelects.has(c.fact.id) && !later.includes(c))
+      const target = [...keyCols, ...cols]
       const union = (ss) => pruneUnion([...new Set(ss)]).join('\nUNION\n')
       const ctes = [`k AS (\n${indent(union(keySelects))}\n)`]
       cols.forEach((c, i) => ctes.push(`c${i + 1} AS (\n${indent(union(colSelects.get(c.fact.id)))}\n)`))
       const on = (alias) => keyNames.map(k => `${alias}.${k} = k.${k}`).join(' AND ')
       lines.push(`-- ${name}: ${mine.length} rule${mine.length === 1 ? '' : 's'}`)
+      if (keyCols !== t.pk) lines.push(`-- ${t.pk.map(c => c.name).join(', ')} generated by the database; rows found by ${keyCols.map(c => c.name).join(', ')}`)
       lines.push(`INSERT INTO ${full} (${target.map(c => q(c.name)).join(', ')})`)
       lines.push(`WITH ${ctes.join(',\n')}`)
+      // A key column's value from k's values; a generated key of another
+      // table is looked up by that table's natural key.
+      const at = { i: 0 }
+      const keyValues = keyCols.map(k => exprSql(shape.get(k.fact.id), (i) => `k.${keyNames[i]}`, targetSchema, at))
       // A constant is text to PostgreSQL once it is in a union: cast it to
       // its column's type.
       const colValue = (c, i) => {
+        const v = exprSql(shape.get(c.fact.id), (j) => `c${i + 1}.v${j + 1}`, targetSchema)
         const ty = computed.has(c.fact.id) && typeSql(c.vt?.datatypeAssignment, null)
-        return ty ? `CAST(c${i + 1}.v AS ${ty})` : `c${i + 1}.v`
+        return ty ? `CAST(${v} AS ${ty})` : v
       }
-      lines.push(`SELECT ${[...keyNames.map(k => `k.${k}`), ...cols.map(colValue)].join(', ')}`)
+      lines.push(`SELECT ${[...keyValues, ...cols.map(colValue)].join(', ')}`)
       lines.push(`FROM k${cols.map((c, i) => `\n  LEFT JOIN c${i + 1} ON ${on(`c${i + 1}`)}`).join('')};`, '')
-      written.push({ name, rules: mine.length, columns: target.length })
-      for (const c of t.columns) if (c.generated && colSelects.has(c.fact.id) || (c.generated && t.pk.includes(c))) lines.push(`SELECT setval(pg_get_serial_sequence('${full.replace(/'/g, "''")}', '${c.name.replace(/'/g, "''")}'), COALESCE(MAX(${q(c.name)}), 0) + 1, false) FROM ${full};`, '')
+      for (const c of later) {
+        const keyAt = { i: 0 }
+        const keys = keyCols.map(k => exprSql(shape.get(k.fact.id), (i) => `c.${keyNames[i]}`, targetSchema, keyAt))
+        const v = exprSql(shape.get(c.fact.id), (j) => `c.v${j + 1}`, targetSchema)
+        lines.push(`-- ${t.name}.${c.name} refers to rows of ${t.name}: set once they are in`)
+        lines.push(`WITH c AS (\n${indent(union(colSelects.get(c.fact.id)))}\n)`)
+        lines.push(`UPDATE ${full} AS r SET ${q(c.name)} = u.v`)
+        lines.push(`FROM (SELECT ${[...keys.map((x, i) => `${x} AS x${i + 1}`), `${v} AS v`].join(', ')} FROM c) AS u`)
+        lines.push(`WHERE ${keyCols.map((k, i) => `r.${q(k.name)} = u.x${i + 1}`).join(' AND ')};`, '')
+      }
+      written.push({ name, rules: mine.length, columns: target.length + later.length })
+      for (const c of target) if (c.generated) lines.push(`SELECT setval(pg_get_serial_sequence('${full.replace(/'/g, "''")}', '${c.name.replace(/'/g, "''")}'), COALESCE(MAX(${q(c.name)}), 0) + 1, false) FROM ${full};`, '')
     }
     lines.push('COMMIT;', '')
     if (empty.length) notes.push(`Nothing earlier in the chain gives rows of ${empty.length === 1 ? '' : 'these tables: '}${empty.join(', ')}${empty.length === 1 ? ', so it is left out' : ''}.`)
