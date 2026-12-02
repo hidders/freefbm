@@ -70,9 +70,13 @@ Als een Vak een EnrolmentCount has, dan is die EnrolmentCount het aantal Student
 ∀ Student ∀ Course ∀ Credits (((Student assists in Course) ∧ (Course is worth Credits)) → ∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))
 Als een Student bij een Vak assisteert en dat Vak een Studielast heeft, dan has die Student credit load een TotalCredits die (die Studielast plus 5) maal 2 is.
 
+# Derivation rule · Term is eventually followed by Term
+∀ Term₁ ∀ Term₂ ((Term₁ is eventually followed by Term₂) ↔ ∃ Course₁ ∃ Course₂ [TC^{*}_{(Term₃,Course₃),(Term₄,Course₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Term₁, Course₁), (Term₂, Course₂)))
+Periode₁ is eventually followed by Periode₂ als en slechts als er een Vak₁ en een Vak₂ is zodanig dat de combinatie van Periode₁ en Vak₁ met de combinatie van Periode₂ en Vak₂ verbonden is via nul of meer stappen, elk van een combinatie van Periode₃ en Vak₃ naar een combinatie van Periode₄ en Vak₄ zodanig dat Vak₃ in Periode₃ tot Vak₄ in Periode₄ leidt.
+
 # Derivation rule · Course is eventually followed by Course
 ∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
-Vak₁ is eventually followed by Vak₂ als en slechts als er een Periode₁ en een Periode₂ is zodanig dat de combinatie van Vak₁ en Periode₁ met de combinatie van Vak₂ en Periode₂ verbonden is via een of meer stappen, elk van een combinatie van Vak₃ en Periode₃ naar een combinatie van Vak₄ en Periode₄ zodanig dat Vak₃ Periode₃ leads to Vak₄ in Periode₄ in.
+Vak₁ is eventually followed by Vak₂ als en slechts als er een Periode₁ en een Periode₂ is zodanig dat Vak₁ in Periode₁ met Vak₂ in Periode₂ verbonden is via een of meer stappen, elk van een Vak₃ in Periode₃ naar een Vak₄ in Periode₄ zodanig dat Vak₃ in Periode₃ tot Vak₄ in Periode₄ leidt.
 
 # Uniqueness (deontic) · StaffMember mentors Student
 O(∀ Student ∃^{≤1} StaffMember (StaffMember mentors Student))

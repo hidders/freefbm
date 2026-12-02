@@ -823,7 +823,12 @@ The phrase helpers \code{h} give the environment (\code{h.env}), the context,
 \code{h.with(env)}, sub-phrases (\code{h.sentence}, \code{h.clause},
 \code{h.vp}), names (\code{h.name}, \code{h.plural}, \code{h.typeLabel},
 \code{h.subscript}), the lexicon entry and gender of a variable's type
-(\code{h.entry}, \code{h.gender}), \code{h.ref} and \code{h.reading}.
+(\code{h.entry}, \code{h.gender}), \code{h.ref}, \code{h.reading}, and
+\code{h.tupleJoins(f)}: for a closure over tuples whose step has a fact atom
+with a reading that writes the parts of each end next to each other, joined
+by the same words, those words and the cases of the parts' slots, so a tuple
+is named ``Course$_1$ in Term$_1$'' instead of ``the combination of
+Course$_1$ and Term$_1$''.
 
 \paragraph{Shared structural tests.}
 \code{structure.js} holds the tests every language uses, so that languages

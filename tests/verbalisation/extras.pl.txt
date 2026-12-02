@@ -70,9 +70,13 @@ Jeśli jakiś Przedmiot has jakiś EnrolmentCount, to ten EnrolmentCount wynosi 
 ∀ Student ∀ Course ∀ Credits (((Student assists in Course) ∧ (Course is worth Credits)) → ∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))
 Jeśli jakiś Student asystuje przy jakimś Przedmiocie i ten Przedmiot ma jakąś Punktację, to ten Student has credit load jakiś TotalCredits, który wynosi (ta Punktacja plus 5) razy 2.
 
+# Derivation rule · Term is eventually followed by Term
+∀ Term₁ ∀ Term₂ ((Term₁ is eventually followed by Term₂) ↔ ∃ Course₁ ∃ Course₂ [TC^{*}_{(Term₃,Course₃),(Term₄,Course₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Term₁, Course₁), (Term₂, Course₂)))
+Semestr₁ is eventually followed by Semestr₂ wtedy i tylko wtedy, gdy istnieją jakiś Przedmiot₁ i jakiś Przedmiot₂ takie, że kombinacja Semestru₁ i Przedmiotu₁ jest połączona z kombinacją Semestru₂ i Przedmiotu₂ przez zero lub więcej kroków, każdy od kombinacji jakiegoś Semestru₃ i jakiegoś Przedmiotu₃ do kombinacji jakiegoś Semestru₄ i jakiegoś Przedmiotu₄, takich, że Przedmiot₃ w Semestrze₃ prowadzi do Przedmiotu₄ w Semestrze₄.
+
 # Derivation rule · Course is eventually followed by Course
 ∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
-Przedmiot₁ is eventually followed by Przedmiot₂ wtedy i tylko wtedy, gdy istnieją jakiś Semestr₁ i jakiś Semestr₂ takie, że kombinacja Przedmiotu₁ i Semestru₁ jest połączona z kombinacją Przedmiotu₂ i Semestru₂ przez jeden lub więcej kroków, każdy od kombinacji jakiegoś Przedmiotu₃ i jakiegoś Semestru₃ do kombinacji jakiegoś Przedmiotu₄ i jakiegoś Semestru₄, takich, że Przedmiot₃ in Semestr₃ leads to Przedmiot₄ in Semestr₄.
+Przedmiot₁ is eventually followed by Przedmiot₂ wtedy i tylko wtedy, gdy istnieją jakiś Semestr₁ i jakiś Semestr₂ takie, że Przedmiot₁ w Semestrze₁ jest połączony z Przedmiotem₂ w Semestrze₂ przez jeden lub więcej kroków, każdy od jakiegoś Przedmiotu₃ w Semestrze₃ do jakiegoś Przedmiotu₄ w Semestrze₄, takich, że Przedmiot₃ w Semestrze₃ prowadzi do Przedmiotu₄ w Semestrze₄.
 
 # Uniqueness (deontic) · StaffMember mentors Student
 O(∀ Student ∃^{≤1} StaffMember (StaffMember mentors Student))

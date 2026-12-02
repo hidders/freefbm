@@ -454,9 +454,16 @@ const functions = {
   // Kombination von … zu einer Kombination von …".
   closure: (h, f) => {
     const k = f.vars.length / 2
-    const subj = k > 1 ? [kw('die Kombination von'), joinList(f.args.slice(0, k).map(x => h.ref(x, 'dat')), 'und')] : h.ref(f.args[0])
-    const obj = k > 1 ? [kw('der Kombination von'), joinList(f.args.slice(k).map(x => h.ref(x, 'dat')), 'und')] : h.ref(f.args[1], 'dat')
-    const each = (vs) => (k > 1 ? [kw('einer Kombination von'), joinList(vs.map(v => np(h, v, 'some', 'dat')), 'und')] : np(h, vs[0], 'some', 'dat'))
+    // tuples named through the step's reading, each later part in the case
+    // the reading gives its slot: "Kurs₁ im Semester₁"
+    const j = h.tupleJoins(f)
+    const joined = (xs, c, first, rest) => xs.flatMap((x, i) => (i ? [kw(j.joins[i - 1]), rest(x, j.cases[i] ?? 'dat')] : [first(x, c)]))
+    const end = (xs, c) => (j ? joined(xs, c, (x, cc) => h.ref(x, cc), (x, cc) => h.ref(x, cc))
+      : [kw(c === 'nom' ? 'die Kombination von' : 'der Kombination von'), joinList(xs.map(x => h.ref(x, 'dat')), 'und')])
+    const subj = k > 1 ? end(f.args.slice(0, k), 'nom') : h.ref(f.args[0])
+    const obj = k > 1 ? end(f.args.slice(k), 'dat') : h.ref(f.args[1], 'dat')
+    const each = (vs) => (k > 1 ? (j ? joined(vs, 'dat', (v, c) => np(h, v, 'some', c), (v, c) => np(h, v, 'bare', c))
+      : [kw('einer Kombination von'), joinList(vs.map(v => np(h, v, 'some', 'dat')), 'und')]) : np(h, vs[0], 'some', 'dat'))
     const middle = [kw('über'), kw(f.star ? 'null oder mehr Schritte' : 'einen oder mehrere Schritte'), kw('mit'), obj, kw('verbunden')]
     const tail = [punct(','), kw('jeweils von'), each(f.vars.slice(0, k)), kw('zu'), each(f.vars.slice(k)),
       kw('derart'), punct(','), kw('dass'), h.clause(f.body, { form: 'sub' })]

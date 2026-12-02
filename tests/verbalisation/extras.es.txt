@@ -70,9 +70,13 @@ Si un Curso has un EnrolmentCount, entonces ese EnrolmentCount es el número de 
 ∀ Student ∀ Course ∀ Credits (((Student assists in Course) ∧ (Course is worth Credits)) → ∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))
 Si un Estudiante asiste en un Curso y ese Curso tiene un Número de créditos, entonces ese Estudiante has credit load un TotalCredits que es (ese Número de créditos más 5) por 2.
 
+# Derivation rule · Term is eventually followed by Term
+∀ Term₁ ∀ Term₂ ((Term₁ is eventually followed by Term₂) ↔ ∃ Course₁ ∃ Course₂ [TC^{*}_{(Term₃,Course₃),(Term₄,Course₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Term₁, Course₁), (Term₂, Course₂)))
+Periodo₁ is eventually followed by Periodo₂ si y solo si hay un Curso₁ y un Curso₂ tales que la combinación de Periodo₁ y Curso₁ está unida a la combinación de Periodo₂ y Curso₂ por cero o más pasos, cada uno de una combinación de Periodo₃ y Curso₃ a una combinación de Periodo₄ y Curso₄ tal que Curso₃ en Periodo₃ lleva a Curso₄ en Periodo₄.
+
 # Derivation rule · Course is eventually followed by Course
 ∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
-Curso₁ is eventually followed by Curso₂ si y solo si hay un Periodo₁ y un Periodo₂ tales que la combinación de Curso₁ y Periodo₁ está unida a la combinación de Curso₂ y Periodo₂ por uno o más pasos, cada uno de una combinación de Curso₃ y Periodo₃ a una combinación de Curso₄ y Periodo₄ tal que Curso₃ in Periodo₃ leads to Curso₄ in Periodo₄.
+Curso₁ is eventually followed by Curso₂ si y solo si hay un Periodo₁ y un Periodo₂ tales que Curso₁ en Periodo₁ está unido a Curso₂ en Periodo₂ por uno o más pasos, cada uno de un Curso₃ en Periodo₃ a un Curso₄ en Periodo₄ tal que Curso₃ en Periodo₃ lleva a Curso₄ en Periodo₄.
 
 # Uniqueness (deontic) · StaffMember mentors Student
 O(∀ Student ∃^{≤1} StaffMember (StaffMember mentors Student))

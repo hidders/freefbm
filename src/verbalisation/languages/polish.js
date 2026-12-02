@@ -214,6 +214,20 @@ const noun = (h, v, c = 'nom', plural = false) => typeTok(nounForm(h.entry(v), c
 // A noun phrase of the given kind for y, in case c: 'some' (jakiś
 // Przedmiot), 'none' (żaden Przedmiot), 'each' (każdy Przedmiot), 'bare'
 // (Przedmiot) or a counting quantifier node.
+// A closure over tuples named through its step's reading, each later part
+// in the case the reading gives its slot: "Przedmiot₁ w Semestrze₁ jest
+// połączony z Przedmiotem₂ w Semestrze₂ …, każdy od jakiegoś Przedmiotu₃ w
+// Semestrze₃ do jakiegoś Przedmiotu₄ w Semestrze₄, takich, że …"
+function closureJoined(h, f, j) {
+  const k = f.vars.length / 2
+  const joined = (xs, c, first, rest) => xs.flatMap((x, i) => (i ? [kw(j.joins[i - 1]), rest(x, j.cases[i] ?? 'loc')] : [first(x, c)]))
+  const end = (xs, c) => joined(xs, c, (x, cc) => h.ref(x, cc), (x, cc) => h.ref(x, cc))
+  const each = (vs) => joined(vs, 'gen', (v, c) => np(h, v, 'some', c), (v, c) => np(h, v, 'bare', c))
+  return seq(end(f.args.slice(0, k), 'nom'), kw('jest połączony z'), end(f.args.slice(k), 'ins'),
+    kw(f.star ? 'przez zero lub więcej kroków, każdy od' : 'przez jeden lub więcej kroków, każdy od'),
+    each(f.vars.slice(0, k)), kw('do'), each(f.vars.slice(k)), punct(','), kw('takich'), punct(','), kw('że'), h.clause(f.body))
+}
+
 function np(h, y, kind, c = 'nom') {
   const g = gender(h, y)
   if (kind && typeof kind === 'object') {
@@ -397,7 +411,7 @@ const functions = {
     ? [h.term(f.args[0]), kw(PREDICATES[f.op] ?? f.op), h.term(f.args[1])]
     : [kw(PREDICATES[f.op] ?? f.op), punct('('), joinList(f.args.map(a => h.term(a)), 'i'), punct(')')],
   // Over tuples: "kombinacja … jest połączona z kombinacją …"
-  closure: (h, f) => (f.vars.length > 2 ? seq(kw('kombinacja'), joinList(f.args.slice(0, f.vars.length / 2).map(x => h.ref(x, 'gen')), 'i'),
+  closure: (h, f) => (f.vars.length > 2 && h.tupleJoins(f) ? closureJoined(h, f, h.tupleJoins(f)) : f.vars.length > 2 ? seq(kw('kombinacja'), joinList(f.args.slice(0, f.vars.length / 2).map(x => h.ref(x, 'gen')), 'i'),
     kw('jest połączona z kombinacją'), joinList(f.args.slice(f.vars.length / 2).map(x => h.ref(x, 'gen')), 'i'),
     kw(f.star ? 'przez zero lub więcej kroków, każdy od kombinacji' : 'przez jeden lub więcej kroków, każdy od kombinacji'),
     joinList(f.vars.slice(0, f.vars.length / 2).map(v => np(h, v, 'some', 'gen')), 'i'), kw('do kombinacji'),

@@ -70,9 +70,13 @@ Il est impossible qu'il existe un Cours et un EnrolmentCount telles que ce Cours
 ¬(∃ Student ∃ Course ∃ Credits ((Student assists in Course) ∧ (Course is worth Credits) ∧ ¬(∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))))
 Il est impossible qu'il existe un Étudiant, un Cours et un Nombre de crédits telles que cet Étudiant assiste à ce Cours et ce Cours a ce Nombre de crédits et il n'est pas vrai que cet Étudiant has credit load un TotalCredits qui est (ce Nombre de crédits plus 5) fois 2.
 
+# Derivation rule · Term is eventually followed by Term
+∀ Term₁ ∀ Term₂ ((Term₁ is eventually followed by Term₂) ↔ ∃ Course₁ ∃ Course₂ [TC^{*}_{(Term₃,Course₃),(Term₄,Course₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Term₁, Course₁), (Term₂, Course₂)))
+Période₁ is eventually followed by Période₂ si et seulement s'il existe un Cours₁ et un Cours₂ telles que la combinaison de Période₁ et Cours₁ est reliée à la combinaison de Période₂ et Cours₂ par zéro ou plusieurs étapes, chacune d’une combinaison de Période₃ et Cours₃ à une combinaison de Période₄ et Cours₄ telle que Cours₃ en Période₃ mène à Cours₄ en Période₄.
+
 # Derivation rule · Course is eventually followed by Course
 ∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
-Cours₁ is eventually followed by Cours₂ si et seulement s'il existe une Période₁ et une Période₂ telles que la combinaison de Cours₁ et Période₁ est reliée à la combinaison de Cours₂ et Période₂ par une ou plusieurs étapes, chacune d’une combinaison de Cours₃ et Période₃ à une combinaison de Cours₄ et Période₄ telle que Cours₃ in Période₃ leads to Cours₄ in Période₄.
+Cours₁ is eventually followed by Cours₂ si et seulement s'il existe une Période₁ et une Période₂ telles que Cours₁ en Période₁ est relié à Cours₂ en Période₂ par une ou plusieurs étapes, chacune d'un Cours₃ en Période₃ à un Cours₄ en Période₄ tel que Cours₃ en Période₃ mène à Cours₄ en Période₄.
 
 # Uniqueness (deontic) · StaffMember mentors Student
 F(∃ Student ∃^{>1} StaffMember (StaffMember mentors Student))
