@@ -1028,6 +1028,19 @@ export function generateRelational(state, ormSchemaId, opts = {}) {
   }
 }
 
+// The derived elements whose rule can't be written as a view, with why: what
+// Generate finds by generating (the dialog's preview plans with it).
+export function viewFailures(state, ormSchemaId, opts = {}) {
+  let cant = new Map()
+  for (let round = 0; round < 5; round++) {
+    const g = generateOnce(state, ormSchemaId, { ...opts, cant })
+    const fresh = [...g.failed].filter(([id]) => !cant.has(id))
+    if (!fresh.length) break
+    cant = new Map([...cant, ...fresh])
+  }
+  return cant
+}
+
 function generateOnce(state, ormSchemaId, { schemaId = null, surrogates = 'never', overrides = {}, mappingName = null, schemaName = 'ORM2', cant = new Map() } = {}) {
   const plan = planRelational(state, ormSchemaId, { surrogates, overrides, cant })
   const sql = planDdl(plan, schemaName)
