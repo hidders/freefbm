@@ -225,7 +225,9 @@ export function makePopulationEvaluator(rawData) {
       const kindName = kindOf(a.typeIds)
       if (!kindName) return { raw }
       const p = parseLiteral(raw, VALUE_KINDS[kindName])
-      return 'value' in p ? { value: p.value, raw } : undefined
+      // (A stored value that does not read as its datatype keeps its text,
+      // which ≈ compares; it has no value for anything else.)
+      return 'value' in p ? { value: p.value, raw } : { raw }
     }
     // A key for the data value of a variable such that two variables are ≈
     // under the comparison's sort exactly when their keys are equal, or

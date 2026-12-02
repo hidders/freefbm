@@ -165,7 +165,7 @@ function verify(input, label, ex, last) {
     const err = () => r.err.trim().split('\n').filter(l => !/^(NOTICE|DETAIL|drop cascades)/.test(l.trim())).slice(0, 3).join(' | ')
     // Sample rows the last schema's constraints refuse (a transformation
     // whose assumption they break) can't be loaded, by FreeFBM or the script.
-    if (!r.ok && what === 'expected rows' && broken.length) { console.log(`--   ${name}: the sample rows break the last schema (${issueLines(s(), broken, last)[0]?.text ?? broken[0].kind}): ${err()}`); return }
+    if (!r.ok && (what === 'expected rows' || what === 'composed script') && broken.length) { console.log(`--   ${name}: the sample rows break the last schema (${issueLines(s(), broken, last)[0]?.text ?? broken[0].kind}): ${err()}`); return }
     if (!r.ok) { check(false, `${name}: PostgreSQL refuses the ${what}: ${err()}`); return }
   }
   // Rows compared with generated keys read as the natural keys of the rows
@@ -216,8 +216,9 @@ function transformOptions(schemaId) {
 }
 
 // A view from schema S to a copy of it: each table's rows by a rule over
-// S's table (in every other table, only the rows whose first nullable column
-// is filled in), and each column by a rule that finds the row of S by key.
+// S's table (in every other table nothing refers to, only the rows whose
+// first nullable column is filled in), and each column by a rule that finds
+// the row of S by key.
 function copyView(S) {
   const c = cloneSchema(s(), S, `${s().schemas.find(x => x.id === S).name} (view)`)
   useOrmStore.setState(st => ({
@@ -241,7 +242,9 @@ function copyView(S) {
     const keyOf = (p) => model.columnByFact.get([...c.idMap].find(([, b]) => b === p.factId)?.[0])
     const r = v(t.id)
     const keys = parts.map(p => ({ p, col: keyOf(p), x: v(keyOf(p).vt.id) }))
-    const filled = ti % 2 ? t.columns.find(col => !col.notNull && !col.pk) : null
+    // (Not in a table other tables refer to: their rows would refer to rows
+    // left out.)
+    const filled = ti % 2 && !model.fks.some(f => f.toTable === t) ? t.columns.find(col => !col.notNull && !col.pk) : null
     const w0 = filled && v(filled.vt.id)
     const rowBody = ex([r, ...keys.map(k => k.x), ...(w0 ? [w0] : [])], and(...keys.flatMap(k => [fact(k.col, r.id, k.x.id), eq(k.x.id, k.p.id)]), ...(w0 ? [fact(filled, r.id, w0.id)] : [])))
     const tr = s().addViewRule(viewId, { typeId: to(t.id) }, { open: false })
