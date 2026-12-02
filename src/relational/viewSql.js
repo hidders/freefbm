@@ -47,6 +47,7 @@ const literal = (text) => {
 function compile(side, model, outer, counter) {
   const rows = new Map(outer?.rows ?? []), vals = new Map(outer?.vals ?? []), ys = new Map(outer?.ys ?? [])
   const from = [], where = [], laterals = [], newYs = []
+  const bools = new Set(outer?.bools ?? [])   // values read from boolean columns
   const tableOf = (typeId) => model.tables.find(t => t.id === typeId)
   for (const v of side.vars ?? []) {
     const t = tableOf(v.typeId)
@@ -68,12 +69,15 @@ function compile(side, model, outer, counter) {
     if (v == null || !vals.has(v)) {
       if (!col.notNull || (col.fact?.derivation && !col.pk)) where.push(`${e} IS NOT NULL`)
       if (v != null) vals.set(v, e)
+      if (v != null && col.vt?.datatypeAssignment?.datatypeId === 'boolean') bools.add(v)
     } else where.push(`${e} = ${vals.get(v)}`)
   }
   for (const a of atoms) {
     if (a.t === 'const') {
       if (!vals.has(a.v)) no('a constant for a value no column gives')
-      where.push(`${vals.get(a.v)} = ${literal(a.text)}`)
+      // (MySQL and SQLite: a truth value is TRUE or FALSE, not text.)
+      const b = bools.has(a.v) && ['mysql', 'sqlite'].includes(sqlDialect()) && /^'?(true|false)'?$/i.exec(String(a.text).trim())
+      where.push(`${vals.get(a.v)} = ${b ? b[1].toUpperCase() : literal(a.text)}`)
     } else if (a.t === 'bind') {
       if (!vals.has(a.v)) no(`$${a.y} for a value no column gives`)
       if (ys.has(a.y)) { if (vals.get(a.v) !== ys.get(a.y)) where.push(`${vals.get(a.v)} = ${ys.get(a.y)}`) }
@@ -93,7 +97,8 @@ function compile(side, model, outer, counter) {
     }
     const alias = `u${++counter.n}`
     const body = parts.map(p => selectText(got.map(y => `${p.ys.get(y)} AS ${q(y)}`).join(', '), p)).join(' UNION ')
-    laterals.push(sqlDialect() === 'postgresql' || !sqlDialect() ? `CROSS JOIN LATERAL (${body}) ${alias}` : `CROSS APPLY (${body}) ${alias}`)
+    if (sqlDialect() === 'sqlite') no('a union in a view in SQLite, which has no LATERAL')
+    laterals.push(['postgresql', 'mysql'].includes(sqlDialect()) || !sqlDialect() ? `CROSS JOIN LATERAL (${body}) ${alias}` : `CROSS APPLY (${body}) ${alias}`)
     for (const y of got) { ys.set(y, `${alias}.${q(y)}`); newYs.push(y) }
   }
   for (const a of atoms) {
@@ -106,6 +111,7 @@ function compile(side, model, outer, counter) {
         ys.set(got[0], inner.ys.get(got[0])); newYs.push(got[0])
         continue
       }
+      if (sqlDialect() === 'sqlite') no('an optional part in a view in SQLite, which has no LATERAL')
       const alias = `o${++counter.n}`
       const sel = got.length ? got.map(y => `${inner.ys.get(y)} AS ${q(y)}`).join(', ') : '1 AS present'
       laterals.push(sqlDialect() === 'sqlserver' ? `OUTER APPLY (${selectText(sel, inner).replace(/^SELECT /, 'SELECT TOP 1 ')}) ${alias}`
@@ -117,7 +123,7 @@ function compile(side, model, outer, counter) {
     } else if (a.t === 'tc') where.push(closureSql(a, model, { rows, vals, ys }, counter))
     else if (!['fact', 'const', 'bind', 'type', 'or'].includes(a.t)) no(`${a.t} in a pattern`)
   }
-  return { from, where, laterals, ys, newYs, rows, vals }
+  return { from, where, laterals, ys, newYs, rows, vals, bools }
 }
 
 // SQL Server: the recursive queries of the view being written, put in a
@@ -142,8 +148,10 @@ function closureSql(a, model, outer, counter) {
   const tsql = sqlDialect() === 'sqlserver'
   if (tsql && !tsqlCtes) no('a transitive closure here in a SQL Server query')
   const name = tsql ? `tc${tsqlCtes.length + 1}` : `tc${++counter.n}`
-  // (Both start at every row and keep where they started.)
-  const ora = sqlDialect() === 'oracle' || tsql
+  // (Both start at every row and keep where they started; so does MySQL,
+  // which works out a recursive WITH correlated with an outer row once.)
+  const my = sqlDialect() === 'mysql'
+  const ora = sqlDialect() === 'oracle' || tsql || my
   const n = yvs.length
   const rs = yvs.map((_, i) => (n === 1 ? 'r' : `r${i + 1}`))
   const sc = yvs.map((_, i) => (n === 1 ? 's' : `s${i + 1}`))
@@ -178,8 +186,8 @@ function closureSql(a, model, outer, counter) {
     tsqlCtes.push(`${name}(${[...sc, ...rs, path].join(', ')}) AS (${withPath(base, false)} UNION ALL ${withPath(rec, true)})`)
     reach = `EXISTS (SELECT 1 FROM ${name} WHERE ${eq(ss, sc)} AND ${eq(ts, rs)})`
   } else if (ora) {
-    for (const m of `${base.sql} ${rec.sql}`.matchAll(/\b([a-z]+\d+)\./g)) if (![...base.inner.from, ...rec.inner.from].some(f => f === m[1] || f.endsWith(` ${m[1]}`))) no('Oracle cannot use a parameter of a transitive closure from outside it')
-    reach = `EXISTS (WITH ${name}(${[...sc, ...rs].join(', ')}) AS (${base.sql} UNION ALL ${rec.sql}) CYCLE ${[...sc, ...rs].join(', ')} SET ${name}_cycle TO 1 DEFAULT 0 SELECT 1 FROM ${name} WHERE ${eq(ss, sc)} AND ${eq(ts, rs)})`
+    for (const m of `${base.sql} ${rec.sql}`.matchAll(/\b([a-z]+\d+)\./g)) if (![...base.inner.from, ...rec.inner.from].some(f => f === m[1] || f.endsWith(` ${m[1]}`))) no(`${my ? 'MySQL' : 'Oracle'} cannot use a parameter of a transitive closure from outside it`)
+    reach = my ? `EXISTS (WITH RECURSIVE ${name}(${[...sc, ...rs].join(', ')}) AS (${base.sql} UNION ${rec.sql}) SELECT 1 FROM ${name} WHERE ${eq(ss, sc)} AND ${eq(ts, rs)})` : `EXISTS (WITH ${name}(${[...sc, ...rs].join(', ')}) AS (${base.sql} UNION ALL ${rec.sql}) CYCLE ${[...sc, ...rs].join(', ')} SET ${name}_cycle TO 1 DEFAULT 0 SELECT 1 FROM ${name} WHERE ${eq(ss, sc)} AND ${eq(ts, rs)})`
   } else reach = `EXISTS (WITH RECURSIVE ${name}(${rs.join(', ')}) AS (${base.sql} UNION ${rec.sql}) SELECT 1 FROM ${name} WHERE ${eq(ts, rs)})`
   if (!a.star) return reach
   const same = ss.map((x, i) => `${x} = ${ts[i]}`).join(' AND ')
@@ -330,7 +338,7 @@ function viewsWith(state, model, typeSql, bases) {
       if (!t.pk?.length) no(`${t.name} has no primary key`)
       const rowsView = rowRule?.mode === 'derived'
       if (rowsView) { res.kind = 'view'; res.baseName = null }
-      const typed = (c) => { const ty = typeSql(c.vt.datatypeAssignment, null); return ty ? (sqlDialect() !== 'postgresql' ? `CAST(NULL AS ${ty})` : `NULL::${ty}`) : 'NULL' }
+      const typed = (c) => { const ty = typeSql(c.vt.datatypeAssignment, null); return ty && !['mysql', 'sqlite'].includes(sqlDialect()) ? (sqlDialect() !== 'postgresql' ? `CAST(NULL AS ${ty})` : `NULL::${ty}`) : 'NULL' }
       // Columns a columns rule derives fully: never stored, never in the rows' query.
       const colDerived = new Set(colRules.filter(r => r.mode === 'derived').flatMap(r => Object.keys(r.head).filter(id => !key.has(id))))
       const baseCols = t.columns.filter(c => !(rowsView ? colDerived : derivedCols).has(c.fact.id))

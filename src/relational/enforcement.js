@@ -47,14 +47,13 @@ import { tableViews, storedTablesOf } from './viewSql.js'
 import { asForeignKey } from './foreignKeyRewrite.js'
 import { typeSql } from './ddlExport.js'
 
-// The SQL DBMSs a schema can be written for. PostgreSQL, Oracle and SQL
-// Server are written; the others are the plan's next stages.
+// The SQL DBMSs a schema can be written for.
 export const SQL_TARGETS = [
   { id: 'postgresql', name: 'PostgreSQL', ready: true, deferredTriggers: true, assertions: false },
   { id: 'oracle', name: 'Oracle (23.26.1 or later)', ready: true, deferredTriggers: false, assertions: true },
   { id: 'sqlserver', name: 'SQL Server (2022 or later)', ready: true, deferredTriggers: false, assertions: false },
-  { id: 'mysql', name: 'MySQL', ready: false },
-  { id: 'sqlite', name: 'SQLite', ready: false },
+  { id: 'mysql', name: 'MySQL (8.4 or later)', ready: true, deferredTriggers: false, assertions: false },
+  { id: 'sqlite', name: 'SQLite (3.35 or later)', ready: true, deferredTriggers: false, assertions: false },
 ]
 export const targetOf = (id) => SQL_TARGETS.find(t => t.id === id && t.ready) ?? SQL_TARGETS[0]
 
@@ -66,6 +65,24 @@ export function sqlSettings(schema) {
     assertions: s.assertions === 'audit' ? 'audit' : 'triggers',
     overrides: s.overrides && typeof s.overrides === 'object' ? s.overrides : {},
   }
+}
+
+// MySQL and SQLite have no deferred triggers: an assertion that asks for
+// rows is checked after each row, except while the transaction holds a row
+// of this table (other transactions do not see it); deleting that row checks
+// them all once (a trigger on it). Scripts that load rows (populationSql,
+// composed scripts) do so.
+export const DEFER_TABLE = 'freefbm_deferred'
+const ROW_TRIGGERS = new Set(['mysql', 'sqlite'])
+export const defersAssertions = (plan) => ROW_TRIGGERS.has(plan?.target?.id) && (plan.items ?? []).some(x => x.technique === 'trigger' && x.entry?.mustHave)
+// The statements around a load: [after the start of the transaction, before its end].
+// (name: the table as the script writes it.)
+export function deferLines(state, schemaId, target, name = DEFER_TABLE) {
+  if (!ROW_TRIGGERS.has(target)) return null
+  const schema = (state.schemas ?? []).find(x => x.id === schemaId)
+  if (!defersAssertions(planEnforcement(state, schemaId, { ...sqlSettings(schema), target }))) return null
+  return [[`INSERT INTO ${name} VALUES (1);   -- assertions that ask for rows are checked once, at the end`],
+    [`DELETE FROM ${name};   -- checks them`]]
 }
 
 // The comment the exports write for constraints over views that need no
@@ -270,7 +287,8 @@ export function planEnforcement(state, schemaId, settings0 = null) {
       const viaViews = read.some(id => views.get(id)?.kind === 'view' || views.get(id)?.kind === 'base')
       item({ ...base, technique: 'trigger', choice, status: 'enforced', entry: { ...entry, mustHave },
         note: [why ?? null, viaViews ? `on the stored tables behind the views it reads (${stored.map(id => views.get(id)?.kind === 'base' ? views.get(id).baseName : model.tables.find(t => t.id === id)?.name).filter(Boolean).join(', ')})` : null,
-          mustHave ? `checked after each statement, as ${target.name.replace(/ \(.*/, '')} has no deferred triggers` : null].filter(Boolean).join('; ') || null })
+          mustHave ? (ROW_TRIGGERS.has(target.id) ? `checked after each row, as ${target.name.replace(/ \(.*/, '')} has no deferred triggers, or once at the end of a load that defers it (a row in ${DEFER_TABLE})`
+            : `checked after each statement, as ${target.name.replace(/ \(.*/, '')} has no deferred triggers`) : null].filter(Boolean).join('; ') || null })
     })
   }
 

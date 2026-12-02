@@ -50,9 +50,12 @@ import { formulaToSql } from '../relational/formulaSql.js'
 import { tableViews } from '../relational/viewSql.js'
 import { typeSql } from '../relational/ddlExport.js'
 import { sqlServerType } from '../relational/mssqlDdl.js'
+import { mysqlType } from '../relational/mysqlDdl.js'
+import { sqliteType } from '../relational/sqliteDdl.js'
 import { oracleType } from '../relational/oracleDdl.js'
 import { relationalView } from '../relational/relationalView.js'
-import { fkOrder } from '../relational/populationSql.js'
+import { fkOrder, mysqlForeignKeyChecks } from '../relational/populationSql.js'
+import { deferLines, DEFER_TABLE } from '../relational/enforcement.js'
 import { quoteIdent as q, withDialect, sqlDialect } from '../relational/sqlNames.js'
 
 class ComposeError extends Error {}
@@ -939,11 +942,12 @@ const readsTable = (e, t) => e.t === 'lookup' && (e.table === t || e.where.some(
 // the chain invents stands for, k1…kn, and the key the database gives it).
 const mapLookup = (t, exprs) => ({ t: 'lookup', map: true, table: t, col: t.pk[0], where: exprs.map(expr => ({ col: null, expr })) })
 // (SQL Server: a #temporary table; Oracle: a private temporary table, whose
-// name starts with ORA$PTT_.)
+// name starts with ORA$PTT_; SQLite: a temporary table; MySQL: a table.)
 function mapName(t) {
   const name = `freefbm_map_${t.name}`
   if (sqlDialect() === 'sqlserver') return /^[A-Za-z0-9_]+$/.test(name) ? `#${name}` : `[#${name.replace(/]/g, ']]')}]`
   if (sqlDialect() === 'oracle') return /^[a-z0-9_]+$/.test(name) ? `ora$ptt_${name}` : `"ORA$PTT_${name.replace(/"/g, '""')}"`
+  if (sqlDialect() === 'sqlite') return `temp.${q(name)}`
   return q(name)
 }
 
@@ -954,7 +958,13 @@ const leavesOf = (e) => (e.t === 'lookup' ? e.where.flatMap(w => leavesOf(w.expr
 const leafColumns = (e, col) => (e.t === 'lookup' ? e.where.flatMap(w => leafColumns(w.expr, w.col)) : [col ?? null])
 // A constant is text to PostgreSQL once it is in a union: an output that is
 // a constant is cast to the type of the column its value goes to.
-function typedConstants(sql, types) {
+// (MySQL casts only to a few types: text is CHAR, whole numbers SIGNED.)
+const mysqlCast = (ty) => (/^(TINY|SMALL|MEDIUM|BIG)?INT\b|^BOOLEAN/i.test(ty) ? 'SIGNED' : /CHAR|TEXT/i.test(ty) ? 'CHAR' : /BLOB|BINARY/i.test(ty) ? 'BINARY' : ty)
+function typedConstants(sql, types0) {
+  const types = sqlDialect() === 'mysql' ? new Map([...types0].map(([k, t]) => [k, t && mysqlCast(t)])) : types0
+  // (MySQL and SQLite write a truth value as TRUE or FALSE, which is 1 or 0:
+  // into a text column it goes as the word.)
+  if (['mysql', 'sqlite'].includes(sqlDialect())) sql = sql.replace(/\b(TRUE|FALSE) AS (\w+)/g, (m, b, name) => (/CHAR|TEXT|CLOB/i.test(types0.get(name) ?? '') ? `'${b.toLowerCase()}' AS ${name}` : m))
   return sql.replace(/('(?:[^']|'')*') AS (\w+)/g, (m, lit, name) => (types.get(name) ? `CAST(${lit} AS ${types.get(name)}) AS ${name}` : m))
 }
 // An expression as SQL, its terms read as ref(i) in the order of leavesOf.
@@ -1240,13 +1250,18 @@ export function composeExchangeSql(state, ex, opts = {}) {
       for (const id of [ends.from, ends.to]) if (state.schemas?.find(x => x.id === id)?.profile === 'relational') relationalView(state, id)
     } catch { /* checkExchange says why */ }
   }
-  return withDialect(dialect, () => compose(state, ex, opts))
+  // (MySQL, SQLite: whether the last schema's assertions wait for the end.)
+  let defers = false
+  try { defers = !!deferLines(state, stepEnds(state, ex.steps.at(-1)).to, dialect) } catch { /* checkExchange says why */ }
+  return withDialect(dialect, () => compose(state, ex, { ...opts, defers }))
 }
 
-function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '' } = {}) {
+function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '', defers = false } = {}) {
   const dialect = sqlDialect()
   const tsql = dialect === 'sqlserver', ora = dialect === 'oracle'
-  const typeFor = tsql ? (a, g) => sqlServerType(a, g)?.type ?? null : ora ? (a, g) => oracleType(a, g)?.type ?? null : typeSql
+  const my = dialect === 'mysql', lite = dialect === 'sqlite'
+  const typer = { sqlserver: sqlServerType, oracle: oracleType, mysql: mysqlType, sqlite: sqliteType }[dialect]
+  const typeFor = typer ? (a, g) => typer(a, g)?.type ?? null : typeSql
   const as = ora ? '' : ' AS'   // (Oracle: no AS before a table alias)
   try {
     const problems = checkExchange(state, ex).filter(p => !/passes a schema twice/.test(p.message))
@@ -1281,6 +1296,7 @@ function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '
     const inSchema = (schema, name) => (schema ? `${schema.split('.').map(x => q(x.trim())).join('.')}.${q(name)}` : q(name))
     const qualify = (table) => inSchema(sourceSchema, table.name)
     const inTarget = (name) => inSchema(targetSchema, name)
+    const defer = defers ? [[`INSERT INTO ${inTarget(DEFER_TABLE)} VALUES (1);   -- assertions that ask for rows are checked once, at the end`], [`DELETE FROM ${inTarget(DEFER_TABLE)};   -- checks them`]] : null
     // (T-SQL: the recursive queries a table's SELECTs use, written at the
     // top of each of its statements.)
     let hoisted = []
@@ -1296,9 +1312,19 @@ function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '
     // (ddlExport.js) are checked once, on all the rows. (SQL Server checks
     // its assertion triggers after each statement; Oracle starts a
     // transaction by itself.)
+    // (MySQL: a backslash in a string is itself, and key maps are made
+    // before the transaction, as CREATE TABLE ends one.)
+    if (my) lines.push("SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES');")
+    const startAt = lines.length
+    const before = []
     if (tsql) lines.push('SET XACT_ABORT ON;', 'BEGIN TRANSACTION;')
+    else if (my) lines.push('START TRANSACTION;')
+    else if (lite) lines.push('PRAGMA foreign_keys = ON;', 'BEGIN;')
     else if (!ora) lines.push('BEGIN;')
+    if (defer) lines.push(...defer[0])
     if (cyclic && tsql) lines.push('-- Foreign keys form a cycle, which SQL Server cannot defer: turn them off (ALTER TABLE … NOCHECK CONSTRAINT) and check them again afterwards (WITH CHECK CHECK CONSTRAINT).')
+    else if (cyclic && my) lines.push('-- Foreign keys form a cycle, which MySQL cannot defer: they are not checked while the rows go in.', 'SET FOREIGN_KEY_CHECKS = 0;')
+    else if (cyclic && lite) lines.push('-- Foreign keys form a cycle: SQLite checks them (deferred) at the end of the transaction.')
     else if (cyclic) lines.push('-- Foreign keys form a cycle: run with deferred constraints.', 'SET CONSTRAINTS ALL DEFERRED;')
     lines.push('')
     const written = []
@@ -1416,6 +1442,14 @@ function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '
           if (hoisted.length) lines.push(`WITH ${withHoisted([]).join(',\n')}`)
           lines.push(`SELECT ${ks.map(k => `k.${k}`).join(', ')}, ${numbered}`, `INTO ${mapName(t)}`, `${keysFrom}${option()};`, '')
           after.push(`DROP TABLE ${mapName(t)};`)
+        } else if (my) {
+          before.push(`-- ${t.pk[0].name} of ${t.name}: a key the chain invents and ${t.name} has no natural key for`, `DROP TABLE IF EXISTS ${mapName(t)};`, `CREATE TABLE ${mapName(t)} AS`,
+            `SELECT ${ks.map(k => `k.${k}`).join(', ')}, ROW_NUMBER() OVER (ORDER BY ${ks.map(k => `k.${k}`).join(', ')}) AS id`, `${keysFrom};`, '')
+          lines.push(`UPDATE ${mapName(t)} SET id = id + (SELECT COALESCE(MAX(${pk}), 0) FROM ${full});`, '')
+          after.push(`DROP TABLE ${mapName(t)};`)
+        } else if (lite) {
+          lines.push(`CREATE TEMP TABLE ${q(`freefbm_map_${t.name}`)} AS`, `SELECT ${ks.map(k => `k.${k}`).join(', ')}, ${numbered}`, `${keysFrom};`, '')
+          after.push(`DROP TABLE ${mapName(t)};`)
         } else if (ora) {
           lines.push('-- (A private temporary table belongs to the user who runs the script: run it as that user, without ALTER SESSION SET CURRENT_SCHEMA.)')
           lines.push(`CREATE PRIVATE TEMPORARY TABLE ${mapName(t)} ON COMMIT DROP DEFINITION AS`)
@@ -1455,6 +1489,9 @@ function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '
         if (tsql) {
           lines.push(`WITH ${withHoisted([cte]).join(',\n')}`)
           lines.push(`UPDATE r SET ${q(c.name)} = u.v`, `FROM ${full} AS r JOIN (${u}) AS u ON ${match}${option()};`, '')
+        } else if (my) {
+          lines.push(`UPDATE ${full} AS r JOIN (WITH ${cte}
+${u}) AS u ON ${match}`, `SET r.${q(c.name)} = u.v;`, '')
         } else if (ora) {
           lines.push(`MERGE INTO ${full} r`, `USING (WITH ${cte}\n${u}) u`, `ON (${match})`, `WHEN MATCHED THEN UPDATE SET r.${q(c.name)} = u.v;`, '')
         } else {
@@ -1471,11 +1508,14 @@ function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '
       for (const c of target) {
         if (!c.generated) continue
         if (ora) after.push(`ALTER TABLE ${full} MODIFY (${q(c.name)} GENERATED BY DEFAULT AS IDENTITY (START WITH LIMIT VALUE));`)
-        else if (!tsql) lines.push(`SELECT setval(pg_get_serial_sequence(${lit(full)}, ${lit(c.name)}), COALESCE(MAX(${q(c.name)}), 0) + 1, false) FROM ${full};`, '')
+        else if (!tsql && !my && !lite) lines.push(`SELECT setval(pg_get_serial_sequence(${lit(full)}, ${lit(c.name)}), COALESCE(MAX(${q(c.name)}), 0) + 1, false) FROM ${full};`, '')
       }
     }
+    if (cyclic && my) lines.push(...mysqlForeignKeyChecks(lastModel.tables, (t) => inTarget(views.get(t.id)?.kind === 'base' ? views.get(t.id).baseName : t.name), views), 'SET FOREIGN_KEY_CHECKS = 1;', '')
+    if (defer) lines.push(...defer[1])
     lines.push(tsql ? 'COMMIT TRANSACTION;' : 'COMMIT;', '')
     if (after.length) lines.push(...after, '')
+    if (before.length) lines.splice(startAt, 0, ...before)
     if (empty.length) notes.push(`Nothing earlier in the chain gives rows of ${empty.length === 1 ? '' : 'these tables: '}${empty.join(', ')}${empty.length === 1 ? ', so it is left out' : ''}.`)
     if (!written.length) notes.push('No table of the last schema gets rows.')
     return { sql: lines.join('\n'), tables: written, notes }
