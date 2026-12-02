@@ -303,11 +303,16 @@ export function makePopulationEvaluator(rawData) {
       const inner = []
       while (body?.t === 'exists' && !env.has(body.v.id)) { inner.push({ id: body.v.id, typeIds: [body.v.typeId] }); body = body.body }
       const own = [...v, ...w]
+      // (The objects of each node too, for binding a closure's ends.)
+      const objs = new Map()
       for (const e of solve(body, [...own.map(x => ({ id: x.id, typeIds: [x.typeId] })), ...inner], env, 0, own.map(x => x.id))) {
-        const from = tcKey(v.map(x => x.id), e)
+        const from = tcKey(v.map(x => x.id), e), to = tcKey(w.map(x => x.id), e)
         if (!adj.has(from)) adj.set(from, [])
-        adj.get(from).push(tcKey(w.map(x => x.id), e))
+        adj.get(from).push(to)
+        if (!objs.has(from)) objs.set(from, v.map(x => e.get(x.id)))
+        if (!objs.has(to)) objs.set(to, w.map(x => e.get(x.id)))
       }
+      adj.objs = objs
       s.byParams.set(pk, adj)
       return adj
     }
@@ -513,11 +518,75 @@ export function makePopulationEvaluator(rawData) {
       combine(0, new Map(env0))
       return out
     }
+    // A conjunction with a closure whose ends are all open variables, its
+    // parameters bound: its ends bound from the closure's graph (each node
+    // and what it reaches; for TC* also each tuple of the ends' types with
+    // itself), then the rest solved under each such binding, instead of
+    // trying every combination of the ends' objects (n² of them for a
+    // closure of single variables, n⁴ over pairs).
+    const closureBindings = (formula, vs, env0, limit, project) => {
+      const conjuncts = formula.t === 'and' ? formula.args : [formula]
+      const open = new Map(vs.filter(v => !env0.has(v.id)).map(v => [v.id, v]))
+      const n = conjuncts.find(c => c.t === 'tc' && (c.args ?? []).length >= 2 && c.args.every(id => open.has(id))
+        && new Set(c.args).size === c.args.length && paramIds(c).every(id => env0.has(id) || !vs.some(v => v.id === id)))
+      if (!n) return null
+      const { s: ss, t: ts } = tcParts(n)
+      const adj = tcSteps(n, env0)
+      if (state.failure) return []
+      // The objects of a node as values of the variables ids, or null when
+      // one is not of its variable's type.
+      const asVars = (ids, objs) => {
+        const out = []
+        for (let i = 0; i < ids.length; i++) {
+          const v = open.get(ids[i]), o = objs[i]
+          if (!o) return null
+          if (o.typeIds?.[0] !== v.typeIds[0] && !population(v.typeIds[0]).keys?.has(o.key)) return null
+          out.push({ cell: o.cell, key: o.key, typeIds: v.typeIds })
+        }
+        return out
+      }
+      const starts = new Map([...adj.keys()].map(k => [k, adj.objs.get(k)]))
+      if (n.star) {
+        // (Every tuple of the ends' types reaches itself.)
+        let tuples = [[]]
+        for (const id of ss) tuples = tuples.flatMap(t => domain(open.get(id).typeIds[0]).map(cell => [...t, { cell, key: keyOf(cell), typeIds: open.get(id).typeIds }]))
+        for (const t of tuples) { const k = ss.length === 1 ? t[0].key : JSON.stringify(t.map(o => o.key)); if (!starts.has(k)) starts.set(k, t) }
+      }
+      const rest = vs.filter(v => !ss.includes(v.id) && !ts.includes(v.id))
+      const out = []
+      const seen = project ? new Set() : null
+      for (const [from, objs] of starts) {
+        const sv = asVars(ss, objs)
+        if (!sv) continue
+        const reach = new Set(n.star ? [from] : [])
+        const todo = [from], visited = new Set([from])
+        while (todo.length) for (const k of adj.get(todo.pop()) ?? []) { reach.add(k); if (!visited.has(k)) { visited.add(k); todo.push(k) } }
+        for (const to of reach) {
+          const tv = asVars(ts, to === from && !adj.objs.has(to) ? objs : adj.objs.get(to))
+          if (!tv) continue
+          const env = new Map(env0)
+          ss.forEach((id, i) => env.set(id, sv[i]))
+          let clash = false
+          ts.forEach((id, i) => { if (env.has(id) && env.get(id).key !== tv[i].key) clash = true; env.set(id, tv[i]) })
+          if (clash) continue
+          const got = rest.length || conjuncts.length > 1 ? solve(formula, rest, env, limit ? limit - out.length : 0, project) : [env]
+          if (state.failure) return out
+          for (const e of got) {
+            if (seen) { const k = JSON.stringify(project.map(id => e.get(id)?.key)); if (seen.has(k)) continue; seen.add(k) }
+            out.push(e)
+            if (limit && out.length >= limit) return out
+          }
+        }
+      }
+      return out
+    }
     // With project (variable ids), one binding per combination of their
     // values: once they are bound, the other variables are existential and
     // one witness is enough (a rule with many ∃ variables may have far more
     // bindings than answers).
     const solve = (formula, vs, env0 = new Map(), limit = 0, project = null) => {
+      const byClosure = closureBindings(formula, vs, env0, limit, project)
+      if (byClosure) return byClosure
       if (project && !limit) {
         const split = solveApart(formula, vs, env0, project)
         if (split) return split
