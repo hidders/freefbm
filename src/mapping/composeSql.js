@@ -21,15 +21,18 @@
 //     its frontier values the atom's arguments;
 //   - an identifying fact equates an instance with its value: values meet
 //     across schemas by ≈ as in views, an entity with a reference mode being
-//     the value it is identified by, a row being its primary key.
+//     the value it is identified by, a row being its primary key. An
+//     instance of a type with a composite identifier is the list of its key
+//     values (keyLeaves): its variable stands for one variable per value (its
+//     slots), and an identifying fact equates the slots its part gives.
 //
 // Disjunctions are taken out as unions. The query over the first schema is
 // written as SQL by formulaSql.js (the query of ∀ō ¬φ is SELECT ō WHERE φ).
 //
 // composeExchangeSql(state, ex) → { sql, tables: [{ name, rules }], notes } |
-//   { error }. Parts that can't be written yet (composite identifiers
-// compared across schemas, optional parts, aggregates, keys a run would
-// invent) leave their table or column out with a note.
+//   { error }. Parts that can't be written yet (optional parts, aggregates,
+// keys a run would invent, objectified fact types identified through their
+// links) leave their table or column out with a note.
 
 import { stepMapping, stepEnds, checkExchange } from './exchanges.js'
 import { expandSide, asSide, sideContext } from './mapping.js'
@@ -152,17 +155,47 @@ function sideQuery(ex, fresh) {
 const merge = (into, from) => { for (const [k, v] of from.vars) into.vars.set(k, v); into.atoms.push(...from.atoms) }
 const eqv = (a, b) => ({ t: 'vcmp', op: '≈', left: { t: 'var', id: a }, right: { t: 'var', id: b } })
 
+// The key leaves of an atomic rule's role or entity (frontier values or
+// constants) equal to the slots of the atom's argument.
+function leafAtoms(qq, front, xs, leaves) {
+  if (xs.length !== leaves.length) fail('a mapping rule names an identifier whose parts do not line up')
+  leaves.forEach((leaf, j) => {
+    if (leaf.y != null) qq.atoms.push(eqv(xs[j], front.get(leaf.y) ?? fail('a mapping rule gives a value its other side does not read')))
+    else qq.atoms.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: xs[j] }, right: { t: 'const', text: leaf.c } })
+  })
+}
+
 // ── One step, backwards ─────────────────────────────────────────────────────
 
 // What a step needs to rewrite queries over the schema it ends in into
 // queries over the schema it starts from.
-function stepContext(state, step) {
+function stepContext(state, step, slotMap, fresh) {
   const sm = stepMapping(state, step)
   const ends = stepEnds(state, step)
   const ctxTo = sideContext(state, ends.to)
   const els = { objectTypes: ctxTo.objectTypes, facts: ctxTo.facts, subtypes: ctxTo.subtypes, constraints: ctxTo.constraints }
   const cx = { state, sm, ends, ctxTo, ctxFrom: sideContext(state, ends.from), els, isView: sm.isView }
-  // An identifying fact: { e (entity role), v (value role) } or null.
+  // An instance of an entity type with a composite identifier is the list of
+  // its key values (its type's key leaves, in order): a variable of such a
+  // type stands for variables of those values, its slots, made once per
+  // composition (slotMap). Other variables are their own one slot.
+  const leaves = new Map()
+  const leavesOf = (typeId) => {
+    if (!leaves.has(typeId)) leaves.set(typeId, keyLeaves(typeId, ctxTo, els))
+    return leaves.get(typeId)
+  }
+  cx.composite = (typeId) => (leavesOf(typeId)?.length ?? 0) > 1
+  // [{ id, typeId }] or null for a variable that is its own slot.
+  cx.slotVars = (id, typeId) => {
+    if (slotMap.has(id)) return slotMap.get(id)
+    if (!cx.composite(typeId)) return null
+    const out = leavesOf(typeId).map(vt => ({ id: fresh(), typeId: vt }))
+    slotMap.set(id, out)
+    return out
+  }
+  cx.slots = (id, typeId) => (cx.slotVars(id, typeId)?.map(x => x.id) ?? [id])
+  // An identifying fact: { e (entity role), v (value role), from, n (the
+  // entity's key leaves the value gives) } or null.
   const idents = new Map()
   cx.identifying = (factId) => {
     if (idents.has(factId)) return idents.get(factId)
@@ -172,8 +205,8 @@ function stepContext(state, step) {
       const player = f.roles[e].objectTypeId
       const p = schemeParts(player, ctxTo, els)?.find(x => x.factId === f.id && x.entityRoleIndex === e)
       if (!p) continue
-      if ((keyLeaves(player, ctxTo, els)?.length ?? 0) !== 1) out = { composite: ctxTo.otById.get(player)?.name ?? 'an entity type' }
-      else out = { e, v: p.roleIndex }
+      if (!leavesOf(player)?.length) out = { composite: ctxTo.otById.get(player)?.name ?? 'an entity type' }
+      else out = { e, v: p.roleIndex, player, from: p.from, n: p.n, part: p.player }
     }
     idents.set(factId, out)
     return out
@@ -215,8 +248,15 @@ function rewriteAtom(cx, a, fresh) {
     const f = ctxTo.factById.get(a.factId) ?? fail('a fact type that is not in its schema')
     if (f._link) fail('an objectified fact type identified through its links is not written as SQL in a chain yet')
     const id = cx.identifying(f.id)
-    if (id?.composite) fail(`${id.composite} has a composite identifier; comparing such instances across schemas is not written yet`)
-    if (id) return { q: { vars: new Map(), atoms: [eqv(a.args[id.e], a.args[id.v])] } }
+    if (id?.composite) fail(`${id.composite} has an identifier that is not written as SQL in a chain yet`)
+    if (id) {
+      // The value (or the part's own key values) is the entity's key leaves
+      // from `from` on.
+      const xs = cx.slots(a.args[id.e], id.player).slice(id.from, id.from + id.n)
+      const vs = cx.slots(a.args[id.v], id.part)
+      if (xs.length !== vs.length) fail('an identifier whose parts do not line up')
+      return { q: { vars: new Map(), atoms: xs.map((x, j) => eqv(x, vs[j])) } }
+    }
     if (cx.isView) {
       const r = cx.factRules.get(f.id)
       if (!r) return { none: true }
@@ -237,12 +277,7 @@ function rewriteAtom(cx, a, fresh) {
     if (!entries.length) return { none: true }
     const alts = entries.map(({ rule, atomic }) => {
       const { q: qq, front } = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
-      atomic.roles.forEach((leaves, i) => {
-        if (leaves.length !== 1) fail('a mapping rule maps an entity with a composite identifier; that is not written as SQL in a chain yet')
-        const leaf = leaves[0]
-        if (leaf.y != null) qq.atoms.push(eqv(a.args[i], front.get(leaf.y) ?? fail('a mapping rule gives a value its other side does not read')))
-        else qq.atoms.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: a.args[i] }, right: { t: 'const', text: leaf.c } })
-      })
+      atomic.roles.forEach((leaves, i) => leafAtoms(qq, front, cx.slots(a.args[i], f.roles[i].objectTypeId), leaves))
       return qq
     })
     return alts.length === 1 ? { q: alts[0] } : { alts }
@@ -260,8 +295,16 @@ function rewriteAtom(cx, a, fresh) {
         if (supers) ren = new Map([[SUBJECT, a.arg]])
         else {
           const parts = referenceParts(t.id, cx.state) ?? fail(`${t.name} has no reference scheme`)
-          if (parts.length !== 1) fail(`${t.name} has a composite identifier; comparing such instances across schemas is not written yet`)
-          ren = new Map([[parts[0].id, a.arg]])
+          if (parts.length === 1) ren = new Map([[parts[0].id, a.arg]])
+          else {
+            // Each reference value is the key leaf of its part.
+            const sp = schemeParts(t.id, ctxTo, cx.els) ?? []
+            const xs = cx.slots(a.arg, t.id)
+            ren = new Map(parts.map((p, j) => {
+              if (sp[j]?.n !== 1) fail(`${t.name} has a part of its identifier with a composite identifier itself, which is not written as SQL in a chain yet`)
+              return [p.id, xs[sp[j].from]]
+            }))
+          }
         }
         addTree(qq, upgradeRule(r.rule), ren, fresh)
         return { q: qq }
@@ -288,10 +331,7 @@ function rewriteAtom(cx, a, fresh) {
     }
     const alts = entries.map(({ rule, atomic }) => {
       const { q: qq, front } = sideQuery(expandSide(asSide(rule[cx.fromSide]), cx.ctxFrom), fresh)
-      if (atomic.key.length !== 1) fail(`${t.name} has a composite identifier; comparing such instances across schemas is not written yet`)
-      const leaf = atomic.key[0]
-      if (leaf.y != null) qq.atoms.push(eqv(a.arg, front.get(leaf.y) ?? fail('a mapping rule gives a value its other side does not read')))
-      else qq.atoms.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: a.arg }, right: { t: 'const', text: leaf.c } })
+      leafAtoms(qq, front, cx.slots(a.arg, t.id), atomic.key)
       return qq
     })
     return alts.length === 1 ? { q: alts[0] } : { alts }
@@ -312,12 +352,25 @@ function rewrite(cx, q0, fresh, depth = 0) {
   const typed = new Set(q0.atoms.filter(a => a.t === 'type').map(a => a.arg))
   const existence = [...q0.vars].filter(([id, typeId]) => cx.ctxTo.otById.get(typeId)?.kind === 'entity' && !plays.has(id) && !typed.has(id))
     .map(([id, typeId]) => ({ t: 'type', typeId, arg: id }))
+  // Variables of a type with a composite identifier get their slots, in the
+  // scope they are declared in.
+  const declare = (vars, into) => {
+    for (const [id, typeId] of vars) for (const x of cx.slotVars(id, typeId) ?? []) into.forEach(b => b.vars.set(x.id, x.typeId))
+  }
   let branches = [{ vars: new Map(q0.vars), atoms: [] }]
+  declare(q0.vars, branches)
   const todo = [...q0.atoms, ...existence]
   let steps = 0
   while (todo.length) {
     if (++steps > 5000) fail('the query grows too large')
     const a = todo.shift()
+    // Two such instances equal: their key values equal.
+    if (a.t === 'vcmp' && a.op === '≈' && a.left.t === 'var' && a.right.t === 'var' && (slotMap(cx, a.left.id) || slotMap(cx, a.right.id))) {
+      const xs = cx.slots(a.left.id, null), ys = cx.slots(a.right.id, null)
+      if (xs.length !== ys.length) fail('two instances with identifiers of different lengths are compared')
+      todo.unshift(...xs.map((x, j) => eqv(x, ys[j])))
+      continue
+    }
     if (a.t === 'not') {
       const inner = rewrite(cx, a.q, fresh, depth + 1)
       for (const b of branches) for (const iq of inner) b.atoms.push({ t: 'not', q: iq })
@@ -330,6 +383,7 @@ function rewrite(cx, q0, fresh, depth = 0) {
       if (r.none) return []
       if (r.q) {
         for (const [k, v] of r.q.vars) for (const b of branches) b.vars.set(k, v)
+        declare(r.q.vars, branches)
         todo.unshift(...r.q.atoms)
         continue
       }
@@ -346,8 +400,11 @@ function rewrite(cx, q0, fresh, depth = 0) {
     }
     for (const b of branches) b.atoms.push(a)
   }
+  // The instances themselves are now only their slots.
+  for (const b of branches) for (const [id, typeId] of [...b.vars]) if (cx.ctxTo.otById.has(typeId) && cx.composite(typeId)) b.vars.delete(id)
   return branches
 }
+const slotMap = (cx, id) => cx.slotVars(id, null)
 
 // ── The first schema's query as SQL ─────────────────────────────────────────
 
@@ -516,7 +573,8 @@ function querySql(q0, outputs0, names, model, fresh, qualify) {
   // One variable per output column, equal to its term.
   const outs = outputs.map((t, i) => {
     const id = fresh()
-    const typeId = t.t === 'var' ? typeOf.get(asValue(t.id)) : null
+    // (A constant or computed column has no type of the query's own.)
+    const typeId = t.t === 'var' ? typeOf.get(asValue(t.id)) : 'value'
     q0.vars.set(id, typeId)
     typeOf.set(id, typeId)
     q0.atoms.push({ t: 'vcmp', op: '≈', left: { t: 'var', id }, right: t })
@@ -537,7 +595,7 @@ function querySql(q0, outputs0, names, model, fresh, qualify) {
 
 // [{ tableId, key: [term], cols: Map(factId → term), q, label }] over the
 // schema the last step starts from (views: may still name its target).
-function contributions(state, step, lastModel, fresh, notes) {
+function contributions(state, step, lastModel, fresh, notes, cx) {
   const sm = stepMapping(state, step)
   const ends = stepEnds(state, step)
   const ctxTo = sideContext(state, ends.to)
@@ -601,7 +659,7 @@ function contributions(state, step, lastModel, fresh, notes) {
       const col = lastModel.columnByFact.get(r.head.factId)
       if (!col) continue
       const t = col.table
-      if (t.pk?.length !== 1) fail(`${t.name} has a composite primary key; its columns are not written yet`)
+      if (!t.pk?.length) fail(`${t.name} has no primary key`)
       const f = col.fact, rule = r.rule ?? {}
       const qq = newQ()
       const ren = new Map(f.roles.map((role, i) => { const id = fresh(); qq.vars.set(id, role.objectTypeId); return [`role:${role.id}`, id] }))
@@ -615,7 +673,20 @@ function contributions(state, step, lastModel, fresh, notes) {
         if (i === col.t) qq.atoms.push({ t: 'type', typeId: t.id, arg: ren.get(`role:${role.id}`) })
         return { t: 'var', id: ren.get(`role:${role.id}`) }
       }
-      out.push({ tableId: t.id, key: [roleTerm(col.t)], cols: new Map([[f.id, roleTerm(col.v)]]), q: qq, label: r.name || `${t.name}.${col.name}` })
+      const row = roleTerm(col.t)
+      let key = [row]
+      if (t.pk.length > 1) {
+        // The row's key values: its slots, in the order of the table's key.
+        if (row.t !== 'var') fail(`a rule computes the rows of ${t.name}`)
+        const xs = cx.slots(row.id, t.id)
+        const sp = schemeParts(t.id, cx.ctxTo, cx.els) ?? []
+        key = t.pk.map(c => {
+          const p = sp.find(x => x.factId === c.fact.id)
+          if (!p || p.n !== 1 || xs.length < 2) fail(`the key of ${t.name} is not its identifier`)
+          return { t: 'var', id: xs[p.from] }
+        })
+      }
+      out.push({ tableId: t.id, key, cols: new Map([[f.id, roleTerm(col.v)]]), q: qq, label: r.name || `${t.name}.${col.name}` })
     } catch (e) {
       if (!(e instanceof ComposeError)) throw e
       notes.push(`A rule of ${sm.m.name} is left out: ${e.message}.`)
@@ -658,8 +729,9 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
     const firstModel = relationalModel(state, first)
     const lastModel = relationalModel(state, last)
     const lastStep = steps.length - 1
-    const cxs = steps.map(s => stepContext(state, s))
-    const contribs = contributions(state, steps[lastStep], lastModel, fresh, notes)
+    const slotMap = new Map()
+    const cxs = steps.map(s => stepContext(state, s, slotMap, fresh))
+    const contribs = contributions(state, steps[lastStep], lastModel, fresh, notes, cxs[lastStep])
 
     // Each contribution, unfolded to the first schema: [q].
     const unfold = (c) => {
@@ -699,6 +771,7 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       // The keys: every contribution's rows.
       const keySelects = []
       const colSelects = new Map()   // factId → [select]
+      const computed = new Set()     // factIds given a constant or a computed value somewhere
       const unfolded = []
       for (const c of mine) {
         let qs
@@ -722,6 +795,7 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
             const s = selects(c, qs, [...c.key, term], [...keyNames, 'v'])
             if (!colSelects.has(fid)) colSelects.set(fid, [])
             colSelects.get(fid).push(...s)
+            if (term.t !== 'var') computed.add(fid)
           } catch (e) {
             if (!(e instanceof ComposeError)) throw e
             notes.push(`${t.name}.${lastModel.columnByFact.get(fid)?.name} from ${c.label} is left out: ${e.message}.`)
@@ -741,7 +815,13 @@ export function composeExchangeSql(state, ex, { header = null, sourceSchema = ''
       lines.push(`-- ${name}: ${mine.length} rule${mine.length === 1 ? '' : 's'}`)
       lines.push(`INSERT INTO ${full} (${target.map(c => q(c.name)).join(', ')})`)
       lines.push(`WITH ${ctes.join(',\n')}`)
-      lines.push(`SELECT ${[...keyNames.map(k => `k.${k}`), ...cols.map((c, i) => `c${i + 1}.v`)].join(', ')}`)
+      // A constant is text to PostgreSQL once it is in a union: cast it to
+      // its column's type.
+      const colValue = (c, i) => {
+        const ty = computed.has(c.fact.id) && typeSql(c.vt?.datatypeAssignment, null)
+        return ty ? `CAST(c${i + 1}.v AS ${ty})` : `c${i + 1}.v`
+      }
+      lines.push(`SELECT ${[...keyNames.map(k => `k.${k}`), ...cols.map(colValue)].join(', ')}`)
       lines.push(`FROM k${cols.map((c, i) => `\n  LEFT JOIN c${i + 1} ON ${on(`c${i + 1}`)}`).join('')};`, '')
       written.push({ name, rules: mine.length, columns: target.length })
       for (const c of t.columns) if (c.generated && colSelects.has(c.fact.id) || (c.generated && t.pk.includes(c))) lines.push(`SELECT setval(pg_get_serial_sequence('${full.replace(/'/g, "''")}', '${c.name.replace(/'/g, "''")}'), COALESCE(MAX(${q(c.name)}), 0) + 1, false) FROM ${full};`, '')
