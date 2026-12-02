@@ -397,12 +397,16 @@ function issuesOf(w, pops, constraintId) {
   for (const [k, v] of Object.entries(pops.factPopulations)) if (v.length && w.ctx.factById.get(k)?.objectified) active.add(k)
   const facts = w.els.facts.filter(f => pops.factPopulations[f.id]?.length || f.roles.some(r => active.has(r.objectTypeId)))
   const factIds = new Set(facts.map(f => f.id))
-  // Preferred identifiers always: they say how instances are identified.
-  const constraints = constraintId !== undefined
+  // Preferred identifiers always: they say how instances are identified
+  // (not those of fully derived types, whose instances are their reference
+  // values: one that holds by how its population is made, and whose check
+  // would derive it, a view whose rows may multiply on a broken key).
+  const byConstruction = (c) => c.isPreferredIdentifier && c.id !== constraintId && derivedRootPI(w, c)
+  const constraints = (constraintId !== undefined
     ? w.els.constraints.filter(c => c.id === constraintId || c.isPreferredIdentifier)
     : w.els.constraints.filter(c => c.isPreferredIdentifier || (c.sequences ?? []).some(sq => (sq ?? []).some(m => factIds.has(m?.factId))) || active.has(c.targetObjectTypeId)
-      || (isFormulaConstraint(c) && [...formulaElements(c.rule).facts].some(id => factIds.has(id))))
-  const data = { ...w.els, schemas: w.ctx.schema ? [w.ctx.schema] : [], facts: stable(w, facts), constraints: stable(w, constraints), ...withDerivedFacts(w, pops), nestedEntityMappings: {}, subtypeMappings: {} }
+      || (isFormulaConstraint(c) && [...formulaElements(c.rule).facts].some(id => factIds.has(id))))).filter(c => !byConstruction(c))
+  const data = { ...w.els, schemas: w.ctx.schema ? [w.ctx.schema] : [], facts: stable(w, facts), constraints: stable(w, constraints), ...withDerivedFacts(w, pops, constraintId), nestedEntityMappings: {}, subtypeMappings: {} }
   // Formula constraints are checked by evaluating their formula (over all of
   // the side's fact types, which the formula may name beyond those populated).
   const formulas = constraints.filter(isFormulaConstraint)
@@ -414,12 +418,30 @@ function issuesOf(w, pops, constraintId) {
 // The facts of fully derived fact types that the rules give over pops, added
 // to those pops holds (as validation reads a population with its derived
 // facts: an instance playing only a derived role plays a role).
-function withDerivedFacts(w, pops) {
-  const derived = w.els.facts.filter(f => f.derivation === 'derived')
+// Whether a preferred identifier is that of a fully derived entity type
+// without supertypes (derived through its reference scheme).
+function derivedRootPI(w, c) {
+  const m = (c.sequences ?? []).flat().find(x => x?.kind === 'role')
+  const f = m && w.ctx.factById.get(m.factId)
+  const typeId = c.targetObjectTypeId ?? (f?.roles.length === 2 ? f.roles[1 - m.roleIndex]?.objectTypeId : null)
+  const ot = typeId && w.ctx.otById?.get(typeId)
+  return !!ot && ot.derivation === 'derived' && !(w.els.subtypes ?? []).some(st => st.subId === ot.id)
+}
+
+// With constraintId (a check of one constraint), only the derived fact types
+// that constraint is about or on: a view whose rows multiply on a broken key
+// (a closure over pairs) may have hundreds of thousands of rows that the
+// check of a constraint on stored facts never reads.
+function withDerivedFacts(w, pops, constraintId) {
+  let derived = w.els.facts.filter(f => f.derivation === 'derived')
+  if (typeof constraintId === 'string') {
+    const c = JSON.stringify(w.els.constraints.find(x => x.id === constraintId) ?? null)
+    derived = derived.filter(f => c.includes(`"${f.id}"`) || JSON.stringify(f).includes(`"${constraintId}"`))
+  }
   if (!derived.length) return pops
   let full
   try {
-    full = withDerivedPopulations({ ...w.els, schemas: w.ctx.schema ? [w.ctx.schema] : [], ...pops, nestedEntityMappings: {}, subtypeMappings: {} })
+    full = withDerivedPopulations({ ...w.els, schemas: w.ctx.schema ? [w.ctx.schema] : [], ...pops, nestedEntityMappings: {}, subtypeMappings: {} }, null, { only: new Set(derived.map(f => f.id)) })
   } catch { return pops }
   const k = (t) => JSON.stringify(t)
   const factPopulations = { ...pops.factPopulations }
@@ -1511,7 +1533,10 @@ function accountEntry(entry, A, B, run, fresh) {
   // the other side's structure already rules it out), or not even that.
   let structural = false
   const carriedBack = (V) => {
-    const I0 = executeRun(run.there, V, { fresh })
+    const I0 = executeRun(run.there, V, { fresh, limit: CARRY_LIMIT })
+    // (A violation whose rows multiply through the rules, as one the chase
+    // grew on a broken key may, is left undecided rather than carried.)
+    if (I0.truncated) { undecided ??= `A rule matches the violation more than ${CARRY_LIMIT} times; it is too large to carry over.`; return null }
     const back = backOf(I0)
     if (violations(A, back, match).length) return I0
     if (contains(A, back, V, back.invented)) structural = true
@@ -1761,6 +1786,9 @@ export function* accountingSteps(state, mapping, { onlyKeys = null } = {}) {
   }
   return { sides, ms: Date.now() - t0, mappingId: mapping.id, ctxs: { source: allEntries.source.ctx, target: allEntries.target.ctx } }
 }
+
+// The most matches of one rule when a violation is carried to the other side.
+const CARRY_LIMIT = 5000
 
 export const STATUS_ORDER = ['lost', 'unknown', 'implied', 'native']
 
