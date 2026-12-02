@@ -597,7 +597,9 @@ function freeVarsOf(n, out = []) {
 // in which x occurs nowhere else is
 //   F(x, n) ⇐ ψ(x, n) ∨ ∃w (φ(x, w) ∧ F(w, n))
 // and with TC (not TC*) the first case is ∃w (φ(x, w) ∧ ψ(w, n)). With the
-// closure's arguments the other way round, φ is walked backwards.
+// closure's arguments the other way round, φ is walked backwards. A closure
+// over tuples, [TC*_{ū,w̄} φ](x̄, ȳ) with x̄ distinct roles, carries those roles
+// together: F(…, w̄, …) with w̄ at x̄'s positions.
 // openRecursion(fact, rule) gives that rule, or null when the rule is not of
 // this form.
 
@@ -636,34 +638,41 @@ export function openRecursion(fact, rule) {
   const tcs = conj.filter(a => a.t === 'tc')
   if (tcs.length !== 1) return null
   const c = tcs[0], rest = conj.filter(a => a !== c)
-  if (rest.some(a => JSON.stringify(a).includes('"tc"')) || c.vars?.length !== 2 || !c.args?.every(Boolean)) return null
-  const [a, b] = c.args
-  const forward = roleVar.includes(a) && locals.some(v => v.id === b)
-  const backward = !forward && roleVar.includes(b) && locals.some(v => v.id === a)
+  const k = Math.floor((c.vars?.length ?? 0) / 2)
+  if (rest.some(a => JSON.stringify(a).includes('"tc"')) || !k || c.vars.length !== 2 * k
+    || c.args?.length !== 2 * k || !c.args.every(Boolean)) return null
+  const s = c.args.slice(0, k), t = c.args.slice(k)
+  const distinct = (xs) => new Set(xs).size === xs.length
+  const isLocal = (id) => locals.some(v => v.id === id)
+  const forward = s.every(a => roleVar.includes(a)) && t.every(isLocal) && distinct(s) && distinct(t)
+  const backward = !forward && t.every(a => roleVar.includes(a)) && s.every(isLocal) && distinct(s) && distinct(t)
   if (!forward && !backward) return null
-  const x = forward ? a : b, y = forward ? b : a
-  if (rest.some(r => usesVar(r, x)) || !rest.length) return null
-  const k = roleVar.indexOf(x)
+  const x = forward ? s : t, y = forward ? t : s
+  if (rest.some(r => x.some(xi => usesVar(r, xi))) || !rest.length) return null
+  const ks = x.map(xi => roleVar.indexOf(xi))
 
   const text = JSON.stringify(rule)
   let n = 0
   const fresh = () => { let id; do id = `rec${++n}`; while (text.includes(`"${id}"`)); return id }
-  const w = { id: fresh(), typeId: c.vars[0].typeId ?? fact.roles[k].objectTypeId }
-  const [u, v] = c.vars.map(z => z.id)
-  // φ from x to w (forward) or from w to x (backward)
-  const step = renameVars(c.body, new Map(forward ? [[u, x], [v, w.id]] : [[u, w.id], [v, x]]))
+  const w = ks.map((kk, i) => ({ id: fresh(), typeId: c.vars[i].typeId ?? fact.roles[kk].objectTypeId }))
+  const u = c.vars.slice(0, k).map(z => z.id), v = c.vars.slice(k).map(z => z.id)
+  // φ from x̄ to w̄ (forward) or from w̄ to x̄ (backward)
+  const step = renameVars(c.body, new Map(forward
+    ? [...u.map((ui, i) => [ui, x[i]]), ...v.map((vi, i) => [vi, w[i].id])]
+    : [...u.map((ui, i) => [ui, w[i].id]), ...v.map((vi, i) => [vi, x[i]])]))
   const and = (args) => (args.length === 1 ? args[0] : { t: 'and', args })
   const bind = (vs, body) => vs.reduceRight((acc, z) => ({ t: 'exists', v: z, body: acc }), body)
-  const others = locals.filter(z => z.id !== y)
+  const others = locals.filter(z => !y.includes(z.id))
+  const restAt = (to) => renameVars(and(rest), new Map(y.map((yi, i) => [yi, to[i]])))
   const base = c.star
-    ? bind(others, renameVars(and(rest), new Map([[y, x]])))
-    : bind([w], and([step, bind(others, renameVars(and(rest), new Map([[y, w.id]])))]))
-  const self = { t: 'fact', factId: fact.id, args: roleVar.map((r, i) => (i === k ? w.id : r)) }
-  // one recursive case per case of φ, so that each walks to w before F
+    ? bind(others, restAt(x))
+    : bind(w, and([step, bind(others, restAt(w.map(z => z.id)))]))
+  const self = { t: 'fact', factId: fact.id, args: roleVar.map((r, i) => (ks.includes(i) ? w[ks.indexOf(i)].id : r)) }
+  // one recursive case per case of φ, so that each walks to w̄ before F
   const steps = step.t === 'or' ? step.args : [step]
-  const recursive = steps.map(s => bind([w], and([s, self])))
+  const recursive = steps.map(st => bind(w, and([st, self])))
   const bases = !c.star && step.t === 'or'
-    ? steps.map(s => bind([w], and([s, bind(others, renameVars(and(rest), new Map([[y, w.id]])))])))
+    ? steps.map(st => bind(w, and([st, bind(others, restAt(w.map(z => z.id)))])))
     : [base]
   return { ...rule, body: { t: 'or', args: [...bases, ...recursive] }, extraVars: [] }
 }

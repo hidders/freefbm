@@ -1036,7 +1036,9 @@ what most schemas need recursion for (acyclic rings, ``reports to,
 directly or indirectly''). $\TC$ gives it inside a single formula, with a
 fixed meaning and a uniform reading (``by one or more steps''), without
 stratification. The NORMA importer turns positive linear self-recursion in a
-fully derived fact type into $\TC^{*}$, and the exporter turns it back. The
+fully derived fact type into $\TC^{*}$, and the exporter turns it back; a
+recursion that carries several roles together (the same ones in every
+recursive case) becomes a closure over tuples. The
 remaining general case, positive self-reference in semi-derived rules, has
 the least-fixpoint meaning above.
 
@@ -1195,8 +1197,7 @@ source schema.
 \begin{itemize}
   \item Closures over tuples are evaluated, carried across mappings and
         written as assertions, but not yet written as views (Generate leaves
-        a derived element whose rule holds one without a view), nor read or
-        written as NORMA recursion. The Oracle writer refuses a closure with
+        a derived element whose rule holds one without a view). The Oracle writer refuses a closure with
         parameters, since Oracle cannot correlate a recursive \code{WITH}
         inside a subquery.
   \item A rule tree's counting quantifier binds one variable; counts of
