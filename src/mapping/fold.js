@@ -290,8 +290,8 @@ function fragmentOf(el, kind, ctx, forView = false) {
         // its variables renamed apart (TC may reuse outer names). It may sit
         // in a negation or an aggregate's part, not in another closure.
         if (forView && scope !== 'tc' && scope !== 'tcnot') {
-          if (!n.args?.[0] || !n.args?.[1]) throw new FoldError('its transitive closure has an open end')
-          if ((n.vars ?? []).length > 2) throw new FoldError('its transitive closure is over tuples, which views do not support yet')
+          // (Over tuples: vars v̄ then w̄, args s̄ then t̄, n each.)
+          if ((n.args ?? []).length !== (n.vars ?? []).length || (n.args ?? []).some(x => !x)) throw new FoldError('its transitive closure has an open end')
           const k = ++tcN
           const ren = new Map((n.vars ?? []).map(v => [v.id, `${v.id}~c${k}`]))
           const body = renameIn(n.body, ren)
@@ -668,12 +668,11 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   // variables. Over objects with a composite identifier the step also names
   // the rows of their type's table, which the closure in T ranges over.
   tcs.forEach((c, i) => {
-    const composite = [...c.own.map(v => v.id), ...c.args].some(id => slotsOf(id).length !== 1)
-    if (composite && !c.own.every(v => atomics.types.get(v.typeId)?.length)) throw new FoldError('its transitive closure is over objects with a composite identifier and no table of their own')
+    // (The closure is over the values: over tuples, or over objects with a
+    // composite identifier, one value per part of each key.)
     grp = `c${i}`
     c.atoms.filter(a => a.t !== 'not').forEach(doAtom)
     named(c.vars.filter(v => !c.own.some(o => o.id === v.id)))
-    if (composite) for (const v of c.own) { const e = atomics.types.get(v.typeId)[0]; use(e, [[e.atomic.key, slotsOf(v.id)]]) }
     stepNegs(c).forEach((ng, j) => {
       grp = `c${i}n${j}`
       ng.atoms.forEach(doAtom)
@@ -730,14 +729,18 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   // Each closure as an atom of the pattern: { t: 'tc', star, from, to, self:
   // [$v, $w], vars, atoms }, its step binding $v and $w.
   if (tcs.length) {
-    // (Over objects with a composite identifier, each end and value is the
-    // list of the names of its parts.)
+    // (Over tuples, or over objects with a composite identifier, each end
+    // and value is the list of the names of its parts, position by
+    // position.)
     const nms = (id) => slotsOf(id).map(x => frontier.get(S.find(x)))
     tcs.forEach((c, i) => {
       const part = ySide.tcs?.[`c${i}`] ?? { vars: [], atoms: [] }
-      const composite = [...c.args, ...c.own.map(v => v.id)].some(id => slotsOf(id).length !== 1)
-      const nm = (id) => (composite ? nms(id) : nms(id)[0])
-      const atom = { t: 'tc', star: c.star, from: nm(c.args[0]), to: nm(c.args[1]), self: c.own.map(v => nm(v.id)), vars: part.vars, atoms: part.atoms }
+      const k = c.own.length / 2
+      const ids = [...c.args, ...c.own.map(v => v.id)]
+      const list = k > 1 || ids.some(id => slotsOf(id).length !== 1)
+      const nm = (xs) => (list ? xs.flatMap(nms) : nms(xs[0])[0])
+      const own = c.own.map(v => v.id)
+      const atom = { t: 'tc', star: c.star, from: nm(c.args.slice(0, k)), to: nm(c.args.slice(k)), self: [nm(own.slice(0, k)), nm(own.slice(k))], vars: part.vars, atoms: part.atoms }
       if (c.parent == null) ySide.atoms.push(atom)
       else if (typeof c.parent === 'number') ySide.atoms.find(a => a.t === 'not' && a._g === c.parent).atoms.push(atom)
       else {

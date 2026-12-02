@@ -103,7 +103,7 @@ export function outOfScope(state, S) {
   // computed by the rule).
   const selfReading = (f) => JSON.stringify(f.derivationRule ?? null).includes(JSON.stringify(f.id))
   const factTable = (f) => !(f.uniqueness ?? []).some(u => (u.roles ?? []).length === 1) && !(f.preferredUniqueness ?? []).some(u => u.length === 1)
-  const view = (f) => ((f.derivation === 'derived' || (f.derivation === 'semiDerived' && (!selfReading(f) || factTable(f)))) && f.roles.length === 2 && !f.objectified)
+  const view = (f) => ((f.derivation === 'derived' || (f.derivation === 'semiDerived' && (!selfReading(f) || factTable(f)))) && (f.roles.length === 2 || (f.derivation === 'derived' && f.roles.length > 2)) && !f.objectified)
     || derivedUnary(sc, f)
   if (sc.facts.some(f => (f.derivation && f.derivation !== 'none' && !view(f)) || (f.derivationRule && !view(f)))) return 'derived elements other than fully and semi-derived binaries and view types'
   // View types (step 3): fully derived subtypes inheriting their identifier
@@ -249,7 +249,7 @@ function specOnce(state, S, { surrogates = 'never', overrides = {} } = {}) {
   const stored = facts.filter(f => !ident.has(f.id) && !f.objectified && !f._link && f.derivation !== 'derived')
   // A fully derived binary is placed where it would be if it were stored,
   // as a view: its fact table a view, or its column a derived column.
-  const placed = facts.filter(f => !ident.has(f.id) && !f.objectified && !f._link && (f.derivation !== 'derived' || f.roles.length === 2 || derivedUnary(sc, f)))
+  const placed = facts.filter(f => !ident.has(f.id) && !f.objectified && !f._link && (f.derivation !== 'derived' || f.roles.length >= 2 || derivedUnary(sc, f)))
   // (A derived binary whose rule has a reflexive closure TC* over an entity
   // type without a table has no view: the view can't list its instances;
   // nor does one whose closure's step holds a negation and has such an end.
