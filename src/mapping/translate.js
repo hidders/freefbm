@@ -28,7 +28,7 @@ import { asGraphical, graphicalFields } from './recognise.js'
 import { mkConstraint } from '../store/storeHelpers.js'
 import { withImplicitRules } from './sameModel.js'
 import { isIndependentType } from '../utils/independence.js'
-import { instantiateDef } from './unfoldDerived.js'
+import { instantiateDef, unfoldDerived, namesAny } from './unfoldDerived.js'
 import { tcParts } from '../logic/formula.js'
 
 const other = (side) => (side === 'source' ? 'target' : 'source')
@@ -58,6 +58,15 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
     const deontic = f.t === 'obligatory'
     if (deontic) f = f.arg
     const atomics = atomicRules(mapping, X, ctxX, els)
+    // A fully derived subtype that no rule maps on its own (Guess ORM2's
+    // subtypes of a type column) is said by its rule: D(x) becomes φ_D(x).
+    const unmapped = new Set(ctxX.objectTypes.filter(o => o.derivation === 'derived' && o.kind === 'entity' && !atomics.types.has(o.id)
+      && ctxX.subtypes.some(l => l.subId === o.id)).map(o => o.id))
+    if (namesAny(f, unmapped)) {
+      const u = unfoldDerived(state, f, unmapped)
+      if (u.error) fail(u.error)
+      f = u.formula
+    }
     let n = 0
     const slotType = new Map()   // slot var id → type id in Y (once known)
     const newSlot = () => { const id = `y${++n}`; return id }

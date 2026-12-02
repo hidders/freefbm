@@ -1331,7 +1331,7 @@ function lostFact(wY, named, data, gPops, back) {
 
 // The values of a value type when there are only a few: a boolean's, or a
 // value range of single values. Null otherwise.
-function finiteValues(vt, role = null) {
+export function finiteValues(vt, role = null) {
   if (!vt) return null
   if (valueKindName(vt.datatypeAssignment) === 'boolean' || /^bool/i.test(vt.datatypeAssignment?.datatypeId ?? '')) return ['true', 'false']
   const r = role?.valueRange?.length ? role.valueRange : vt.valueRange ?? []
