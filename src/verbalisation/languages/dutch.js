@@ -306,9 +306,14 @@ const functions = {
   // van …, elk van een combinatie van … naar een combinatie van …".
   closure: (h, f) => {
     const k = f.vars.length / 2
-    const subj = k > 1 ? [kw('de combinatie van'), joinList(f.args.slice(0, k).map(x => h.ref(x)), 'en')] : h.ref(f.args[0])
-    const obj = k > 1 ? [kw('de combinatie van'), joinList(f.args.slice(k).map(x => h.ref(x)), 'en')] : h.ref(f.args[1])
-    const each = (vs) => (k > 1 ? [kw('een combinatie van'), names(h, vs)] : [kw('een'), tok(h.name(vs[0]), 'type')])
+    // tuples named through the step's reading: "Vak₁ in Periode₁"
+    const j = h.tupleJoins(f)
+    const joined = (xs, first, rest) => xs.flatMap((x, i) => (i ? [kw(j.joins[i - 1]), rest(x)] : [first(x)]))
+    const end = (xs) => (j ? joined(xs, x => h.ref(x), x => h.ref(x)) : [kw('de combinatie van'), joinList(xs.map(x => h.ref(x)), 'en')])
+    const subj = k > 1 ? end(f.args.slice(0, k)) : h.ref(f.args[0])
+    const obj = k > 1 ? end(f.args.slice(k)) : h.ref(f.args[1])
+    const each = (vs) => (k > 1 ? (j ? joined(vs, v => [kw('een'), tok(h.name(v), 'type')], v => tok(h.name(v), 'type'))
+      : [kw('een combinatie van'), names(h, vs)]) : [kw('een'), tok(h.name(vs[0]), 'type')])
     const tail = [kw(f.star ? 'via nul of meer stappen, elk van' : 'via een of meer stappen, elk van'), each(f.vars.slice(0, k)),
       kw('naar'), each(f.vars.slice(k)), kw('zodanig dat'), h.clause(f.body, { form: 'sub' })]
     if (h.env.form === 'sub') return seq(subj, kw('met'), obj, kw('verbonden is'), tail)

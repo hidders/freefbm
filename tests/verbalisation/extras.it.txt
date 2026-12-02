@@ -70,9 +70,13 @@ Se un Corso has un EnrolmentCount, allora quell'EnrolmentCount è il numero di S
 ∀ Student ∀ Course ∀ Credits (((Student assists in Course) ∧ (Course is worth Credits)) → ∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))
 Se uno Studente è assistente in un Corso e quel Corso ha un Numero di crediti, allora quello Studente has credit load un TotalCredits che è (quel Numero di crediti più 5) per 2.
 
+# Derivation rule · Term is eventually followed by Term
+∀ Term₁ ∀ Term₂ ((Term₁ is eventually followed by Term₂) ↔ ∃ Course₁ ∃ Course₂ [TC^{*}_{(Term₃,Course₃),(Term₄,Course₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Term₁, Course₁), (Term₂, Course₂)))
+Periodo₁ is eventually followed by Periodo₂ se e solo se ci sono un Corso₁ e un Corso₂ tali che la combinazione di Periodo₁ e Corso₁ è collegata alla combinazione di Periodo₂ e Corso₂ tramite zero o più passi, ciascuno da una combinazione di Periodo₃ e Corso₃ a una combinazione di Periodo₄ e Corso₄ tale che Corso₃ in Periodo₃ porta a Corso₄ in Periodo₄.
+
 # Derivation rule · Course is eventually followed by Course
 ∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
-Corso₁ is eventually followed by Corso₂ se e solo se ci sono un Periodo₁ e un Periodo₂ tali che la combinazione di Corso₁ e Periodo₁ è collegata alla combinazione di Corso₂ e Periodo₂ tramite uno o più passi, ciascuno da una combinazione di Corso₃ e Periodo₃ a una combinazione di Corso₄ e Periodo₄ tale che Corso₃ in Periodo₃ leads to Corso₄ in Periodo₄.
+Corso₁ is eventually followed by Corso₂ se e solo se ci sono un Periodo₁ e un Periodo₂ tali che Corso₁ in Periodo₁ è collegato a Corso₂ in Periodo₂ tramite uno o più passi, ciascuno da un Corso₃ in Periodo₃ a un Corso₄ in Periodo₄ tale che Corso₃ in Periodo₃ porta a Corso₄ in Periodo₄.
 
 # Uniqueness (deontic) · StaffMember mentors Student
 O(∀ Student ∃^{≤1} StaffMember (StaffMember mentors Student))

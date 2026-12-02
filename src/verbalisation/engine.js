@@ -142,6 +142,9 @@ function makePhraser(ctx, lang, names, trace, stats) {
       },
       reading: (atom, subject, overrides) => reading(h, atom, subject, overrides),
       term: (t) => lang.term(h, t),
+      // For a closure over tuples, the words that join the parts of a tuple
+      // in a reading of its step ("Course in Term"): see tupleJoins below.
+      tupleJoins: (f) => tupleJoins(f),
     }
     return h
   }
@@ -149,6 +152,47 @@ function makePhraser(ctx, lang, names, trace, stats) {
 
   // The fact type (or implied link) of a fact atom.
   const factOf = (atom) => ctx.factById.get(atom.factId) ?? ctx.linkById?.get(atom.factId)
+
+  // A closure over tuples, [TC_{v̄,w̄} φ](s̄, t̄), whose step φ has a fact atom
+  // with a reading in the language that writes v̄'s parts next to each other
+  // in order, joined by words ("Course₁ in Term₁"), and w̄'s with the same
+  // words, can name its tuples that way instead of as "the combination of
+  // …". Gives { joins, cases } (the k − 1 joining words; the grammatical case
+  // the reading gives each part's slot, for languages with cases), or null.
+  function tupleJoins(f) {
+    const k = Math.floor((f?.vars?.length ?? 0) / 2)
+    if (k < 2) return null
+    const v = f.vars.slice(0, k), w = f.vars.slice(k)
+    const atoms = []
+    const collect = (n) => {
+      if (n?.t === 'fact') atoms.push(n)
+      else if (n?.t === 'and') n.args.forEach(collect)
+      else if (n?.t === 'exists') collect(n.body)
+    }
+    collect(f.body)
+    for (const atom of atoms) {
+      const fact = factOf(atom)
+      if (!fact) continue
+      const n = atom.args.length
+      for (const r of readingsFor(fact, lang.id, n, ctx.liveLanguage)) {
+        const slot = (x) => {
+          const ks = r.roleOrder.map((ri, kk) => (atom.args[ri] === x ? kk : -1)).filter(kk => kk >= 0)
+          return ks.length === 1 ? ks[0] : -1
+        }
+        const block = (xs) => {
+          const ks = xs.map(slot)
+          if (ks.some(kk => kk < 0) || ks.some((kk, i) => i && kk !== ks[i - 1] + 1)) return null
+          const joins = ks.slice(1).map(kk => r.parts[kk]?.trim() ?? '')
+          if (joins.some(j => !j || j.includes('-')) || ks.some(kk => isHyphenBound(r.parts, n, kk))) return null
+          return { ks, joins }
+        }
+        const a = block(v), b = block(w)
+        if (!a || !b || a.joins.join('|') !== b.joins.join('|')) continue
+        return { joins: a.joins, cases: a.ks.map(kk => r.cases?.[kk] || undefined) }
+      }
+    }
+    return null
+  }
 
   // Renders a fact atom with one of its readings in the language (see
   // lexicon.js). With a subject, only a reading that starts with the

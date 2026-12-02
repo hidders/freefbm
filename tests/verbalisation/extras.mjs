@@ -120,6 +120,24 @@ export function extend(state) {
     // to the combination of Course₂ and some Term.
     fact('f_leadsTo', ['', 'in', 'leads to', 'in', ''], [role('lt0', 'ot_Course'), role('lt1', 'n1792595733805_10'), role('lt2', 'ot_Course'), role('lt3', 'n1792595733805_10')], {
       uniqueness: [{ id: 'xu7', roles: [0, 1, 2, 3] }],
+      lexicon: {
+        nl: { readings: [{ roleOrder: [0, 1, 2, 3], parts: ['', 'in', 'leidt tot', 'in', ''], subParts: ['', 'in', 'tot', 'in', 'leidt'] }] },
+        de: { readings: [{ roleOrder: [0, 1, 2, 3], parts: ['', 'im', 'führt zu', 'im', ''], subParts: ['', 'im', 'zu', 'im', 'führt'], cases: ['nom', 'dat', 'dat', 'dat'] }] },
+        fr: { readings: [{ roleOrder: [0, 1, 2, 3], parts: ['', 'en', 'mène à', 'en', ''] }] },
+        it: { readings: [{ roleOrder: [0, 1, 2, 3], parts: ['', 'in', 'porta a', 'in', ''] }] },
+        es: { readings: [{ roleOrder: [0, 1, 2, 3], parts: ['', 'en', 'lleva a', 'en', ''] }] },
+        pl: { readings: [{ roleOrder: [0, 1, 2, 3], parts: ['', 'w', 'prowadzi do', 'w', ''], cases: ['nom', 'loc', 'gen', 'loc'] }] },
+      },
+    }),
+    // The same closure with the parts in the other order: no reading writes
+    // Term before Course, so its tuples are "the combination of …".
+    fact('f_termFollowedBy', ['', 'is eventually followed by', ''], [role('tf0', 'n1792595733805_10'), role('tf1', 'n1792595733805_10')], {
+      derivation: 'derived',
+      derivationRule: { extraVars: [{ id: 'c1', typeId: 'ot_Course' }, { id: 'c2', typeId: 'ot_Course' }], terms: {},
+        body: { t: 'tc', star: true,
+          vars: [{ id: 'u', typeId: 'n1792595733805_10' }, { id: 'a', typeId: 'ot_Course' }, { id: 'w', typeId: 'n1792595733805_10' }, { id: 'b', typeId: 'ot_Course' }],
+          body: { t: 'fact', factId: 'f_leadsTo', args: ['a', 'u', 'b', 'w'] },
+          args: ['role:tf0', 'c1', 'role:tf1', 'c2'] } },
     }),
     fact('f_followedBy', ['', 'is eventually followed by', ''], [role('fb0', 'ot_Course'), role('fb1', 'ot_Course')], {
       derivation: 'derived',
@@ -177,4 +195,4 @@ export function extend(state) {
 }
 
 // The keys of the entries the additions bring.
-export const isExtra = (key) => /^(ot_(Course|Professor|Building):card|f_enrols:card|f_coordinates:card|ot_(TA|Busy|Heavy|Free|Intro|LongTitle):derivation|f_(studiesWith|totalCredits|enrolmentCount|creditLoad|followedBy):derivation|ot_Score:vr|f_mentors:(uc|mand|freq)|f_(firstName|inLaw):(uc|mand)|c_d(Subset|Ring)|c_ojTitle)/.test(key)
+export const isExtra = (key) => /^(ot_(Course|Professor|Building):card|f_enrols:card|f_coordinates:card|ot_(TA|Busy|Heavy|Free|Intro|LongTitle):derivation|f_(studiesWith|totalCredits|enrolmentCount|creditLoad|followedBy|termFollowedBy):derivation|ot_Score:vr|f_mentors:(uc|mand|freq)|f_(firstName|inLaw):(uc|mand)|c_d(Subset|Ring)|c_ojTitle)/.test(key)

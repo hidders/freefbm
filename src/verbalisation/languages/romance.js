@@ -288,7 +288,17 @@ export function romanceLibrary(P) {
       ? [h.term(f.args[0]), kw(predicateLabel(f)), h.term(f.args[1])]
       : [kw(predicateLabel(f)), punct('('), joinList(f.args.map(a => h.term(a)), P.and), punct(')')],
     // Over tuples: "la combinaison de … est reliée à la combinaison de …"
-    closure: (h, f) => (f.vars.length > 2 ? seq(kw(P.closure.combo), joinList(f.args.slice(0, f.vars.length / 2).map(x => h.ref(x)), P.and),
+    // or, through the step's reading, "Cours₁ en Période₁ est relié à Cours₂
+    // en Période₂ …, chacune d'un Cours₃ en Période₃ à un Cours₄ en Période₄"
+    closure: (h, f) => (f.vars.length > 2 && h.tupleJoins(f) ? (() => {
+      const k = f.vars.length / 2, j = h.tupleJoins(f)
+      const joined = (xs, first, rest) => xs.flatMap((x, i) => (i ? [kw(j.joins[i - 1]), rest(x)] : [first(x)]))
+      const end = (xs) => joined(xs, x => h.ref(x), x => h.ref(x))
+      const each = (vs) => joined(vs, v => [kw(P.some(gender(h, v))), typeTok(h.name(v))], v => typeTok(h.name(v)))
+      return seq(end(f.args.slice(0, k)), kw(P.closure.linked), end(f.args.slice(k)),
+        kw(f.star ? P.closure.star : P.closure.plus), each(f.vars.slice(0, k)), kw(P.closure.to), each(f.vars.slice(k)),
+        suchThat(h, [f.vars[k]]), h.clause(f.body))
+    })() : f.vars.length > 2 ? seq(kw(P.closure.combo), joinList(f.args.slice(0, f.vars.length / 2).map(x => h.ref(x)), P.and),
       kw(P.closure.comboLinked), joinList(f.args.slice(f.vars.length / 2).map(x => h.ref(x)), P.and),
       kw(f.star ? P.closure.comboStar : P.closure.comboPlus), names(h, f.vars.slice(0, f.vars.length / 2)),
       kw(P.closure.comboTo), names(h, f.vars.slice(f.vars.length / 2)), kw(P.suchThat('f', false)), h.clause(f.body))

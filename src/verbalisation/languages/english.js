@@ -55,6 +55,17 @@ const names = (h, vars) => joinList(vars.map(v => tok(h.name(v), 'type')), 'and'
 // [TC_{(v₁,v₂),(w₁,w₂)} φ]((s₁, s₂), (t₁, t₂)) as a sentence about combinations.
 function closureOfTuples(h, f) {
   const k = f.vars.length / 2
+  const j = h.tupleJoins(f)
+  if (j) {
+    // "Course₁ in Term₁ is linked to Course₂ in Term₂ …, each from some
+    // Course₃ in Term₃ to some Course₄ in Term₄ such that …"
+    const joined = (xs, first, rest) => xs.flatMap((x, i) => (i ? [kw(j.joins[i - 1]), rest(x)] : [first(x)]))
+    const ends = (xs) => joined(xs, x => h.ref(x), x => h.ref(x))
+    const binders = (vs) => joined(vs, v => [kw('some'), tok(h.name(v), 'type')], v => tok(h.name(v), 'type'))
+    return seq(ends(f.args.slice(0, k)), kw('is linked to'), ends(f.args.slice(k)),
+      kw(f.star ? 'by zero or more steps, each from' : 'by one or more steps, each from'),
+      binders(f.vars.slice(0, k)), kw('to'), binders(f.vars.slice(k)), kw('such that'), h.clause(f.body))
+  }
   const refs = (xs) => joinList(xs.map(x => h.ref(x)), 'and')
   return seq(kw('the combination of'), refs(f.args.slice(0, k)), kw('is linked to the combination of'), refs(f.args.slice(k)),
     kw(f.star ? 'by zero or more steps, each from some combination of' : 'by one or more steps, each from some combination of'),

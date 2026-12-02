@@ -70,9 +70,13 @@ Wenn ein Kurs einen EnrolmentCount has, dann ist dieser EnrolmentCount die Anzah
 ∀ Student ∀ Course ∀ Credits (((Student assists in Course) ∧ (Course is worth Credits)) → ∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))
 Wenn ein Student in einem Kurs assistiert und dieser Kurs eine Leistungspunktzahl hat, dann has dieser Student credit load einen TotalCredits, der (diese Leistungspunktzahl plus 5) mal 2 ist.
 
+# Derivation rule · Term is eventually followed by Term
+∀ Term₁ ∀ Term₂ ((Term₁ is eventually followed by Term₂) ↔ ∃ Course₁ ∃ Course₂ [TC^{*}_{(Term₃,Course₃),(Term₄,Course₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Term₁, Course₁), (Term₂, Course₂)))
+Semester₁ is eventually followed by Semester₂ genau dann, wenn es einen Kurs₁ und einen Kurs₂ gibt, für die gilt, dass die Kombination von Semester₁ und Kurs₁ über null oder mehr Schritte mit der Kombination von Semester₂ und Kurs₂ verbunden ist, jeweils von einer Kombination von einem Semester₃ und einem Kurs₃ zu einer Kombination von einem Semester₄ und einem Kurs₄ derart, dass Kurs₃ im Semester₃ zu Kurs₄ im Semester₄ führt.
+
 # Derivation rule · Course is eventually followed by Course
 ∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
-Kurs₁ is eventually followed by Kurs₂ genau dann, wenn es ein Semester₁ und ein Semester₂ gibt, für die gilt, dass die Kombination von Kurs₁ und Semester₁ über einen oder mehrere Schritte mit der Kombination von Kurs₂ und Semester₂ verbunden ist, jeweils von einer Kombination von einem Kurs₃ und einem Semester₃ zu einer Kombination von einem Kurs₄ und einem Semester₄ derart, dass Kurs₃ Semester₃ leads to Kurs₄ in Semester₄ in.
+Kurs₁ is eventually followed by Kurs₂ genau dann, wenn es ein Semester₁ und ein Semester₂ gibt, für die gilt, dass Kurs₁ im Semester₁ über einen oder mehrere Schritte mit Kurs₂ im Semester₂ verbunden ist, jeweils von einem Kurs₃ im Semester₃ zu einem Kurs₄ im Semester₄ derart, dass Kurs₃ im Semester₃ zu Kurs₄ im Semester₄ führt.
 
 # Uniqueness (deontic) · StaffMember mentors Student
 O(∀ Student ∃^{≤1} StaffMember (StaffMember mentors Student))
