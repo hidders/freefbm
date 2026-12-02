@@ -54,7 +54,7 @@ import { mysqlType } from '../relational/mysqlDdl.js'
 import { sqliteType } from '../relational/sqliteDdl.js'
 import { oracleType } from '../relational/oracleDdl.js'
 import { relationalView } from '../relational/relationalView.js'
-import { fkOrder, mysqlForeignKeyChecks } from '../relational/populationSql.js'
+import { fkOrder, mysqlForeignKeyChecks, sqlServerConstraints } from '../relational/populationSql.js'
 import { deferLines, DEFER_TABLE } from '../relational/enforcement.js'
 import { quoteIdent as q, withDialect, sqlDialect } from '../relational/sqlNames.js'
 
@@ -1322,7 +1322,8 @@ function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '
     else if (lite) lines.push('PRAGMA foreign_keys = ON;', 'BEGIN;')
     else if (!ora) lines.push('BEGIN;')
     if (defer) lines.push(...defer[0])
-    if (cyclic && tsql) lines.push('-- Foreign keys form a cycle, which SQL Server cannot defer: turn them off (ALTER TABLE … NOCHECK CONSTRAINT) and check them again afterwards (WITH CHECK CHECK CONSTRAINT).')
+    const nameIn = (t) => inTarget(views.get(t.id)?.kind === 'base' ? views.get(t.id).baseName : t.name)
+    if (cyclic && tsql) lines.push('-- Foreign keys form a cycle, which SQL Server cannot defer: they are off while the rows go in, and checked again at the end.', ...sqlServerConstraints(lastModel.tables, views, false, nameIn))
     else if (cyclic && my) lines.push('-- Foreign keys form a cycle, which MySQL cannot defer: they are not checked while the rows go in.', 'SET FOREIGN_KEY_CHECKS = 0;')
     else if (cyclic && lite) lines.push('-- Foreign keys form a cycle: SQLite checks them (deferred) at the end of the transaction.')
     else if (cyclic) lines.push('-- Foreign keys form a cycle: run with deferred constraints.', 'SET CONSTRAINTS ALL DEFERRED;')
@@ -1511,7 +1512,8 @@ ${u}) AS u ON ${match}`, `SET r.${q(c.name)} = u.v;`, '')
         else if (!tsql && !my && !lite) lines.push(`SELECT setval(pg_get_serial_sequence(${lit(full)}, ${lit(c.name)}), COALESCE(MAX(${q(c.name)}), 0) + 1, false) FROM ${full};`, '')
       }
     }
-    if (cyclic && my) lines.push(...mysqlForeignKeyChecks(lastModel.tables, (t) => inTarget(views.get(t.id)?.kind === 'base' ? views.get(t.id).baseName : t.name), views), 'SET FOREIGN_KEY_CHECKS = 1;', '')
+    if (cyclic && my) lines.push(...mysqlForeignKeyChecks(lastModel.tables, nameIn, views), 'SET FOREIGN_KEY_CHECKS = 1;', '')
+    if (cyclic && tsql) lines.push(...sqlServerConstraints(lastModel.tables, views, true, nameIn), '')
     if (defer) lines.push(...defer[1])
     lines.push(tsql ? 'COMMIT TRANSACTION;' : 'COMMIT;', '')
     if (after.length) lines.push(...after, '')

@@ -83,6 +83,14 @@ export function mysqlForeignKeyChecks(tables, nameOf, views = null) {
   return out.length ? ['-- The foreign keys, checked: each statement fails when a row refers to no row.', ...out, ''] : []
 }
 
+// SQL Server: the foreign keys of the tables that have them off (NOCHECK)
+// or on again and checked (WITH CHECK CHECK, which fails when a row breaks
+// one). name(table): the table as the script writes it.
+export function sqlServerConstraints(tables, views, on, name = (t) => q(views?.get(t.id)?.kind === 'base' ? views.get(t.id).baseName : t.name)) {
+  return tables.filter(t => views?.get(t.id)?.kind !== 'view' && t.fks.some(fk => isKey(fk.toTable, fk.to) && views?.get(fk.toTable.id)?.kind !== 'view'))
+    .map(t => `ALTER TABLE ${name(t)} ${on ? 'WITH CHECK CHECK' : 'NOCHECK'} CONSTRAINT ALL;`)
+}
+
 // The rows of a table with a foreign key to itself, each after the row it
 // refers to where they can (MySQL checks foreign keys row by row).
 function selfOrdered(t, records) {
@@ -156,7 +164,7 @@ function write(state, schemaId, { format = 'insert', header = null, defer = null
   if (defer) lines.push(...defer[0])
   if (cyclic) {
     notes.push('Some foreign keys form a cycle: load the script with the foreign keys deferred (or added after the data).')
-    if (tsql) lines.push('-- Foreign keys form a cycle, which SQL Server cannot defer: turn them off (ALTER TABLE … NOCHECK CONSTRAINT) and check them again afterwards.')
+    if (tsql) lines.push('-- Foreign keys form a cycle, which SQL Server cannot defer: they are off while the rows go in, and checked again at the end.', ...sqlServerConstraints(model.tables, views, false))
     else if (my) lines.push('-- Foreign keys form a cycle, which MySQL cannot defer: they are not checked while loading.', 'SET FOREIGN_KEY_CHECKS = 0;')
     else if (lite) lines.push('-- Foreign keys form a cycle: SQLite checks them at the end of the transaction.')
     else lines.push('-- Foreign keys form a cycle: run with deferred constraints, or add the foreign keys afterwards.', 'SET CONSTRAINTS ALL DEFERRED;')
@@ -203,6 +211,7 @@ function write(state, schemaId, { format = 'insert', header = null, defer = null
   }
   const nameOf = (t) => q(views.get(t.id)?.kind === 'base' ? views.get(t.id).baseName : t.name)
   if (my && cyclic) lines.push(...mysqlForeignKeyChecks(model.tables, nameOf, views), 'SET FOREIGN_KEY_CHECKS = 1;')
+  if (tsql && cyclic) lines.push(...sqlServerConstraints(model.tables, views, true), '')
   if (sequences.length && (tsql || ora || my || lite)) {
     // SQL Server moves an identity past the values given by itself; Oracle's
     // is DDL, so after the COMMIT.
