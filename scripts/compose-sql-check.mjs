@@ -116,6 +116,7 @@ const transforms = args.includes('--transforms')
 const withViews = args.includes('--views')
 const withOpt = args.includes('--opt')
 const withAgg = args.includes('--agg')
+const ormTransforms = args.includes('--orm-transforms')
 const perTransform = Number(process.env.PER ?? 3)
 const onlyAt = args.indexOf('--only')
 const only = onlyAt >= 0 ? args[onlyAt + 1].split(',') : []
@@ -240,10 +241,10 @@ function verify(input, label, ex, last) {
 
 // Ways of applying each named transformation to the relational schema: its
 // options (split and absorb: each table and column they apply to).
-function transformOptions(schemaId) {
+function transformOptions(schemaId, profile = 'relational') {
   const ctx = sideContext(s(), schemaId)
   const out = []
-  for (const tr of TRANSFORMATIONS.filter(x => x.profile === 'relational')) {
+  for (const tr of TRANSFORMATIONS.filter(x => x.profile === profile)) {
     if (only.length && !only.includes(tr.id)) continue
     let ps = []
     if (tr.options) { try { ps = tr.options(ctx).map(o => ({ ...o.params, ...(o.name ? { name: o.name } : {}) })) } catch { ps = [] } }
@@ -422,6 +423,28 @@ for (const input of inputs) {
     const at = s()
     const { viewId, schemaId } = copyView(gen.targetSchemaId)
     verify(input, '+ view', { id: 'ex', name: 'view', steps: [...base, { mappingId: viewId, direction: 'forward' }] }, schemaId)
+    useOrmStore.setState(at, true)
+  }
+  if (ormTransforms) {
+    // Each named transformation of the ORM2 schema Guess makes as a step in
+    // between, then Generate tables from the new version.
+    const at = s()
+    for (const { id, ps } of transformOptions(guess.targetSchemaId, 'orm2')) {
+      let done = 0, last = null
+      for (const p of ps) {
+        if (done >= perTransform) break
+        useOrmStore.setState(at, true)
+        const r = s().transformSchema(guess.targetSchemaId, id, p)
+        if (r?.error) { last = r.error; continue }
+        done++
+        s().generateRelationalFromOrm(r.schemaId, { surrogates: process.env.SURR ?? 'never' })
+        const gen2 = s().mappings.at(-1)
+        const what = p.typeId ?? p.factId ?? p.subtypeId ?? ''
+        const name = (s().objectTypes.find(o => o.id === what) ?? s().facts.find(f => f.id === what))?.name ?? (s().facts.find(f => f.id === what) ? 'fact type' : '')
+        verify(input, `+ ORM2 ${id}${name ? ` ${name}` : ''}`, { id: 'ex', name: id, steps: [{ mappingId: guess.id, direction: 'forward' }, { mappingId: r.mappingId, direction: 'forward' }, { mappingId: gen2.id, direction: 'forward' }] }, gen2.targetSchemaId)
+      }
+      if (!done) console.log(`--   ${input.name} + ORM2 ${id}: does not apply${last ? ` (${last})` : ''}`)
+    }
     useOrmStore.setState(at, true)
   }
   if (!transforms) continue
