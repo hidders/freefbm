@@ -70,6 +70,10 @@ Es ist unmöglich, dass es einen Kurs und einen EnrolmentCount gibt, für die gi
 ¬(∃ Student ∃ Course ∃ Credits ((Student assists in Course) ∧ (Course is worth Credits) ∧ ¬(∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))))
 Es ist unmöglich, dass es einen Studenten, einen Kurs und eine Leistungspunktzahl gibt, für die gilt, dass dieser Student in diesem Kurs assistiert und dieser Kurs diese Leistungspunktzahl hat und es nicht der Fall ist, dass dieser Student credit load einen TotalCredits, der (diese Leistungspunktzahl plus 5) mal 2 ist, has.
 
+# Derivation rule · Course is eventually followed by Course
+∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
+Kurs₁ is eventually followed by Kurs₂ genau dann, wenn es ein Semester₁ und ein Semester₂ gibt, für die gilt, dass die Kombination von Kurs₁ und Semester₁ über einen oder mehrere Schritte mit der Kombination von Kurs₂ und Semester₂ verbunden ist, jeweils von einer Kombination von einem Kurs₃ und einem Semester₃ zu einer Kombination von einem Kurs₄ und einem Semester₄ derart, dass Kurs₃ Semester₃ leads to Kurs₄ in Semester₄ in.
+
 # Uniqueness (deontic) · StaffMember mentors Student
 F(∃ Student ∃^{>1} StaffMember (StaffMember mentors Student))
 Es ist verboten, dass mehr als ein Mitarbeiter denselben Studenten mentors.

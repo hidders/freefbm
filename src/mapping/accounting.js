@@ -44,6 +44,7 @@ import { makePopulationEvaluator, formulaConstraintPopulationIssues, withDerived
 import { isFormulaConstraint, formulaElements } from '../logic/formulaConstraint.js'
 import { identifyingFactIds } from '../utils/refMode.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
+import { tcParts } from '../logic/formula.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
 import { relationalModel } from '../relational/relationalModel.js'
 import { relationalView, rmObjectOfKey } from '../relational/relationalView.js'
@@ -281,13 +282,14 @@ function buildViolations(X, w, fresh) {
         case 'type': addInst(w, pops, f.typeId, cellOf(env, f.arg)); return
         case 'not': case 'true': return
         case 'tc': {
-          // A path of f.len steps (alternatives picks the lengths).
-          const [v, u] = f.vars
-          const ends = [cellOf(env, f.args[0]), cellOf(env, f.args[1])]
+          // A path of f.len steps (alternatives picks the lengths), each node
+          // a tuple of cells, one per position of the closure.
+          const { v, w: u, s: ss, t: ts } = tcParts(f)
+          const ends = [ss.map(a => cellOf(env, a)), ts.map(a => cellOf(env, a))]
           const len = f.len ?? 1
-          if (len === 0) { if (!S.unify(ends[0], ends[1])) ok = false; return }
-          const nodes = [ends[0], ...Array.from({ length: len - 1 }, () => freshCell(w, pops, v.typeId, fresh)), ends[1]]
-          for (let k = 0; k < len; k++) build(f.body, new Map([...env, [v, nodes[k]], [u, nodes[k + 1]]]))
+          if (len === 0) { if (!ends[0].every((c, i) => S.unify(c, ends[1][i]))) ok = false; return }
+          const nodes = [ends[0], ...Array.from({ length: len - 1 }, () => v.map(x => freshCell(w, pops, x.typeId, fresh))), ends[1]]
+          for (let k = 0; k < len; k++) build(f.body, new Map([...env, ...v.map((x, i) => [x, nodes[k][i]]), ...u.map((x, i) => [x, nodes[k + 1][i]])]))
           return
         }
         case 'cmp':

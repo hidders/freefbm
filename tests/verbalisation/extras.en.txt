@@ -70,6 +70,10 @@ If some Course has some EnrolmentCount then that EnrolmentCount is the number of
 ∀ Student ∀ Course ∀ Credits (((Student assists in Course) ∧ (Course is worth Credits)) → ∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))
 If some Student assists in some Course and that Course is worth some Credits then that Student has credit load some TotalCredits that is (that Credits plus 5) times 2.
 
+# Derivation rule · Course is eventually followed by Course
+∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
+Course₁ is eventually followed by Course₂ if and only if there is some Term₁ and some Term₂ such that the combination of Course₁ and Term₁ is linked to the combination of Course₂ and Term₂ by one or more steps, each from some combination of Course₃ and Term₃ to some combination of Course₄ and Term₄ such that Course₃ in Term₃ leads to Course₄ in Term₄.
+
 # Uniqueness (deontic) · StaffMember mentors Student
 O(∀ Student ∃^{≤1} StaffMember (StaffMember mentors Student))
 It is obligatory that for each Student, at most one Staff member mentors that Student.

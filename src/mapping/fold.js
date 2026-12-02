@@ -291,6 +291,7 @@ function fragmentOf(el, kind, ctx, forView = false) {
         // in a negation or an aggregate's part, not in another closure.
         if (forView && scope !== 'tc' && scope !== 'tcnot') {
           if (!n.args?.[0] || !n.args?.[1]) throw new FoldError('its transitive closure has an open end')
+          if ((n.vars ?? []).length > 2) throw new FoldError('its transitive closure is over tuples, which views do not support yet')
           const k = ++tcN
           const ren = new Map((n.vars ?? []).map(v => [v.id, `${v.id}~c${k}`]))
           const body = renameIn(n.body, ren)

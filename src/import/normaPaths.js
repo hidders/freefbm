@@ -792,7 +792,9 @@ export function makePathTranslator(ctx) {
 // but one (the carried role k) passed on unchanged. Read as its least
 // fixpoint that is
 //   F(x, n) ⇐ ∃y ([TC*_{u,w} Step₁(u, w) ∨ …](x, y) ∧ Base(y, n))
-// which no longer refers to F. closeLinearRecursion(fact, rule) gives that
+// which no longer refers to F. When several roles are carried (the same ones
+// in every recursive case) the closure is over tuples:
+//   F(x₁, x₂, n) ⇐ ∃y₁ ∃y₂ ([TC*_{(u₁,u₂),(w₁,w₂)} Step(…)]((x₁, x₂), (y₁, y₂)) ∧ Base(y₁, y₂, n)) closeLinearRecursion(fact, rule) gives that
 // rule, or null when the rule is not of this form (or not recursive).
 // factById gives the fact types of the rule's atoms.
 
@@ -826,6 +828,19 @@ const varNumbers = (n, out = []) => {
   return out
 }
 
+const sameNode = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+// a copy of n with each conjunction's repeated conjuncts said once
+const onceEach = (n) => {
+  if (Array.isArray(n)) return n.map(onceEach)
+  if (!n || typeof n !== 'object') return n
+  const out = Object.fromEntries(Object.entries(n).map(([k, x]) => [k, onceEach(x)]))
+  if (out.t === 'and') {
+    const args = out.args.filter((a, i) => out.args.findIndex(b => sameNode(a, b)) === i)
+    return args.length === 1 ? args[0] : { ...out, args }
+  }
+  return out
+}
+
 export function closeLinearRecursion(fact, rule, factById) {
   if (!rule?.body || !mentionsFact(rule.body, fact.id)) return null
   const roleVar = fact.roles.map(r => `role:${r.id}`)
@@ -834,44 +849,53 @@ export function closeLinearRecursion(fact, rule, factById) {
   const bases = [], steps = []
   let carried = null
   for (const c of cases) {
-    if (!mentionsFact(c, fact.id)) { bases.push(c); continue }
+    if (!mentionsFact(c, fact.id)) { bases.push(onceEach(c)); continue }
     // ∃v₁ … ∃vₙ (A₁ ∧ … ∧ F(…) ∧ … ∧ Aₘ)
     const locals = []
     let m = c
     while (m.t === 'exists') { locals.push(m.v); m = m.body }
     const conj = m.t === 'and' ? m.args : [m]
     const self = conj.filter(a => a.t === 'fact' && a.factId === fact.id)
-    const rest = conj.filter(a => !self.includes(a))
+    // the same atom twice (a path enters a fact type once per object it
+    // goes on from, here per carried role) is said once
+    const rest = conj.filter((a, i) => !self.includes(a) && conj.findIndex(b => sameNode(a, b)) === i)
     if (self.length !== 1 || rest.some(a => mentionsFact(a, fact.id))) return null
     const args = self[0].args
-    const k = args.findIndex((a, i) => a !== roleVar[i])
-    if (k < 0 || args.some((a, i) => i !== k && a !== roleVar[i])) return null
-    if (carried != null && carried !== k) return null
-    carried = k
-    const next = locals.find(v => v.id === args[k])
-    if (!next || !rest.length) return null
-    steps.push({ next, locals: locals.filter(v => v !== next), rest })
+    // the carried positions: those not passed on unchanged, each a local of
+    // its own (several give a closure over tuples)
+    const ks = args.map((a, i) => (a !== roleVar[i] ? i : -1)).filter(i => i >= 0)
+    if (!ks.length) return null
+    if (carried != null && carried.join() !== ks.join()) return null
+    carried = ks
+    const next = ks.map(k => locals.find(v => v.id === args[k]))
+    if (next.some(v => !v) || new Set(next).size !== next.length || !rest.length) return null
+    steps.push({ next, locals: locals.filter(v => !next.includes(v)), rest })
   }
   if (!bases.length || !steps.length) return null
 
   let n = Math.max(0, ...varNumbers(rule))
   const fresh = () => `v${++n}`
-  const typeId = fact.roles[carried].objectTypeId
-  const u = { id: fresh(), typeId }, w = { id: fresh(), typeId }, y = { id: fresh(), typeId }
-  const x = roleVar[carried]
+  const typeIds = carried.map(k => fact.roles[k].objectTypeId)
+  const u = typeIds.map(typeId => ({ id: fresh(), typeId }))
+  const w = typeIds.map(typeId => ({ id: fresh(), typeId }))
+  const y = typeIds.map(typeId => ({ id: fresh(), typeId }))
+  const x = carried.map(k => roleVar[k])
   const and = (args) => (args.length === 1 ? args[0] : { t: 'and', args })
   const or = (args) => (args.length === 1 ? args[0] : { t: 'or', args })
   const step = or(steps.map(s => {
-    const map = new Map([[x, u.id], [s.next.id, w.id]])
-    // A step that reaches a subtype of the carried role's player says so,
+    const map = new Map([...x.map((xi, i) => [xi, u[i].id]), ...s.next.map((v, i) => [v.id, w[i].id])])
+    // A step that reaches a subtype of a carried role's player says so,
     // unless a role it fills already does.
-    const fills = s.rest.some(a => a.t === 'fact' && a.args.some((id, i) =>
-      id === s.next.id && factById.get(a.factId)?.roles[i]?.objectTypeId === s.next.typeId))
-    const typed = s.next.typeId && s.next.typeId !== typeId && !fills ? [{ t: 'type', typeId: s.next.typeId, arg: w.id }] : []
+    const typed = s.next.flatMap((nx, i) => {
+      const fills = s.rest.some(a => a.t === 'fact' && a.args.some((id, j) =>
+        id === nx.id && factById.get(a.factId)?.roles[j]?.objectTypeId === nx.typeId))
+      return nx.typeId && nx.typeId !== typeIds[i] && !fills ? [{ t: 'type', typeId: nx.typeId, arg: w[i].id }] : []
+    })
     const body = and([...s.rest.map(a => renameVars(a, map)), ...typed])
     return s.locals.reduceRight((b, v) => ({ t: 'exists', v, body: b }), body)
   }))
-  const closure = { t: 'tc', star: true, vars: [u, w], body: step, args: [x, y.id] }
-  const base = renameVars(or(bases), new Map([[x, y.id]]))
-  return { body: { t: 'exists', v: y, body: and([closure, base]) }, extraVars: [], terms: rule.terms ?? {} }
+  const closure = { t: 'tc', star: true, vars: [...u, ...w], body: step, args: [...x, ...y.map(v => v.id)] }
+  const base = renameVars(or(bases), new Map(x.map((xi, i) => [xi, y[i].id])))
+  const wrapped = y.reduceRight((b, v) => ({ t: 'exists', v, body: b }), and([closure, base]))
+  return { body: wrapped, extraVars: [], terms: rule.terms ?? {} }
 }

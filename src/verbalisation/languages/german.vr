@@ -262,8 +262,8 @@ clause rule data-predicate {
 }
 
 clause rule closure {
+  # In every word order (closure puts the verb where env.form wants it).
   match:    ?f @ Node("tc")
-  guard:    not env.form
   template: closure(?f)
 }
 

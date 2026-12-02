@@ -115,6 +115,20 @@ export function extend(state) {
         ] },
         terms: { cl1: { t: 'op', op: 'mul', args: [{ t: 'op', op: 'add', args: [v('k'), c('5')] }, c('2')] } } },
     }),
+    // A transitive closure over tuples: Course₁ is followed by Course₂ when
+    // the combination of Course₁ and some Term leads, in one or more steps,
+    // to the combination of Course₂ and some Term.
+    fact('f_leadsTo', ['', 'in', 'leads to', 'in', ''], [role('lt0', 'ot_Course'), role('lt1', 'n1792595733805_10'), role('lt2', 'ot_Course'), role('lt3', 'n1792595733805_10')], {
+      uniqueness: [{ id: 'xu7', roles: [0, 1, 2, 3] }],
+    }),
+    fact('f_followedBy', ['', 'is eventually followed by', ''], [role('fb0', 'ot_Course'), role('fb1', 'ot_Course')], {
+      derivation: 'derived',
+      derivationRule: { extraVars: [{ id: 't1', typeId: 'n1792595733805_10' }, { id: 't2', typeId: 'n1792595733805_10' }], terms: {},
+        body: { t: 'tc', star: false,
+          vars: [{ id: 'a', typeId: 'ot_Course' }, { id: 'u', typeId: 'n1792595733805_10' }, { id: 'b', typeId: 'ot_Course' }, { id: 'w', typeId: 'n1792595733805_10' }],
+          body: { t: 'fact', factId: 'f_leadsTo', args: ['a', 'u', 'b', 'w'] },
+          args: ['role:fb0', 't1', 'role:fb1', 't2'] } },
+    }),
   )
   // Deontic constraints: internal uniqueness, mandatory role, frequency,
   // subset and ring.
@@ -163,4 +177,4 @@ export function extend(state) {
 }
 
 // The keys of the entries the additions bring.
-export const isExtra = (key) => /^(ot_(Course|Professor|Building):card|f_enrols:card|f_coordinates:card|ot_(TA|Busy|Heavy|Free|Intro|LongTitle):derivation|f_(studiesWith|totalCredits|enrolmentCount|creditLoad):derivation|ot_Score:vr|f_mentors:(uc|mand|freq)|f_(firstName|inLaw):(uc|mand)|c_d(Subset|Ring)|c_ojTitle)/.test(key)
+export const isExtra = (key) => /^(ot_(Course|Professor|Building):card|f_enrols:card|f_coordinates:card|ot_(TA|Busy|Heavy|Free|Intro|LongTitle):derivation|f_(studiesWith|totalCredits|enrolmentCount|creditLoad|followedBy):derivation|ot_Score:vr|f_mentors:(uc|mand|freq)|f_(firstName|inLaw):(uc|mand)|c_d(Subset|Ring)|c_ojTitle)/.test(key)

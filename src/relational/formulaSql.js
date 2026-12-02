@@ -26,6 +26,7 @@ import { quoteIdent, sqlDialect, tsqlBooleans } from './sqlNames.js'
 import { makeContext, constraintEntries } from '../logic/constraintFormulas.js'
 import { renderFormula, formulaToString } from '../logic/renderFormula.js'
 import { valueKindName } from '../utils/datatypeValues.js'
+import { tcParts } from '../logic/formula.js'
 
 // A column of text: a constant compared with it is a string, even when it
 // looks like a number ('0736').
@@ -444,11 +445,13 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
       case 'tc': {
         // [TC_{v,w} φ](s, t): t is reached from s in one or more φ steps. The
         // w reached from s, as a recursive query that starts at s (UNION
-        // stops on cycles); TC* also holds when s and t are the same.
-        const [v, w] = g.vars
-        const [s, t] = g.args
-        if (!s || !t) no('a transitive closure with an open end')
-        const sP = partsOf(s, env), tP = partsOf(t, env)
+        // stops on cycles); TC* also holds when s and t are the same. Over
+        // tuples [TC_{v̄,w̄} φ](s̄, t̄) each node is the columns of all the
+        // positions' variables together.
+        const { v, w, s, t } = tcParts(g)
+        if ([...s, ...t].some(x => !x)) no('a transitive closure with an open end')
+        const parts = (xs, e) => xs.flatMap(x => partsOf(x, e))
+        const sP = parts(s, env), tP = parts(t, env)
         const name = `tc${++n}`
         const ora = sqlDialect() !== 'postgresql'
         const tsql = sqlDialect() === 'sqlserver'
@@ -456,9 +459,9 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
         const sCols = sP.map((_, i) => `s${i + 1}`)
         const local = new Set([name])
         const step = (from) => {
-          const b = bind([v, w], conjuncts(g.body), env)
+          const b = bind([...v, ...w], conjuncts(g.body), env)
           for (const f of b.from) local.add(f.split(' ').pop())
-          const vP = partsOf(v, b.env), wP = partsOf(w, b.env)
+          const vP = parts(v, b.env), wP = parts(w, b.env)
           if (vP.length !== sP.length || wP.length !== tP.length) no('a transitive closure over rows and values')
           // Oracle cannot correlate a WITH inside a subquery with the outer
           // query, so its closure starts everywhere and keeps where it started.
@@ -477,9 +480,9 @@ export function formulaToSql(formula, model, names = () => null, { qualify = nul
           const key = (ps) => (ps.length > 1 ? ps.join(", '/', ") : ps[0])
           const pathOf = (from, wP) => (from ? `CAST(CONCAT(${name}.${name}_path, ${key(wP)}, '|') AS NVARCHAR(MAX))` : `CAST(CONCAT('|', ${key(wP)}, '|') AS NVARCHAR(MAX))`)
           const tstep = (from) => {
-            const b = bind([v, w], conjuncts(g.body), env)
+            const b = bind([...v, ...w], conjuncts(g.body), env)
             for (const f of b.from) local.add(f.split(' ').pop())
-            const vP = partsOf(v, b.env), wP = partsOf(w, b.env)
+            const vP = parts(v, b.env), wP = parts(w, b.env)
             if (vP.length !== sP.length || wP.length !== tP.length) no('a transitive closure over rows and values')
             const start = from ? [...vP.map((p, i) => `${p} = ${name}.r${i + 1}`), `CHARINDEX(CONCAT('|', ${key(wP)}, '|'), ${name}.${name}_path) = 0`] : []
             const what = [...(from ? sCols.map(c => `${name}.${c}`) : vP), ...wP, pathOf(from, wP)]

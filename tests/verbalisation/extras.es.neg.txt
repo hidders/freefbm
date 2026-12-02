@@ -70,6 +70,10 @@ Es imposible que hay un Curso y un EnrolmentCount tales que ese Curso has ese En
 ¬(∃ Student ∃ Course ∃ Credits ((Student assists in Course) ∧ (Course is worth Credits) ∧ ¬(∃ TotalCredits ((Student has credit load TotalCredits) ∧ TotalCredits ≈ (Credits + 5) × 2))))
 Es imposible que hay un Estudiante, un Curso y un Número de créditos tales que ese Estudiante asiste en ese Curso y ese Curso tiene ese Número de créditos y no es cierto que ese Estudiante has credit load un TotalCredits que es (ese Número de créditos más 5) por 2.
 
+# Derivation rule · Course is eventually followed by Course
+∀ Course₁ ∀ Course₂ ((Course₁ is eventually followed by Course₂) ↔ ∃ Term₁ ∃ Term₂ [TC_{(Course₃,Term₃),(Course₄,Term₄)} (Course₃ in Term₃ leads to Course₄ in Term₄)]((Course₁, Term₁), (Course₂, Term₂)))
+Curso₁ is eventually followed by Curso₂ si y solo si hay un Periodo₁ y un Periodo₂ tales que la combinación de Curso₁ y Periodo₁ está unida a la combinación de Curso₂ y Periodo₂ por uno o más pasos, cada uno de una combinación de Curso₃ y Periodo₃ a una combinación de Curso₄ y Periodo₄ tal que Curso₃ in Periodo₃ leads to Curso₄ in Periodo₄.
+
 # Uniqueness (deontic) · StaffMember mentors Student
 F(∃ Student ∃^{>1} StaffMember (StaffMember mentors Student))
 Está prohibido que más de un Empleado mentors el mismo Estudiante.
