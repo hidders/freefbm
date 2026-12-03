@@ -915,7 +915,11 @@ a role of an objectified fact type may be played through its link fact
 type. The target must occur in the query; the query of an external
 uniqueness or frequency constraint has a target, and with a target every
 position is joined to it through the core's atoms and equalities (positions
-of other kinds that are not joined give a warning).
+of other kinds that are not joined give a warning). The target may be a
+position itself ($t = q_i$, or one variable through subtype links in the
+graph): an external uniqueness constraint whose target is one of its
+positions always holds, as each object is identified by itself, and gives a
+warning.
 
 \paragraph{The graphical fragment.} A query whose body is $\exists$ and
 $\wedge$ over fact atoms, type atoms of subtypes and object equalities, with

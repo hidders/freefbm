@@ -710,7 +710,8 @@ export function runValidation(state, enabledCategories) {
           if (isFormulaQuery(q)) issues = checkQuery(q, seq, state, ctx, undefined, { kind: c.constraintType })
           else {
             const rule = queryRule(q, seq, ctx)
-            issues = rule.error ? [] : joinIssues(rule, c.constraintType)
+            const names = new Map([...rule.free ?? [], ...(rule.target ? [rule.target] : [])].map(v => [v.id, ctx.typeName(v.typeId)]))
+            issues = rule.error ? [] : joinIssues(rule, c.constraintType, (id) => names.get(id) ?? id)
           }
           const bad = issues.find(x => x.severity === 'error') ?? issues.find(x => x.severity === 'warning')
           if (bad) errors.push({
