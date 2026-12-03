@@ -9,6 +9,7 @@ import { negativeForm } from '../verbalisation/negative.js'
 import { useVerbalisation, openWorkbench } from '../verbalisation/workbench.js'
 import { activeRelationalFace } from '../relational/face'
 import RelationalConstraints from './RelationalConstraints'
+import { FONT_SCALES, usePanelFontScale, stepPanelFontScale, onPanelFontScaleKey } from '../utils/panelFontScale'
 
 // ── Constraints tab ─────────────────────────────────────────────────────────
 // Lists every constraint in the selected part of the diagram (or, when
@@ -158,6 +159,7 @@ function OrmConstraintsTab() {
             title="Say what the schema allows because a mandatory role or uniqueness constraint is missing: “It is possible that some Person does not have any Email”">Possible</ToggleButton>
         </span>
         {view === 'sentences' ? <SentenceLegend /> : <Legend />}
+        <FontSizeControl />
       </div>
       {entries.length === 0 && sections.length === 0
         ? <div style={{ fontSize: 12, color: 'var(--ink-muted)', fontStyle: 'italic' }}>
@@ -167,7 +169,7 @@ function OrmConstraintsTab() {
           </div>
         : (
           /* Focusable so Cmd/Ctrl+A selects just what is shown here (see App.jsx) */
-          <div data-text-panel tabIndex={0} className="text-panel">
+          <ScaledTextPanel>
             {entries.map(e => <Entry key={e.key} e={e} ctx={ctx} view={view} negative={negative} language={verbaliser.language} />)}
             {sections.map(sec => (
               <div key={sec.title}>
@@ -177,7 +179,7 @@ function OrmConstraintsTab() {
                   : <div style={{ fontSize: 12, color: 'var(--ink-muted)', fontStyle: 'italic', marginBottom: 10 }}>{sec.empty}</div>}
               </div>
             ))}
-          </div>
+          </ScaledTextPanel>
         )}
     </div>
   )
@@ -240,6 +242,43 @@ export function Segmented({ options, value, onChange, label }) {
           }}>{v.label}</button>
         )
       })}
+    </span>
+  )
+}
+
+// The constraints' text panel, its text at the size chosen with FontSizeControl.
+// Focusable, so Cmd/Ctrl+A selects just what is shown here (see App.jsx) and
+// ⌘= ⌘− ⌘0 resize the text (useElectronMenu.js).
+export function ScaledTextPanel({ children }) {
+  const scale = usePanelFontScale()
+  return (
+    <div data-text-panel data-font-scale tabIndex={0} className="text-panel" onKeyDown={onPanelFontScaleKey}>
+      <div style={{ zoom: scale }}>{children}</div>
+    </div>
+  )
+}
+
+// A− 100% A+: the size of the sentences and formulas; a click on the
+// percentage goes back to 100%.
+export function FontSizeControl() {
+  const scale = usePanelFontScale()
+  const btn = (enabled) => ({
+    fontSize: 10, padding: '1px 7px', border: 'none', background: 'transparent',
+    cursor: enabled ? 'pointer' : 'default', color: enabled ? 'var(--ink-2)' : 'var(--border-soft)',
+  })
+  const min = scale <= FONT_SCALES[0], max = scale >= FONT_SCALES[FONT_SCALES.length - 1]
+  return (
+    <span role="group" aria-label="Text size" style={{
+      display: 'inline-flex', alignItems: 'center', border: '1px solid var(--border-soft)', borderRadius: 10, overflow: 'hidden',
+    }}>
+      <button type="button" disabled={min} onClick={() => stepPanelFontScale(-1)} title="Smaller text (⌘− in the text)"
+        style={btn(!min)}>A−</button>
+      <button type="button" onClick={() => stepPanelFontScale(0)} title="Text size; click for 100% (⌘0 in the text)"
+        style={{ ...btn(scale !== 1), minWidth: 38, fontVariantNumeric: 'tabular-nums',
+          borderLeft: '1px solid var(--border-soft)', borderRight: '1px solid var(--border-soft)', color: 'var(--ink-muted)' }}>
+        {Math.round(scale * 100)}%</button>
+      <button type="button" disabled={max} onClick={() => stepPanelFontScale(1)} title="Larger text (⌘= in the text)"
+        style={btn(!max)}>A+</button>
     </span>
   )
 }
