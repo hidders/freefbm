@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { useOrmStore, useOrmStoreIgnoring } from '../store/ormStore'
 import { activeRelationalFace, activeReadOnly } from '../relational/face'
 import { activeSchemaIdOf } from '../store/storeHelpers'
+import { DIAGRAM_FONT } from '../diagram/diagramFont'
 
 const COL_CONSTRAINT = '#7c4dbd'
 
@@ -241,13 +242,15 @@ export function FrequencyConstraintIcon() {
   )
 }
 
+// φ in the diagram font, as FormulaBadge draws it on the canvas (the open
+// \varphi-like form, unlike the closed one of Segoe UI and Helvetica).
 export function FormulaConstraintIcon() {
   const cx = 9, cy = 9, r = 7.2
   return (
     <svg width={22} height={22} viewBox="0 0 18 18" style={{ display: 'block', flexShrink: 0 }}>
       <circle cx={cx} cy={cy} r={r} fill="#ffffff" stroke={COL_CONSTRAINT} strokeWidth={1.5}/>
       <text x={cx} y={cy} textAnchor="middle" dominantBaseline="central"
-        fontSize={10} fill={COL_CONSTRAINT} fontFamily="'Segoe UI', Helvetica, Arial, sans-serif">φ</text>
+        fontSize={10} fill={COL_CONSTRAINT} fontFamily={DIAGRAM_FONT}>φ</text>
     </svg>
   )
 }
