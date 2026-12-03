@@ -4,6 +4,11 @@ const fs = require('fs')
 
 const isDev = !app.isPackaged
 
+// The app's name in menus and dialogs. In development the Dock and the menu bar
+// read it from node_modules' Electron.app, which scripts/mac-dev-name.cjs
+// renames (npm run dev runs it first).
+app.setName('FreeFBM')
+
 // The app icon (docs/logo/). A packaged app has it from electron-builder; in
 // development the window (Windows, Linux) and the Dock (macOS) take it from
 // build/ so it does not show Electron's own.

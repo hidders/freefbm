@@ -15,6 +15,7 @@
     "url": "https://github.com/hidders/freefbm.git"
   },
   "scripts": {
+    "predev": "node scripts/mac-dev-name.cjs",
     "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "start": "electron .",
     "build": "vite build && electron-builder",
