@@ -106,8 +106,9 @@ export function graphToRule(graph, seq, ctx) {
   }
   outputs.sort((x, y) => x.seqPosition - y.seqPosition)
   const targetAtom = atoms.find(a => a.kind === 'objectType' && a.isOutput && !a.freeVar)
-  const targetNode = targetAtom && !outputs.some(o => find(o.node) === find(targetAtom.id))
-    ? targetAtom.id : null
+  // The target may be a position itself (its atom linked to a seeded role,
+  // directly or through subtype atoms): it is then t, equal to that position.
+  const targetNode = targetAtom ? targetAtom.id : null
 
   // The type of a class is the type of its most general node: the one that is
   // not the subtype end of any subtype atom in the class.
@@ -145,7 +146,11 @@ export function graphToRule(graph, seq, ctx) {
     else varOf.set(find(o.node), id)
   })
   const target = targetNode ? { id: 't', typeId: classType(find(targetNode)) } : null
-  if (target) varOf.set(find(targetNode), target.id)
+  if (target) {
+    const prev = varOf.get(find(targetNode))
+    if (prev) equalities.push({ t: 'cmp', op: '=', left: prev, right: target.id })
+    else varOf.set(find(targetNode), target.id)
+  }
   const bound = []
   const v = (node) => {
     const root = find(node)
@@ -415,12 +420,29 @@ export function unjoinedPositions(rule) {
   return rule.free.map((f, i) => i).filter(i => find(rule.free[i].id) !== find(anchor))
 }
 
+// The positions of a query in rule form that are its target object, the
+// same variable or one its positive conjunctive core equates with it (x = y;
+// a query graph merges the ends of subtype links into one variable). An
+// external uniqueness constraint with such a position always holds.
+export function targetPositions(rule) {
+  if (!rule.target) return []
+  const find = equalityClasses(conjunctiveCore(upgradeRule(rule.body)))
+  const t = find(rule.target.id)
+  return rule.free.map((f, i) => i).filter(i => find(rule.free[i].id) === t)
+}
+
 // The join checks of a query of a constraint of the given kind (see checkQuery).
 export function joinIssues(rule, kind, nameOf = (id) => id) {
   const issues = []
   const label = kind === 'uniqueness' ? 'an external uniqueness' : 'an external frequency'
   if ((kind === 'uniqueness' || kind === 'frequency') && !rule.target)
     issues.push({ path: [], severity: 'error', message: `The query of ${label} constraint needs a target object type, the objects it counts` })
+  const same = targetPositions(rule)
+  if (kind === 'uniqueness' && same.length) {
+    const which = same.map(i => `${nameOf(rule.free[i].id)} (position ${i + 1})`).join(', ')
+    issues.push({ path: [], severity: 'warning',
+      message: `${which} ${same.length === 1 ? 'is' : 'are'} the target object itself, so the constraint always holds (each object is identified by itself)` })
+  }
   const off = unjoinedPositions(rule)
   if (!off.length) return issues
   const which = off.map(i => `${nameOf(rule.free[i].id)} (position ${i + 1})`).join(', ')
