@@ -18,6 +18,7 @@
 // in the graphical fragment, ruleToGraph draws it and the graphical editor
 // can take it over.
 
+import { readingLabel } from './atomReading.js'
 import { mkVar, exists } from './formula.js'
 import { ruleFormula, checkFormula, formulaVariables, upgradeRule, atomFact } from './derivationRule.js'
 
@@ -359,13 +360,9 @@ const memberLabel = (m, ctx) => {
     return st ? `the subtype ${ctx.typeName(st.subId)} of ${ctx.typeName(st.superId)}` : 'a deleted subtype'
   }
   const f = atomFact(ctx, m.factId)
-  return f ? `role ${m.roleIndex + 1} of ${f.readingParts?.length ? `“${readingOf(f, ctx)}”` : 'its fact type'}` : 'a deleted role'
+  return f ? `role ${m.roleIndex + 1} of ${f.readingParts?.length || f.alternativeReadings?.length ? `“${readingOf(f, ctx)}”` : 'its fact type'}` : 'a deleted role'
 }
-const readingOf = (f, ctx) => {
-  const parts = f.readingParts ?? []
-  return f.roles.map((r, i) => `${parts[i] ?? ''} ${ctx.typeName(r.objectTypeId)}`).join(' ').concat(` ${parts[f.roles.length] ?? ''}`)
-    .replace(/\s+/g, ' ').trim()
-}
+const readingOf = (f, ctx) => readingLabel(f, (i) => ctx.typeName(f.roles[i].objectTypeId))
 
 // Issues with a query in rule form for sequence seq, as checkRule gives them
 // for derivation rules: [{ path, severity, message }]. Besides the typing

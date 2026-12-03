@@ -1,5 +1,6 @@
 import { EXTERNAL_CONSTRAINT_TYPES } from '../constants.js'
 export { findRefMode, vtNameFromLabel } from '../utils/refMode.js'
+import { readingLabel } from '../logic/atomReading.js'
 import { findRefMode } from '../utils/refMode.js'
 import { queryElements } from '../logic/query.js'
 
@@ -569,19 +570,9 @@ export function factTypeLabel(f, objectTypes) {
   if (!f) return null
   if (f.objectifiedName) return f.objectifiedName
   if (f.name) return f.name
-  const parts = f.readingParts || []
   const roles = f.roles || []
   if (roles.length === 0) return null
-  const tokens = []
-  for (let i = 0; i <= roles.length; i++) {
-    const seg = parts[i]?.trim()
-    if (seg) tokens.push(seg)
-    if (i < roles.length) {
-      const ot = objectTypes?.find(o => o.id === roles[i].objectTypeId)
-      tokens.push(ot?.name ?? '?')
-    }
-  }
-  return tokens.join(' ') || null
+  return readingLabel(f, (i) => objectTypes?.find(o => o.id === roles[i].objectTypeId)?.name ?? '?') || null
 }
 
 export function getConstraintDeps(c, facts, objectTypes) {

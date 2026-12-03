@@ -37,6 +37,7 @@
 //   by: [{ key, entry, label }],                  the constraints of the other side that keep it
 //   counterexample: { lines: [text], violation: text } | null, deontic }
 
+import { readingLabel } from '../logic/atomReading.js'
 import { formalise } from '../logic/constraintFormulas.js'
 import { counterexample } from '../verbalisation/negative.js'
 import { computePopulationIssues, projCellKey } from '../utils/populationValidation.js'
@@ -51,7 +52,6 @@ import { relationalView, rmObjectOfKey } from '../relational/relationalView.js'
 import { rmSentence } from '../relational/rmText.js'
 import { prepareRun, executeRun, schemeOf } from './runMapping.js'
 import { sideContext, sideSchemaId, SIDES, expandSide, asSide } from './mapping.js'
-import { plainParts } from '../verbalisation/hyphenBinding.js'
 import { isIndependentType, identifiedRoles } from '../utils/independence.js'
 import { withImplicitRules } from './sameModel.js'
 import { withInheritedIdentifiers } from './inheritedIdentifiers.js'
@@ -1149,14 +1149,7 @@ function describe(w, pops) {
   const shown = new Set()
   for (const f of w.ctx.facts) {
     for (const t of pops.factPopulations[f.id] ?? []) {
-      const parts = plainParts(f.readingParts ?? [], f.roles.length)
-      const words = []
-      f.roles.forEach((r, i) => {
-        if (parts[i]?.trim()) words.push(parts[i].trim())
-        words.push(`${w.ctx.otById.get(r.objectTypeId)?.name ?? '?'} ${show(t[i])}`)
-      })
-      if (parts[f.roles.length]?.trim()) words.push(parts[f.roles.length].trim())
-      lines.push(words.join(' '))
+      lines.push(readingLabel(f, (i) => `${w.ctx.otById.get(f.roles[i].objectTypeId)?.name ?? '?'} ${show(t[i])}`))
       t.forEach((c, i) => shown.add(`${f.roles[i].objectTypeId}|${keyOf(c)}`))
     }
   }
@@ -1944,9 +1937,5 @@ export function contractEntry(entry, W, { sourceKeys, targetKeys, viewKeys, sour
 function factName(w, id) {
   const f = w.ctx.factById.get(id)
   if (!f) return 'an element'
-  const parts = plainParts(f.readingParts ?? [], f.roles.length)
-  const words = []
-  f.roles.forEach((r, i) => { if (parts[i]?.trim()) words.push(parts[i].trim()); words.push(w.ctx.otById.get(r.objectTypeId)?.name ?? '?') })
-  if (parts[f.roles.length]?.trim()) words.push(parts[f.roles.length].trim())
-  return words.join(' ')
+  return readingLabel(f, (i) => w.ctx.otById.get(f.roles[i].objectTypeId)?.name ?? '?')
 }

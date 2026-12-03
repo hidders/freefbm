@@ -1,4 +1,5 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react'
+import { readingItems } from '../logic/atomReading.js'
 import { createPortal } from 'react-dom'
 import ContextMenu from './ContextMenu'
 import { useOrmStore, useOrmStoreIgnoring, useScopedStore } from '../store/ormStore'
@@ -58,23 +59,16 @@ function subtypeDiagramsContaining(st, diagrams) {
 // ── sub-components ────────────────────────────────────────────────────────────
 
 function FactLabel({ fact, otMap, filter }) {
-  const parts = fact.readingParts || []
   const n = fact.arity
-  const hasAnyPart = parts.some(p => p?.trim())
-  if (!hasAnyPart) {
+  const items = readingItems(fact, n)
+  if (!items.some(it => it.text)) {
     return <span style={{ fontStyle: 'italic', color: 'var(--ink-muted)', fontSize: 11 }}>
       <Highlight text={fact.objectifiedName || fact.name || `(${n}-ary fact)`} filter={filter} />
     </span>
   }
-  const tokens = []
-  for (let i = 0; i <= n; i++) {
-    const seg = parts[i]?.trim()
-    if (seg) tokens.push(<span key={`s${i}`} style={{ color: '#2a7a2a' }}><Highlight text={seg} filter={filter} /></span>)
-    if (i < n) {
-      const name = otMap[fact.roles[i]?.objectTypeId]?.name || '?'
-      tokens.push(<span key={`r${i}`} style={{ color: '#7c4dbd', fontWeight: 700 }}><Highlight text={name} filter={filter} /></span>)
-    }
-  }
+  const tokens = items.map((it, k) => it.text
+    ? <span key={`s${k}`} style={{ color: '#2a7a2a' }}><Highlight text={it.text} filter={filter} /></span>
+    : <span key={`r${k}`} style={{ color: '#7c4dbd', fontWeight: 700 }}><Highlight text={otMap[fact.roles[it.role]?.objectTypeId]?.name || '?'} filter={filter} /></span>)
   return <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '0.25em', fontSize: 11 }}>{tokens}</span>
 }
 
@@ -589,19 +583,9 @@ export default function SchemaBrowser() {
     .sort((a, b) => a.label.localeCompare(b.label))
 
   const factSortKey = f => {
-    const parts = f.readingParts || []
-    const n = f.arity || 0
-    if (!parts.some(p => p?.trim())) return f.objectifiedName || f.name || ''
-    const tokens = []
-    for (let i = 0; i <= n; i++) {
-      const seg = parts[i]?.trim()
-      if (seg) tokens.push(seg)
-      if (i < n) {
-        const otName = otAndNestedMap[f.roles?.[i]?.objectTypeId]?.name
-        if (otName) tokens.push(otName)
-      }
-    }
-    return tokens.join(' ')
+    const items = readingItems(f, f.arity || 0)
+    if (!items.some(it => it.text)) return f.objectifiedName || f.name || ''
+    return items.map(it => it.text ?? otAndNestedMap[f.roles?.[it.role]?.objectTypeId]?.name).filter(Boolean).join(' ')
   }
   const factTypes = [
     ...store.facts.filter(f => !f.objectified),

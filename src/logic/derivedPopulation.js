@@ -20,6 +20,7 @@
 // A transitive closure [TC_{v,w} φ](s, t) holds when a chain of φ-steps
 // leads from s to t (or s = t, for TC*).
 
+import { readingLabel } from './atomReading.js'
 import { canonicalizePopulationData, factTupleSource, projCellKey } from '../utils/populationValidation.js'
 import { findRefMode, findCompositePI, findInheritedPI, propagateValueToPlayer } from '../utils/refMode.js'
 import { VALUE_KINDS, parseLiteral } from '../utils/datatypeValues.js'
@@ -1130,13 +1131,7 @@ export function makePopulationEvaluator(rawData) {
     return { cells }
   }
 
-  const factLabel = (fact) => {
-    const parts = fact.readingParts ?? []
-    const words = []
-    fact.roles.forEach((r, i) => { if (parts[i]?.trim()) words.push(parts[i].trim()); words.push(ctx.typeName(r.objectTypeId)) })
-    if (parts[fact.roles.length]?.trim()) words.push(parts[fact.roles.length].trim())
-    return words.join(' ')
-  }
+  const factLabel = (fact) => readingLabel(fact, (i) => ctx.typeName(fact.roles[i].objectTypeId))
 
   // Population of any type: computed for a (fully) derived type, stored
   // otherwise, plus the objects derived fact types compute for it. A

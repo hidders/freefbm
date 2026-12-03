@@ -1079,7 +1079,11 @@ same way (\code{src/logic/renderFormula.js}).
         $\vr{Student\&Employee}$.
   \item \textbf{Fact atoms} are written in reading form, in parentheses,
         with the primary reading's words around the variables:
-        $\fa{\vr{Person}\ \rd{lives in}\ \vr{City}}$. Type atoms are
+        $\fa{\vr{Person}\ \rd{lives in}\ \vr{City}}$. A primary reading
+        may be empty; then the first other reading with words is used, its
+        variables in that reading's order
+        ($\fa{\vr{Value}\ \rd{is what}\ \vr{Entity}\ \rd{has relation with}}$);
+        the atom's arguments stay in role order. Type atoms are
         $\ta{Student}{\vr{Person}}$.
   \item \textbf{Quantifiers} are written one per variable, $\forall
         \vr{Person}\ \exists \vr{City}$; a counting quantifier carries its bound
@@ -1108,7 +1112,7 @@ ring:
 \begin{rationale}
 \textbf{Readings, not predicate names.} A formula in reading form can be
 read by a modeller who knows the diagram. Arguments still follow the fact
-type's role order, because the primary reading's slots follow it, so the
+type's role order, whichever reading writes them, so the
 reading form and a predicate form $\mathit{enrolsIn}(x,y)$ are the same atom
 written two ways.
 \end{rationale}
