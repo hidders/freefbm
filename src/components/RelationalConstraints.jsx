@@ -12,7 +12,7 @@ import { relationalView, rmObjectOfKey } from '../relational/relationalView'
 import { rmSentence, rmViolations, selectedTableId, selectedRmObject } from '../relational/rmText'
 import { formalise } from '../logic/constraintFormulas.js'
 import { useVerbalisation, languageInfo } from '../verbalisation/workbench.js'
-import { Sentence, Formula } from './ConstraintsTab'
+import { Sentence, Formula, ScaledTextPanel, FontSizeControl } from './ConstraintsTab'
 
 const VIEWS = [
   { id: 'sentences', label: 'Sentences', title: 'Say what each constraint requires of the rows' },
@@ -103,11 +103,13 @@ export default function RelationalConstraints() {
               border: `1px solid ${whole ? 'var(--accent)' : 'var(--border-soft)'}`, background: whole ? 'var(--bg-text-panel)' : 'transparent',
               color: whole ? 'var(--accent)' : 'var(--ink-muted)' }}>{whole ? '✓ ' : ''}Whole schema</button>
         )}
+        <span style={{ flex: 1 }}/>
+        <FontSizeControl />
       </div>
       {!count
         ? <div style={{ fontSize: 12, color: 'var(--ink-muted)', fontStyle: 'italic' }}>{tableObj ? 'This table has no constraints.' : 'The schema has no constraints.'}</div>
         : (
-          <div data-text-panel tabIndex={0} className="text-panel">
+          <ScaledTextPanel>
             {groups.map(g => (
               <div key={g.title}>
                 {(groups.length > 1 || !scoped) && <div className="text-panel-section">{g.title}</div>}
@@ -115,7 +117,7 @@ export default function RelationalConstraints() {
                   formulas={formulas.get(o.rmId) ?? []} ctx={ctx} language={verbaliser.language} lang={languageInfo(viewLanguage).id} />)}
               </div>
             ))}
-          </div>
+          </ScaledTextPanel>
         )}
     </div>
   )

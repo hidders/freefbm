@@ -12,6 +12,7 @@ import { sqlSettings } from '../relational/enforcement'
 import { exportNorma } from '../export/norma'
 import { runSchemaAction, schemaMenuState } from '../utils/schemaActions'
 import { runMappingAction, mappingMenuState } from '../utils/mappingActions'
+import { panelFontScaleFocused, stepPanelFontScale } from '../utils/panelFontScale'
 
 const isElectron = typeof window !== 'undefined' && !!window.electronAPI
 
@@ -65,9 +66,10 @@ export function useElectronMenu() {
         : 'Select the elements to delete first.')
     })
 
-    on('menu:zoomIn',    () => storeRef.current.zoomBy(0.1))
-    on('menu:zoomOut',   () => storeRef.current.zoomBy(-0.1))
-    on('menu:zoomReset', () => storeRef.current.resetView())
+    // In the Constraints tab's text, zoom resizes the text instead of the diagram.
+    on('menu:zoomIn',    () => panelFontScaleFocused() ? stepPanelFontScale(1) : storeRef.current.zoomBy(0.1))
+    on('menu:zoomOut',   () => panelFontScaleFocused() ? stepPanelFontScale(-1) : storeRef.current.zoomBy(-0.1))
+    on('menu:zoomReset', () => panelFontScaleFocused() ? stepPanelFontScale(0) : storeRef.current.resetView())
     on('menu:sidebarBrowser',  () => useOrmStore.getState().showSidebarTab('browser'))
     on('menu:sidebarProblems', () => useOrmStore.getState().showSidebarTab('problems'))
     on('menu:shortcuts', () => useOrmStore.setState({ shortcutsDialog: true }))
