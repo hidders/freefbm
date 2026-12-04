@@ -1,4 +1,8 @@
-// A parser for the table-defining part of PostgreSQL DDL (workbench step 5).
+// A parser for the table-defining part of SQL DDL (workbench step 5), in
+// PostgreSQL's dialect and, by detectDialect, Oracle's, SQL Server's,
+// MySQL's (`names`, AUTO_INCREMENT, KEY/INDEX items, ENUM, DELIMITER lines,
+// mysqldump's /*!…*/ text) and SQLite's ([names], AUTOINCREMENT, trigger
+// bodies).
 // It reads what a schema dump or a hand-written script declares about tables:
 // CREATE TABLE (columns, types, NOT NULL, PRIMARY KEY, UNIQUE, REFERENCES,
 // CHECK), ALTER TABLE ... ADD [CONSTRAINT] (pg_dump style) and column changes
@@ -30,14 +34,67 @@ import { quoteIdent } from './sqlNames.js'
 // as strings so their semicolons don't end a statement.
 export function tokenize(sql, { oracle = false, dialect = null } = {}) {
   const tsql = dialect === 'sqlserver'
+  const my = dialect === 'mysql', lite = dialect === 'sqlite'
   oracle ||= dialect === 'oracle'
-  const pg = !oracle && !tsql
+  const pg = !oracle && !tsql && !my && !lite
+  // SQL Server, MySQL and SQLite compare names without case: an unquoted
+  // name keeps its case as written (name).
+  const keepCase = tsql || my || lite
+  // MySQL reads backslash escapes in strings unless the script turns them
+  // off (as FreeFBM's MySQL export does).
+  const backslash = my && !/NO_BACKSLASH_ESCAPES/i.test(sql)
+  // MySQL: the statement delimiter a DELIMITER line sets (the mysql client's).
+  let delim = ';'
+  let versioned = 0   // MySQL: inside /*! … */
   const out = []
   let i = 0
   const n = sql.length
   while (i < n) {
     const c = sql[i]
     if (/\s/.test(c)) { i++; continue }
+    if (my) {
+      // DELIMITER x (a line of the mysql client) sets the delimiter; while it
+      // is not ;, a statement (a trigger's BEGIN … END) holds semicolons.
+      if ((c === 'D' || c === 'd') && /(^|\n)[ \t]*$/.test(sql.slice(Math.max(0, i - 80), i))) {
+        const m = /^delimiter[ \t]+(\S+)[^\n]*/i.exec(sql.slice(i, i + 200))
+        if (m) { delim = m[1]; out.push({ t: 'slash', v: 'delimiter', raw: m[0] }); i += m[0].length; continue }
+      }
+      if (delim !== ';' && sql.startsWith(delim, i)) { out.push({ t: 'slash', v: delim, raw: delim }); i += delim.length; continue }
+      // # comments, to the end of the line.
+      if (c === '#') { while (i < n && sql[i] !== '\n') i++; continue }
+      // /*!50003 … */: text MySQL runs (from version 5.00.03), as a
+      // mysqldump writes triggers, views and settings; read as if not a comment.
+      if (c === '/' && sql[i + 1] === '*' && sql[i + 2] === '!') {
+        i += 3
+        while (i < n && /[0-9]/.test(sql[i])) i++
+        versioned++
+        continue
+      }
+      if (versioned && c === '*' && sql[i + 1] === '/') { versioned--; i += 2; continue }
+      // 0x… and X'…' binary literals, as PostgreSQL's bytea text '\x…'.
+      const hex = /^(?:0[xX]([0-9A-Fa-f]*)|[xX]'([0-9A-Fa-f]*)')/.exec(sql.slice(i, i + 1e6))
+      if (hex && !(c === '0' && /[A-Za-z0-9_]/.test(sql[i - 1] ?? ''))) {
+        const v = `\\x${(hex[1] ?? hex[2]).toLowerCase()}`
+        out.push({ t: 'str', v, raw: `'${v}'` })
+        i += hex[0].length
+        continue
+      }
+      if (sql.startsWith('<=>', i)) { out.push({ t: 'op', v: '<=>', raw: '<=>' }); i += 3; continue }
+    }
+    // `name` (MySQL, SQLite) and [name] (SQLite, as SQL Server writes them).
+    if ((my || lite) && (c === '`' || (lite && c === '['))) {
+      const close = c === '`' ? '`' : ']'
+      const start = i
+      i++
+      let v = ''
+      while (i < n) {
+        if (sql[i] === close && sql[i + 1] === close) { v += close; i += 2; continue }
+        if (sql[i] === close) { i++; break }
+        v += sql[i++]
+      }
+      out.push({ t: 'qid', v, raw: sql.slice(start, i) })
+      continue
+    }
     if (tsql) {
       // A line holding only GO [count] ends a batch (sqlcmd, SSMS).
       if ((c === 'G' || c === 'g') && /(^|\n)[ \t]*$/.test(sql.slice(Math.max(0, i - 80), i)) && /^go[ \t]*(\d+[ \t]*)?(--[^\n]*)?(\r?\n|$)/i.test(sql.slice(i, i + 80))) {
@@ -99,18 +156,21 @@ export function tokenize(sql, { oracle = false, dialect = null } = {}) {
       }
       continue
     }
-    if (c === "'" || (pg && (c === 'E' || c === 'e') && sql[i + 1] === "'")) {
+    // (MySQL: "…" is a string too.)
+    if (c === "'" || (pg && (c === 'E' || c === 'e') && sql[i + 1] === "'") || (my && c === '"')) {
       const start = i
-      if (c !== "'") i++
+      const quote = c === '"' ? '"' : "'"
+      if (c !== "'" && c !== '"') i++
       i++
       let v = ''
       while (i < n) {
-        if (sql[i] === "'" && sql[i + 1] === "'") { v += "'"; i += 2; continue }
-        if (sql[i] === '\\' && c !== "'") { v += sql[i + 1] ?? ''; i += 2; continue }
-        if (sql[i] === "'") { i++; break }
+        if (sql[i] === quote && sql[i + 1] === quote) { v += quote; i += 2; continue }
+        if (sql[i] === '\\' && (backslash || (c !== "'" && !my))) { v += my ? MYSQL_ESC[sql[i + 1]] ?? sql[i + 1] ?? '' : sql[i + 1] ?? ''; i += 2; continue }
+        if (sql[i] === quote) { i++; break }
         v += sql[i++]
       }
-      out.push({ t: 'str', v, raw: sql.slice(start, i) })
+      // A string whose raw text is written again (in a CHECK) as standard SQL.
+      out.push({ t: 'str', v, raw: my ? `'${v.replace(/'/g, "''")}'` : sql.slice(start, i) })
       continue
     }
     if (c === '$' && pg) {
@@ -148,7 +208,7 @@ export function tokenize(sql, { oracle = false, dialect = null } = {}) {
       const start = i
       while (i < n && (/[A-Za-z0-9_$\u0080-￿]/.test(sql[i]) || ((oracle || tsql) && (sql[i] === '#' || (tsql && sql[i] === '@'))))) i++
       const raw = sql.slice(start, i)
-      out.push(tsql ? { t: 'id', v: raw.toLowerCase(), raw, name: raw } : { t: 'id', v: raw.toLowerCase(), raw })
+      out.push(keepCase ? { t: 'id', v: raw.toLowerCase(), raw, name: raw } : { t: 'id', v: raw.toLowerCase(), raw })
       continue
     }
     if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(sql[i + 1] ?? ''))) {
@@ -157,7 +217,7 @@ export function tokenize(sql, { oracle = false, dialect = null } = {}) {
       i += m[0].length
       continue
     }
-    if (c === ';') { out.push({ t: 'semi', v: ';', raw: ';' }); i++; continue }
+    if (c === ';') { out.push(delim === ';' ? { t: 'semi', v: ';', raw: ';' } : { t: 'op', v: ';', raw: ';' }); i++; continue }
     const two = sql.slice(i, i + 2)
     if (['<=', '>=', '<>', '!=', '::', '||'].includes(two)) { out.push({ t: 'op', v: two, raw: two }); i += 2; continue }
     out.push({ t: 'op', v: c, raw: c })
@@ -165,6 +225,9 @@ export function tokenize(sql, { oracle = false, dialect = null } = {}) {
   }
   return out
 }
+
+// MySQL's backslash escapes in strings.
+const MYSQL_ESC = { 0: '\0', n: '\n', r: '\r', t: '\t', b: '\b', Z: '\x1a' }
 
 // Splits tokens into statements at top-level semicolons. In Oracle scripts a
 // PL/SQL unit (a trigger, procedure, function, package, type or anonymous
@@ -180,11 +243,17 @@ function plsqlUnit(cur) {
 function statements(tokens, dialect = 'postgresql') {
   if (dialect === 'sqlserver') return tsqlStatements(tokens)
   const oracle = dialect === 'oracle' || dialect === true
+  const lite = dialect === 'sqlite'
   const out = []
   let cur = []
   let unit = null
+  // SQLite: CREATE TRIGGER … BEGIN … END holds semicolons (depth: BEGIN and
+  // CASE open, END closes).
+  let depth = 0
   for (const tk of tokens) {
     if (tk.t === 'slash') { if (cur.length) out.push(cur); cur = []; unit = null; continue }
+    if (lite && tk.t === 'id' && (tk.v === 'begin' || tk.v === 'case' || tk.v === 'end') && liteTrigger(cur)) depth += tk.v === 'end' ? -1 : 1
+    if (lite && depth > 0 && tk.t === 'semi') { cur.push(tk); continue }
     if (tk.t === 'semi') {
       unit ??= oracle && plsqlUnit(cur)
       if (unit) { cur.push(tk); continue }
@@ -194,6 +263,11 @@ function statements(tokens, dialect = 'postgresql') {
   }
   if (cur.length) out.push(cur)
   return out
+}
+
+const liteTrigger = (cur) => {
+  const ws = cur.slice(0, 4).filter(t => t.t === 'id').map(t => t.v)
+  return ws[0] === 'create' && (ws[1] === 'trigger' || (/^temp(orary)?$/.test(ws[1]) && ws[2] === 'trigger'))
 }
 
 // T-SQL: batches end at GO; a procedure, function, trigger or view is a
@@ -339,14 +413,28 @@ function readIndexedView(tokens0, pkOf = () => null) {
   return { kind: 'unique', key, twice: query([...items, ...items2], conds) }
 }
 
-// Which SQL dialect a script is written in: 'sqlserver' when it has T-SQL's
-// GO lines, [names] or types, 'oracle' when it uses Oracle's types or
-// SQL*Plus's / lines, else 'postgresql'.
+// Which SQL dialect a script is written in: 'sqlite' when it has SQLite's
+// PRAGMA, AUTOINCREMENT or WITHOUT ROWID, 'mysql' when it has MySQL's
+// `names`, AUTO_INCREMENT, ENGINE=, DELIMITER lines or a mysqldump's /*!…*/
+// comments, 'sqlserver' when it has T-SQL's GO lines, [names] or types,
+// 'oracle' when it uses Oracle's types or SQL*Plus's / lines, else
+// 'postgresql'.
 export function detectDialect(sql0) {
   const sql = sql0.length > 4e6 ? sql0.slice(0, 4e6) : sql0
-  const code = sql.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, '')
-  // SQL Server: GO lines, [bracketed] names, NVARCHAR(MAX), IDENTITY(1, 1).
-  if (/^[ \t]*GO[ \t]*(\d+[ \t]*)?\r?$|\[\w+\]\s*\.\s*\[\w+\]|\b(N?VARCHAR|VARBINARY)\s*\(\s*MAX\s*\)|\bIDENTITY\s*\(\s*\d+\s*,|\bNVARCHAR\b|\bDATETIME2?\b|\bUNIQUEIDENTIFIER\b/im.test(code)) return 'sqlserver'
+  // (Strings and comments taken out in one pass, so neither hides the other.)
+  const code = sql.replace(/'(?:[^']|'')*'|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === "'" ? "''" : ' '))
+  // SQLite: PRAGMA, AUTOINCREMENT, WITHOUT ROWID, rowid.
+  if (/^[ \t]*PRAGMA\b|\bAUTOINCREMENT\b|\bWITHOUT\s+ROWID\b|\b(new|old)\.rowid\b/im.test(code)) return 'sqlite'
+  if (/`[^`\n]+`|\bAUTO_INCREMENT\b|\bENGINE\s*=|^[ \t]*DELIMITER[ \t]+\S|\bUNSIGNED\b|^[ \t]*(UN)?LOCK\s+TABLES\b/im.test(code) || /^\/\*![0-9]{5}/m.test(sql)) return 'mysql'
+  // SQLite: a trigger's body right after its table (… ON t [FOR EACH ROW] BEGIN, no AS).
+  if (/\bCREATE\s+(TEMP(ORARY)?\s+)?TRIGGER\b[^;]*?\bON\s+[\w."`[\]]+\s+(FOR\s+EACH\s+ROW\s+)?(WHEN\b[^;]*?)?BEGIN\b/i.test(code)) return 'sqlite'
+  // SQL Server: GO lines, [a].[b], NVARCHAR(MAX), IDENTITY(1, 1),
+  // UNIQUEIDENTIFIER, DATETIME2, MONEY, NTEXT, dbo., [NON]CLUSTERED, SET
+  // ANSI_NULLS and the like, EXEC sp_…, GETDATE(), NEWID().
+  if (/^[ \t]*GO[ \t]*(\d+[ \t]*)?\r?$|\[\w+\]\s*\.\s*\[\w+\]|\b(N?VARCHAR|VARBINARY)\s*\(\s*MAX\s*\)|\bIDENTITY\s*\(\s*\d+\s*,|\b(DATETIME2|UNIQUEIDENTIFIER|MONEY|NTEXT|NONCLUSTERED|CLUSTERED)\b|\bdbo\s*\.|\bSET\s+(ANSI_NULLS|QUOTED_IDENTIFIER|NOCOUNT|IDENTITY_INSERT|XACT_ABORT)\b|\bEXEC(UTE)?\s+sp_|\b(GETDATE|NEWID|SYSDATETIME)\s*\(/im.test(code)) return 'sqlserver'
+  // [names], NVARCHAR or DATETIME without those: SQL Server's names and types
+  // as SQLite reads them too (Chinook's SQLite script).
+  if (/\[[A-Za-z_]\w*\]|\bNVARCHAR\b|\bDATETIME\b/i.test(code)) return 'sqlite'
   return /\b(VARCHAR2|NVARCHAR2|NUMBER\s*\(|CLOB|NCLOB|BINARY_(FLOAT|DOUBLE))|^[ \t]*\/[ \t]*$|\bENABLE\s*[,;)]|\bLONG\s+RAW\b/im.test(sql) ? 'oracle' : 'postgresql'
 }
 
@@ -358,8 +446,8 @@ const SQLCMD_LINE = /^[ \t]*:(setvar|on|r|connect|out|error|exit|quit|serverlist
 
 // ── Token stream helpers ─────────────────────────────────────────────────────
 
-// A name as written: SQL Server keeps the case of unquoted names (name),
-// PostgreSQL and Oracle fold them (v).
+// A name as written: SQL Server, MySQL and SQLite keep the case of unquoted
+// names (name), PostgreSQL and Oracle fold them (v).
 const nm = (t) => t?.name ?? t?.v
 
 class Stream {
@@ -397,6 +485,8 @@ class Stream {
     // SQL Server: [db].[schema].[name]; dbo is the default schema.
     let schema = parts.length > 1 ? parts[parts.length - 2] : null
     if (mode === 'sqlserver' && schema?.toLowerCase() === 'dbo') schema = null
+    // SQLite: main.t is t (main is the database's own).
+    if (mode === 'sqlite' && schema?.toLowerCase() === 'main') schema = null
     return { name: parts[parts.length - 1], schema }
   }
 }
@@ -441,7 +531,9 @@ const TYPE_STOP = new Set(['constraint', 'not', 'null', 'default', 'primary', 'u
   // Oracle
   'enable', 'disable', 'visible', 'invisible', 'encrypt', 'as',
   // SQL Server
-  'rowguidcol', 'sparse', 'filestream', 'masked'])
+  'rowguidcol', 'sparse', 'filestream', 'masked',
+  // MySQL, SQLite
+  'auto_increment', 'autoincrement', 'comment', 'charset', 'on', 'srid'])
 
 // ── Statements ───────────────────────────────────────────────────────────────
 
@@ -456,7 +548,10 @@ export function parseDdl(sql0, { dialect = null } = {}) {
 
 function parseScript(sql0, dialect, oracle) {
   const tsql = dialect === 'sqlserver'
-  const { sql: sql1, copies } = oracle || tsql ? { sql: sql0, copies: [] } : extractCopies(sql0)
+  const my = dialect === 'mysql', lite = dialect === 'sqlite'
+  // Names compared without case (SQL Server, MySQL's columns, SQLite).
+  const keepCase = tsql || my || lite
+  const { sql: sql1, copies } = oracle || keepCase ? { sql: sql0, copies: [] } : extractCopies(sql0)
   const sql = oracle ? sql1.replace(SQLPLUS_LINE, '') : tsql ? sql1.replace(SQLCMD_LINE, '') : sql1
   const tables = new Map()   // key: qualified name
   const enums = new Map()
@@ -471,8 +566,8 @@ function parseScript(sql0, dialect, oracle) {
   // psql's \copy … FROM a file (AdventureWorks reads its rows from CSV files
   // next to the script): the rows are not in the script, so not read.
   for (const _ of sql.matchAll(/^[ \t]*\\copy\b[^\n]*\bfrom\s+(?!stdin\b|pstdin\b)/gim)) skip('\\copy … FROM a file (its rows are not in the script)')
-  // SQL Server compares names without case.
-  const ci = (x) => (tsql && x != null ? String(x).toLowerCase() : x)
+  // SQL Server, MySQL and SQLite compare names without case.
+  const ci = (x) => (keepCase && x != null ? String(x).toLowerCase() : x)
   const keyOf = (q) => ci(`${q.schema ?? ''}.${q.name}`)
   const findTable = (q) => tables.get(keyOf(q)) ?? [...tables.values()].find(t => ci(t.name) === ci(q.name) && (!q.schema || ci(t.schema) === ci(q.schema)))
 
@@ -507,6 +602,16 @@ function parseScript(sql0, dialect, oracle) {
       if (s.eatWord('create')) {
         s.eatWord('or', 'replace')
         if (tsql) s.eatWord('or', 'alter')
+        // MySQL: ALGORITHM = …, DEFINER = user@host, SQL SECURITY …
+        if (my) for (;;) {
+          if ((s.isWord('algorithm') || s.isWord('definer')) && s.isOp('=', 1)) {
+            s.i += 2
+            while (!s.done() && !['trigger', 'view', 'procedure', 'function', 'event', 'sql'].some(w => s.isWord(w))) s.next()
+            continue
+          }
+          if (s.eatWord('sql', 'security')) { s.next(); continue }
+          break
+        }
         if (oracle) { s.eatWord('editionable'); s.eatWord('noneditionable'); s.eatWord('no', 'force'); s.eatWord('force'); s.eatWord('private') }
         s.eatWord('global'); s.eatWord('local')
         s.eatWord('temporary'); s.eatWord('temp'); s.eatWord('unlogged')
@@ -674,6 +779,31 @@ function parseScript(sql0, dialect, oracle) {
           skip('CREATE TRIGGER')
           return
         }
+        // MySQL and SQLite: row triggers that fail when a violation query has
+        // rows (IF EXISTS (query) THEN SIGNAL …, SELECT RAISE(ABORT, …) WHERE
+        // EXISTS (query), as FreeFBM's exports write assertions) are read as
+        // the assertion NOT EXISTS (query), once for all its tables and events.
+        if ((my || lite) && s.eatWord('trigger')) {
+          s.eatWord('if', 'not', 'exists')
+          const tq = s.qname()
+          const rest = s.tk.slice(s.i)
+          const on = rest.findIndex(t => t.t === 'id' && t.v === 'on')
+          const q = on >= 0 ? new Stream(rest.slice(on + 1)).qname() : null
+          if (q && DEFERRED.test(q.name)) { skip('CREATE TRIGGER (FreeFBM\'s deferred assertion check)'); return }
+          const ex = rest.findIndex((t, i) => t.t === 'id' && t.v === 'exists' && rest[i + 1]?.v === '(' && rest[i - 1]?.v !== 'not'
+            && !(rest[i + 2]?.v === 'select' && rest[i + 4]?.v === 'from' && DEFERRED.test(rest[i + 5]?.v ?? '')))
+          if (tq && q && ex >= 0 && rest.some(t => t.t === 'id' && (t.v === 'signal' || t.v === 'raise'))) {
+            const g = new Stream(rest.slice(ex + 1)).group()
+            const m = new RegExp(`^(.*)_(ins|upd|del)_${q.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(_\\d+)?$`, 'i').exec(tq.name)
+            const name = m ? m[1] : tq.name
+            const text = `NOT EXISTS (${conditionText(g)})`
+            if (!assertions.some(a => a.name === name || a.text === text)) assertions.push({ name, text })
+            skip('CREATE TRIGGER (read as the assertion it checks)')
+            return
+          }
+          skip('CREATE TRIGGER')
+          return
+        }
         // CREATE ASSERTION name CHECK (condition) [DEFERRABLE …] (SQL standard).
         if (s.eatWord('assertion')) {
           const q = s.qname()
@@ -730,10 +860,10 @@ function parseScript(sql0, dialect, oracle) {
           skip('CREATE TRIGGER')
           return
         }
-        const kind = tokens.slice(1, 4).filter(t => t.t === 'id').map(t => t.v)
+        const kind = s.tk.slice(s.i, s.i + 3).filter(t => t.t === 'id').map(t => t.v)
           .find(w => ['view', 'function', 'procedure', 'trigger', 'index', 'sequence', 'schema', 'extension',
             'materialized', 'aggregate', 'rule', 'policy', 'publication', 'operator', 'cast', 'language'].includes(w))
-        skip(`CREATE ${(kind ?? tokens[1]?.v ?? '').toUpperCase()}`)
+        skip(`CREATE ${(kind ?? s.peek()?.v ?? '').toUpperCase()}`)
         return
       }
       // Oracle: INSERT ALL INTO t [(cols)] VALUES (…) … SELECT … FROM dual.
@@ -747,6 +877,11 @@ function parseScript(sql0, dialect, oracle) {
         }
         return
       }
+      // MySQL: INSERT IGNORE, REPLACE; SQLite: INSERT OR REPLACE | IGNORE | …
+      if (my && (s.isWord('insert') && s.isWord('ignore', 1))) s.tk.splice(s.i + 1, 1)
+      if (my && s.isWord('replace') && s.isWord('into', 1)) s.tk[s.i] = word('insert')
+      if (lite && s.isWord('insert') && s.isWord('or', 1)) s.tk.splice(s.i + 1, 2)
+      if (lite && s.isWord('replace') && s.isWord('into', 1)) s.tk[s.i] = word('insert')
       if (s.eatWord('insert', 'into') || (tsql && s.isWord('insert') && (s.peek(1)?.t === 'qid' || (s.peek(1)?.t === 'id' && !['all', 'overwrite'].includes(s.peek(1).v))) && s.eatWord('insert'))) {
         const q = qn()
         let columns = null
@@ -798,6 +933,18 @@ function parseScript(sql0, dialect, oracle) {
               if (['constraint', 'primary', 'unique', 'foreign', 'check'].some(w => is.isWord(w))) { if (readTableConstraint(is, t, problems)) used = true }
               else if (alterColumn(new Stream([{ t: 'id', v: 'add', raw: 'ADD' }, ...item]), t, problems)) used = true
             }
+            continue
+          }
+          // MySQL: MODIFY [COLUMN] c type …, CHANGE [COLUMN] old new type …
+          if (my && as.eatWord('modify')) { as.eatWord('column'); if (modifyColumn(as, t, problems)) used = true; continue }
+          if (my && as.eatWord('change')) {
+            as.eatWord('column')
+            const from = as.next(), to = as.peek()
+            const col = from && t.columns.find(c => c.name.toLowerCase() === String(nm(from)).toLowerCase())
+            if (col && to && (to.t === 'id' || to.t === 'qid')) {
+              const ren = renameColumn(t, col.name, nm(to))
+              if (ren && modifyColumn(as, t, problems)) used = true
+            } else if (from) problems.push(`${t.name}: CHANGE of an unknown column ${nm(from)}`)
             continue
           }
           if (oracle && as.eatWord('modify')) {
@@ -861,8 +1008,8 @@ function parseScript(sql0, dialect, oracle) {
         tables.delete(k)
         for (let i = inserts.length - 1; i >= 0; i--) if (TWO_ROWS.test(inserts[i].table?.name ?? '')) inserts.splice(i, 1)
       }
-    caseFold([...tables.values()], inserts, domains)
   }
+  if (keepCase) caseFold([...tables.values()], inserts, domains)
   for (const [k, t] of tables) if (DEFERRED.test(t.name)) {
     tables.delete(k)
     for (let i = inserts.length - 1; i >= 0; i--) if (DEFERRED.test(inserts[i].table?.name ?? '')) inserts.splice(i, 1)
@@ -935,6 +1082,8 @@ function literalValue(tokens) {
       return undefined
     }
   }
+  // MySQL: a character set introducer (_utf8mb4'…'); DATE '…' and the like.
+  if (tks.length === 2 && tks[0].t === 'id' && tks[1].t === 'str' && (/^_\w+$/.test(tks[0].v) || ['date', 'time', 'timestamp', 'datetime'].includes(tks[0].v))) return tks[1].v
   const cast = tks.findIndex(t => t.t === 'op' && t.v === '::')
   if (cast > 0) tks = tks.slice(0, cast)
   // E'...', B'...' and the like: the prefix is a word before the string.
@@ -971,6 +1120,9 @@ function parseCreateTable(s, tables, keyOf, problems, skip, defSchema, parentOf)
     const is = new Stream(item)
     // A table constraint, unless the word is a column's name (primary BOOLEAN).
     if (is.isWord('constraint') || (is.isWord('primary') && is.isWord('key', 1)) || (is.isWord('unique') && (is.isOp('(', 1) || is.isWord('nulls', 1)))
+        || (mode === 'mysql' && ((is.isWord('unique') && (is.isWord('key', 1) || is.isWord('index', 1)))
+          || (is.isWord('unique') && is.isOp('(', 2))
+          || (MYSQL_INDEX.some(w => is.isWord(w)) && (is.isOp('(', 1) || is.isOp('(', 2) || is.isWord('key', 1) || is.isWord('index', 1) || is.isWord('using', 2)))))
         || (is.isWord('foreign') && is.isWord('key', 1)) || (is.isWord('check') && is.isOp('(', 1)) || (is.isWord('exclude') && (is.isWord('using', 1) || is.isOp('(', 1)))) {
       readTableConstraint(is, t, problems)
       continue
@@ -999,6 +1151,8 @@ function readType(s) {
     const t = s.peek()
     if (t.t === 'id' || t.t === 'qid') {
       if (t.t === 'id' && TYPE_STOP.has(t.v)) break
+      // MySQL: CHARACTER SET after the type.
+      if (mode === 'mysql' && words.length && t.t === 'id' && t.v === 'character' && s.isWord('set', 1)) break
       s.next()
       if (s.isOp('.')) { s.next(); schemaQualified = true; continue }
       words.push(t.v)
@@ -1042,6 +1196,14 @@ function readColumnConstraints(s, col, table, problems) {
       continue
     }
     if (s.eatWord('collate')) { s.qname(); continue }
+    // MySQL: AUTO_INCREMENT; SQLite: AUTOINCREMENT (after PRIMARY KEY).
+    if (s.eatWord('auto_increment') || s.eatWord('autoincrement')) { col.identity = true; continue }
+    // MySQL: CHARACTER SET x, CHARSET x, COMMENT '…', ON UPDATE expression.
+    if (s.eatWord('character', 'set') || s.eatWord('charset')) { s.next(); continue }
+    if (s.eatWord('comment')) { s.next(); continue }
+    if (s.eatWord('on', 'update')) { if (s.isOp('(', 1)) { s.next(); s.group() } else s.next(); continue }
+    // SQLite: ON CONFLICT ROLLBACK | ABORT | …
+    if (s.eatWord('on', 'conflict')) { s.next(); continue }
     // SQL Server: IDENTITY [(seed, increment)].
     if (mode === 'sqlserver' && s.eatWord('identity')) { if (s.isOp('(')) s.group(); col.identity = true; continue }
     if (s.eatWord('generated')) {
@@ -1084,23 +1246,45 @@ function readColumnConstraints(s, col, table, problems) {
   }
 }
 
+// Names compared as the dialect compares them (SQL Server, MySQL and SQLite
+// without case).
+const caseless = () => mode === 'sqlserver' || mode === 'mysql' || mode === 'sqlite'
+const sameName = (a, b) => a === b || (caseless() && a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase())
+
+// Renames a column of t and the keys that name it; false when there is no such column.
+function renameColumn(t, from0, to) {
+  const col = t.columns.find(c => sameName(c.name, from0))
+  if (!col) return false
+  const from = col.name
+  col.name = to
+  const ren = (cols) => cols?.map(c => (sameName(c, from) ? to : c)) ?? cols
+  t.primaryKey = ren(t.primaryKey)
+  if (t.keyNames) t.keyNames = Object.fromEntries(Object.entries(t.keyNames).map(([k, n]) =>
+    [k === 'pk' ? k : uniqueKey(ren(k.slice(2).split('\u0000'))), n]))
+  t.uniques = t.uniques.map(ren)
+  for (const fk of t.foreignKeys) fk.columns = ren(fk.columns)
+  return true
+}
+
 // ALTER TABLE actions on columns: ADD [COLUMN], DROP COLUMN, RENAME [COLUMN]
 // a TO b, ALTER [COLUMN] c SET|DROP NOT NULL, [SET DATA] TYPE, SET|DROP
 // DEFAULT. Scripts such as AdventureWorks reshape tables after CREATE TABLE.
 // Returns false for anything else (ADD of a table constraint among them).
 function alterColumn(s, t, problems) {
   const colName = () => { const k = s.next(); return k && (k.t === 'id' || k.t === 'qid') ? nm(k) : null }
-  const find = (n) => t.columns.find(c => c.name === n)
+  const find = (n) => t.columns.find(c => sameName(c.name, n))
   const start = s.i
   if (s.eatWord('add')) {
     const explicit = s.eatWord('column')
     if (!explicit && ['constraint', 'primary', 'unique', 'foreign', 'check', 'exclude'].some(w => s.isWord(w))) { s.i = start; return false }
+    // MySQL: ADD KEY | INDEX | FULLTEXT | SPATIAL … (an index).
+    if (!explicit && mode === 'mysql' && MYSQL_INDEX.some(w => s.isWord(w))) { s.i = start; return false }
     s.eatWord('if', 'not', 'exists')
     const name = colName()
     if (!name) { s.i = start; return false }
     const col = { name, type: readType(s), notNull: false, checks: [] }
     readColumnConstraints(s, col, t, problems)
-    if (find(name)) t.columns = t.columns.filter(c => c.name !== name)
+    if (find(name)) t.columns = t.columns.filter(c => !sameName(c.name, name))
     t.columns.push(col)
     return true
   }
@@ -1110,10 +1294,11 @@ function alterColumn(s, t, problems) {
     const name = colName()
     if (!name) return true
     // CASCADE or not, constraints on the column go with it.
-    t.columns = t.columns.filter(c => c.name !== name)
-    if (t.primaryKey?.includes(name)) t.primaryKey = null
-    t.uniques = t.uniques.filter(u => !u.includes(name))
-    t.foreignKeys = t.foreignKeys.filter(fk => !fk.columns.includes(name))
+    t.columns = t.columns.filter(c => !sameName(c.name, name))
+    const has = (cols) => cols.some(c => sameName(c, name))
+    if (t.primaryKey && has(t.primaryKey)) t.primaryKey = null
+    t.uniques = t.uniques.filter(u => !has(u))
+    t.foreignKeys = t.foreignKeys.filter(fk => !has(fk.columns))
     return true
   }
   if (s.eatWord('rename')) {
@@ -1122,15 +1307,7 @@ function alterColumn(s, t, problems) {
     const from = colName()
     if (!s.eatWord('to')) { s.i = start; return false }
     const to = colName()
-    const col = from && to && find(from)
-    if (!col) { problems.push(`${t.name}: RENAME COLUMN of an unknown column ${from}`); return true }
-    col.name = to
-    const ren = (cols) => cols?.map(c => (c === from ? to : c)) ?? cols
-    t.primaryKey = ren(t.primaryKey)
-    if (t.keyNames) t.keyNames = Object.fromEntries(Object.entries(t.keyNames).map(([k, n]) =>
-      [k === 'pk' ? k : uniqueKey(ren(k.slice(2).split('\u0000'))), n]))
-    t.uniques = t.uniques.map(ren)
-    for (const fk of t.foreignKeys) fk.columns = ren(fk.columns)
+    if (!(from && to && renameColumn(t, from, to))) problems.push(`${t.name}: RENAME COLUMN of an unknown column ${from}`)
     return true
   }
   if (s.eatWord('alter')) {
@@ -1148,11 +1325,22 @@ function alterColumn(s, t, problems) {
   return false
 }
 
+const MYSQL_INDEX = ['key', 'index', 'fulltext', 'spatial']
+
 function readTableConstraint(s, t, problems) {
   let cname = null
   if (s.eatWord('constraint')) cname = nm(s.next()) ?? null
+  // MySQL: an index name (and USING BTREE|HASH) before the columns.
+  const indexName = () => {
+    if (mode !== 'mysql') return null
+    let name = null
+    if (!s.isOp('(') && !s.isWord('using')) name = nm(s.next())
+    if (s.eatWord('using')) s.next()
+    return name
+  }
   if (s.eatWord('primary', 'key')) {
     s.eatWord('clustered'); s.eatWord('nonclustered')
+    indexName()
     t.primaryKey = nameList(s.group())
     nameKey(t, 'pk', cname)
     return true
@@ -1160,11 +1348,19 @@ function readTableConstraint(s, t, problems) {
   if (s.eatWord('unique')) {
     s.eatWord('nulls', 'not', 'distinct')
     s.eatWord('clustered'); s.eatWord('nonclustered')
+    if (mode === 'mysql') { s.eatWord('key') || s.eatWord('index') }
+    const iname = indexName()
     const cols = nameList(s.group())
-    if (cols.length) { t.uniques.push(cols); nameKey(t, uniqueKey(cols), cname) }
+    if (cols.length) { t.uniques.push(cols); nameKey(t, uniqueKey(cols), cname ?? iname) }
+    return true
+  }
+  // MySQL: KEY | INDEX | FULLTEXT | SPATIAL [name] (cols): an index, nothing to read.
+  if (mode === 'mysql' && MYSQL_INDEX.some(w => s.isWord(w))) {
+    while (!s.done()) s.next()
     return true
   }
   if (s.eatWord('foreign', 'key')) {
+    indexName()
     const cols = nameList(s.group())
     s.eatWord('references')
     const q = s.qname()
@@ -1202,7 +1398,7 @@ function skipReferentialActions(s) {
 function skipExpression(s) {
   while (!s.done()) {
     const t = s.peek()
-    if (t.t === 'id' && ['constraint', 'not', 'null', 'primary', 'unique', 'references', 'check', 'collate', 'generated'].includes(t.v)) {
+    if (t.t === 'id' && ['constraint', 'not', 'null', 'primary', 'unique', 'references', 'check', 'collate', 'generated', 'auto_increment', 'autoincrement', 'comment'].includes(t.v)) {
       // 'not null' / 'null' could be part of the expression only in odd cases
       return
     }
@@ -1304,12 +1500,12 @@ function csvRows(lines, delim, nul) {
 // ALTER TABLE … MODIFY col [type] [constraints] | MODIFY (col …, col …).
 function modifyColumn(s, t, problems) {
   const k = s.next()
-  const col = k && (k.t === 'id' || k.t === 'qid') ? t.columns.find(c => c.name === nm(k)) : null
+  const col = k && (k.t === 'id' || k.t === 'qid') ? t.columns.find(c => sameName(c.name, nm(k))) : null
   if (!col) { if (k) problems.push(`${t.name}: MODIFY of an unknown column ${k.v}`); return false }
   const type = readType(s)
   if (type.name) col.type = type
-  // MODIFY col NULL drops NOT NULL.
-  if (s.isWord('null') || (s.isWord('constraint') && s.isWord('null', 2))) col.notNull = false
+  // MODIFY col NULL drops NOT NULL (MySQL: MODIFY gives the whole column again).
+  if (s.isWord('null') || (s.isWord('constraint') && s.isWord('null', 2)) || mode === 'mysql') col.notNull = false
   readColumnConstraints(s, col, t, problems)
   return true
 }
@@ -1339,6 +1535,7 @@ function conditionText(tks) {
     }
     return tokensText(out)
   }
+  if (mode === 'mysql' || mode === 'sqlite') return tokensText(standardTokens(tks))
   if (mode !== 'oracle') return tokensText(tks)
   const out = []
   for (let i = 0; i < tks.length; i++) {
@@ -1364,6 +1561,41 @@ function conditionText(tks) {
   return tokensText(out)
 }
 const conditionTokens = (tks) => tokenize(conditionText(tks))
+
+// MySQL and SQLite conditions in standard SQL (as the CHECK reader reads
+// them): `name` and [name] as "name", a REGEXP b as a ~ b, a <=> b (MySQL)
+// and a IS b (SQLite) as a IS NOT DISTINCT FROM b, a IS NOT b as a IS
+// DISTINCT FROM b.
+const IS_WORDS = new Set(['null', 'true', 'false', 'unknown', 'distinct', 'not'])
+function standardTokens(tks) {
+  const out = []
+  const w = (v) => ({ t: 'id', v: v.toLowerCase(), raw: v })
+  for (let i = 0; i < tks.length; i++) {
+    const t = tks[i]
+    if (t.t === 'qid') { out.push({ ...t, raw: `"${t.v.replace(/"/g, '""')}"` }); continue }
+    // MySQL: a character set introducer (_utf8mb4'…') before a string.
+    if (t.t === 'id' && /^_\w+$/.test(t.v) && tks[i + 1]?.t === 'str') continue
+    if (t.t === 'id' && (t.v === 'regexp' || t.v === 'rlike')) {
+      const neg = out[out.length - 1]?.t === 'id' && out[out.length - 1].v === 'not'
+      if (neg) out.pop()
+      out.push({ t: 'op', v: neg ? '!~' : '~', raw: neg ? '!~' : '~' })
+      continue
+    }
+    if (t.t === 'op' && t.v === '<=>') { out.push(w('IS'), w('NOT'), w('DISTINCT'), w('FROM')); continue }
+    if (mode === 'sqlite' && t.t === 'id' && t.v === 'is') {
+      const a = tks[i + 1], b = tks[i + 2]
+      const neg = a?.t === 'id' && a.v === 'not'
+      const next = neg ? b : a
+      if (next && !(next.t === 'id' && IS_WORDS.has(next.v))) {
+        out.push(w('IS'), ...(neg ? [] : [w('NOT')]), w('DISTINCT'), w('FROM'))
+        if (neg) i++
+        continue
+      }
+    }
+    out.push(t)
+  }
+  return out
+}
 
 // A date or timestamp written by TO_DATE / TO_TIMESTAMP with an Oracle
 // format model, as 'YYYY-MM-DD' (no time in the format) or 'YYYY-MM-DD

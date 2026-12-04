@@ -231,7 +231,7 @@ function buildMenu(win) {
         { label: 'Import NORMA .orm…', click: send('menu:importNorma') },
         { label: 'Export NORMA .orm…', click: send('menu:exportNorma') },
         { type: 'separator' },
-        { label: 'Import SQL DDL (PostgreSQL, Oracle or SQL Server)…', click: send('menu:importSql') },
+        { label: 'Import SQL DDL (PostgreSQL, Oracle, SQL Server, MySQL or SQLite)…', click: send('menu:importSql') },
         { label: 'Export SQL DDL…', click: send('menu:exportSql') },
         { label: 'Load sample rows from SQL…', click: send('menu:loadSampleSql') },
         { label: 'Export sample rows as SQL…', click: send('menu:exportRowsSql') },
@@ -412,7 +412,7 @@ ipcMain.handle('dialog:saveOrm', async (event, { defaultPath, content }) => {
   return filePath
 })
 
-// SQL scripts: PostgreSQL DDL read into, or written from, a relational schema.
+// SQL scripts: DDL read into, or written from, a relational schema.
 const SQL_FILTERS = [{ name: 'SQL Script', extensions: ['sql', 'ddl', 'pgsql'] }, { name: 'All Files', extensions: ['*'] }]
 
 ipcMain.handle('dialog:openSql', async (event) => {

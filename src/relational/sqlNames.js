@@ -7,8 +7,8 @@
 // upper case, so a plain lower-case name stays unquoted there too, and every
 // reference to it is written the same way.
 
-// The SQL dialects written and read: PostgreSQL, Oracle, SQL Server (T-SQL);
-// MySQL and SQLite are written only.
+// The SQL dialects written and read: PostgreSQL, Oracle, SQL Server (T-SQL),
+// MySQL and SQLite.
 export const DIALECT_NAMES = { postgresql: 'PostgreSQL', oracle: 'Oracle', sqlserver: 'SQL Server', mysql: 'MySQL', sqlite: 'SQLite' }
 
 // A column type as a DBMS's own script wrote it (datatypeAssignment.sqlTypes,

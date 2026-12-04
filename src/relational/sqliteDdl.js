@@ -13,7 +13,7 @@ import { writeRowTriggerDdl } from './rowTriggerDdl.js'
 
 // → { type, warning?, auto? } | null (auto: a generated key)
 export function sqliteType(assignment, generated) {
-  if (generated) return { type: 'INTEGER', auto: true }
+  if (generated && generated !== 'uuid') return { type: 'INTEGER', auto: true }
   if (!assignment?.datatypeId) return null
   const own = nativeType(assignment, 'sqlite')
   if (own) return { type: own }

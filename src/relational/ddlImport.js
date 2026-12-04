@@ -55,11 +55,11 @@ export function importPostgresDdl(sql, opts) {
 // folds unquoted names to lower case): Map(lower → written).
 export function sqlSchemaNames(sql) {
   const out = new Map()
-  // SQL Server keeps names as written, [quoted] or not.
-  const tsql = detectDialect(sql) === 'sqlserver'
-  for (const m of sql.matchAll(/\bcreate\s+schema\s+(?:if\s+not\s+exists\s+)?("([^"]+)"|\[([^\]]+)\]|[A-Za-z_][\w$]*)/gi)) {
-    const name = m[2] ?? m[3] ?? m[1]
-    const key = m[2] ?? m[3] ?? (tsql ? name : name.toLowerCase())
+  // SQL Server, MySQL and SQLite keep names as written, quoted or not.
+  const keepCase = ['sqlserver', 'mysql', 'sqlite'].includes(detectDialect(sql))
+  for (const m of sql.matchAll(/\bcreate\s+(?:schema|database)\s+(?:if\s+not\s+exists\s+)?("([^"]+)"|\[([^\]]+)\]|`([^`]+)`|[A-Za-z_][\w$]*)/gi)) {
+    const name = m[2] ?? m[3] ?? m[4] ?? m[1]
+    const key = m[2] ?? m[3] ?? m[4] ?? (keepCase ? name : name.toLowerCase())
     if (!out.has(key)) out.set(key, name)
   }
   return out
@@ -311,6 +311,83 @@ export function sqlserverAssignment(type) {
   return null
 }
 
+// The datatype assignment for a MySQL column type: the nearest SQL type (as
+// for Oracle), with the type as written in sqlTypes.mysql. TINYINT(1) and
+// BOOL are boolean (MySQL's BOOLEAN is TINYINT(1)); UNSIGNED integers take
+// the next larger type. ENUM and SET are text (an ENUM's values are a value
+// range, see buildRelationalSchema). null for a type FreeFBM does not know
+// (geometry and the like).
+export function mysqlAssignment(type) {
+  if (!type?.name) return null
+  const words = type.name.toLowerCase().split(/\s+/)
+  const unsigned = words.includes('unsigned')
+  // (BINARY after a character type is its collation.)
+  const name = words.filter((w, i) => !['unsigned', 'signed', 'zerofill'].includes(w) && !(w === 'binary' && i > 0)).join(' ')
+  const args = (type.args ?? []).map(a => String(a).trim())
+  const text = `${type.name.toUpperCase()}`.replace(/^(\w+)/, (m) => `${m}${args.length ? `(${args.join(', ')})` : ''}`)
+  const as = (datatypeId, params = {}) => {
+    const p = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== false && v !== ''))
+    return { profileId: 'postgresql', datatypeId, ...(Object.keys(p).length ? { params: p } : {}), sqlTypes: { mysql: text } }
+  }
+  const p = intArg(args[0]), sc = args[1] != null ? intArg(args[1]) : undefined
+  switch (name) {
+    case 'bool': case 'boolean': return as('boolean')
+    case 'tinyint': return p === 1 && !unsigned ? as('boolean') : as('smallint')
+    case 'smallint': return as(unsigned ? 'integer' : 'smallint')
+    case 'mediumint': return as('integer')
+    case 'int': case 'integer': return as(unsigned ? 'bigint' : 'integer')
+    case 'bigint': return unsigned ? as('numeric', { precision: 20, scale: 0 }) : as('bigint')
+    case 'serial': return as('numeric', { precision: 20, scale: 0 })
+    case 'decimal': case 'dec': case 'numeric': case 'fixed': return as('numeric', { precision: p ?? 10, scale: sc ?? 0 })
+    case 'float': return as(p != null && p > 24 ? 'double precision' : 'real')
+    case 'double': case 'double precision': case 'real': return as('double precision')
+    case 'bit': return p == null || p === 1 ? as('bit', { length: 1 }) : as('bit', { length: p })
+    case 'char': case 'nchar': case 'character': case 'national char': return as('character', { length: p ?? 1 })
+    case 'varchar': case 'nvarchar': case 'character varying': case 'national varchar': return as('character varying', { length: p })
+    case 'tinytext': case 'text': case 'mediumtext': case 'longtext': case 'enum': case 'set': return as('text')
+    case 'binary': case 'varbinary': case 'tinyblob': case 'blob': case 'mediumblob': case 'longblob': return as('bytea')
+    case 'date': return as('date')
+    case 'datetime': case 'timestamp': return as('timestamp', { precision: p ?? 0 })
+    case 'time': return as('time', { precision: p ?? 0 })
+    case 'year': return as('smallint')
+    case 'json': return as('json')
+  }
+  return null
+}
+
+// The datatype assignment for a SQLite column type, with the type as written
+// in sqlTypes.sqlite. SQLite's types are affinities: a name it does not know
+// is read by its rules (…INT… integer, …CHAR…, …CLOB…, …TEXT… text, …BLOB…
+// or no type bytea, …REAL…, …FLOA…, …DOUB… double precision, else numeric).
+export function sqliteAssignment(type) {
+  const name = (type?.name ?? '').toLowerCase()
+  const args = (type?.args ?? []).map(a => String(a).trim())
+  const text = name ? `${name.toUpperCase()}${args.length ? `(${args.join(', ')})` : ''}` : ''
+  const as = (datatypeId, params = {}) => {
+    const p = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== false && v !== ''))
+    return { profileId: 'postgresql', datatypeId, ...(Object.keys(p).length ? { params: p } : {}), ...(text ? { sqlTypes: { sqlite: text } } : {}) }
+  }
+  const p = intArg(args[0]), sc = args[1] != null ? intArg(args[1]) : undefined
+  switch (name) {
+    case 'boolean': case 'bool': return as('boolean')
+    case 'date': return as('date')
+    case 'datetime': case 'timestamp': return as('timestamp')
+    case 'time': return as('time')
+    case 'smallint': case 'int2': return as('smallint')
+    case 'bigint': case 'int8': case 'unsigned big int': return as('bigint')
+    case 'decimal': case 'numeric': return p != null ? as('numeric', { precision: p, scale: sc ?? 0 }) : as('numeric')
+    case 'char': case 'character': case 'nchar': case 'native character': return as('character', { length: p ?? 1 })
+    case 'varchar': case 'nvarchar': case 'character varying': case 'varying character': return p != null ? as('character varying', { length: p }) : as('text')
+    case 'json': return as('json')
+    case 'uuid': return as('uuid')
+  }
+  if (/int/.test(name)) return as('integer')
+  if (/char|clob|text/.test(name)) return as('text')
+  if (!name || /blob/.test(name)) return as('bytea')
+  if (/real|floa|doub/.test(name)) return as('double precision')
+  return as('numeric')
+}
+
 const assignmentKey = (a) => a ? `${a.datatypeId}(${Object.entries(a.params ?? {}).map(([k, v]) => `${k}=${v}`).join(',')})` : ''
 
 // ── CHECK conditions → value ranges ──────────────────────────────────────────
@@ -512,9 +589,10 @@ export function buildRelationalSchema(parsed, { schemaId = null, diagramName = '
   const warn = (text) => log.push({ level: 'warn', text })
   const { tables, enums, domains } = parsed
   const oracle = parsed.dialect === 'oracle', sqlserver = parsed.dialect === 'sqlserver'
-  const assign = oracle ? oracleAssignment : sqlserver ? sqlserverAssignment : pgAssignment
+  const mysql = parsed.dialect === 'mysql', sqlite = parsed.dialect === 'sqlite'
+  const assign = oracle ? oracleAssignment : sqlserver ? sqlserverAssignment : mysql ? mysqlAssignment : sqlite ? sqliteAssignment : pgAssignment
   // A type FreeFBM does not know, as the other DBMS wrote it.
-  const native = oracle || sqlserver ? (sql) => sql.toUpperCase() : null
+  const native = oracle || sqlserver || mysql ? (sql) => sql.toUpperCase() : null
 
   // Table names: bare unless two schemas use the same name.
   const nameCount = new Map()
@@ -534,6 +612,11 @@ export function buildRelationalSchema(parsed, { schemaId = null, diagramName = '
       let notNull = c.notNull
       const extraChecks = []
       const bare = type.name
+      // MySQL: ENUM('a', 'b') is a text column with those values.
+      if (mysql && bare === 'enum' && type.args?.length) {
+        const vals = type.args.map(a => tokenize(a)).filter(t => t.length === 1 && t[0].t === 'str').map(t => t[0].v)
+        if (vals.length) vtSpecs = vals.map(v => ({ type: 'single', value: v }))
+      }
       if (!type.array && enums.has(bare)) {
         vtSpecs = enums.get(bare).map(v => ({ type: 'single', value: v }))
         type = { name: 'text', args: [] }
@@ -590,6 +673,21 @@ export function buildRelationalSchema(parsed, { schemaId = null, diagramName = '
     if (nullableKeys.length) note(`These UNIQUE keys have columns that may be NULL. SQL Server allows one NULL in them, standard SQL (as FreeFBM reads them) any number; the SQL Server export keeps the standard meaning with a filtered unique index: ${list(nullableKeys)}`)
     const computed = tables.flatMap(t => (t.computed ?? []).map(c => `${tableName(t)}.${c}`))
     if (computed.length) note(`Computed columns (name AS expression) are left out: ${list(computed)}`)
+  }
+  if (mysql || sqlite) {
+    const of = (re) => [...colInfo.values()].filter(x => re.test(x.col.type.name)).map(x => `${tableName(x.table)}.${x.col.name}`)
+    const list = (xs) => xs.length > 12 ? `${xs.slice(0, 12).join(', ')} and ${xs.length - 12} more` : xs.join(', ')
+    if (mysql) {
+      note('Read as MySQL DDL: each column has the nearest SQL type, and keeps its MySQL type for the MySQL export (TINYINT(1) is boolean, DATETIME timestamp(0), UNSIGNED integers the next larger type)')
+      const en = of(/^enum$/)
+      if (en.length) note(`ENUM columns are text columns with their values as a value range: ${list(en)}`)
+      const set = of(/^set$/)
+      if (set.length) note(`SET columns (several of their values at once) are read as text: ${list(set)}`)
+    } else {
+      note('Read as SQLite DDL: each column has the nearest SQL type for its declared type (by SQLite\'s affinity rules for names it does not know), and keeps its declared type for the SQLite export')
+      const none = of(/^$/)
+      if (none.length) note(`Columns without a type are read as bytea (SQLite's BLOB affinity): ${list(none)}`)
+    }
   }
   if (unknownTypes.size) note(`Types FreeFBM does not know (from an extension or CREATE TYPE), kept as written: ${[...unknownTypes].sort().join(', ')}`)
 
