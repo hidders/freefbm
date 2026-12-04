@@ -14,7 +14,9 @@
 //   trigger    a statement trigger per table the query reads, AFTER INSERT
 //              OR UPDATE OR DELETE, that raises an error when the query finds
 //              a row. Oracle has no deferred triggers, so it checks after each
-//              statement.
+//              statement; one that asks for rows waits while the transaction
+//              holds a row of freefbm_deferred (DEFER_TABLE), and deleting
+//              that row checks it (a trigger on that table), as on SQL Server.
 //   audit      the query as a comment.
 //
 // exportOracleDdl(state, schemaId, { assertions, overrides })
@@ -26,7 +28,7 @@ import { relationalModel } from './relationalModel.js'
 import { quoteIdent, withDialect, nativeType } from './sqlNames.js'
 import { constraintsAsSql } from './formulaSql.js'
 import { rangeSql } from './ddlExport.js'
-import { planEnforcement, sqlSettings, impliedComment } from './enforcement.js'
+import { planEnforcement, sqlSettings, impliedComment, DEFER_TABLE } from './enforcement.js'
 import { relationalView } from './relationalView.js'
 
 const snakeName = (name) => String(name ?? '').trim().replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase()
@@ -163,20 +165,30 @@ function write(state, schemaId, plan) {
   const storedFks = fks.filter(fk => !badFks.has(fk.constraintId) && isStored(fk.fromTable, fk.from) && isStored(fk.toTable, fk.to))
   for (const fk of fks) if (!storedFks.includes(fk) && !badFks.has(fk.constraintId))
     warnings.push(`FOREIGN KEY ${fk.fromTable.name}(${fk.from.map(c => c.name).join(', ')}) → ${fk.toTable.name}(${fk.to.map(c => c.name).join(', ')}) is about a view or a derived column and is not enforced`)
-  for (const fk of storedFks) {
-    lines.push(`ALTER TABLE ${q(storedName(fk.fromTable))} ADD ${fk.name?.explicit ? `CONSTRAINT ${q(fk.name.name)} ` : ''}FOREIGN KEY (${fk.from.map(c => q(c.name)).join(', ')})`
-      + ` REFERENCES ${q(storedName(fk.toTable))} (${fk.to.map(c => q(c.name)).join(', ')});`)
-  }
-  if (storedFks.length) lines.push('')
+  // A foreign key on a cycle of foreign keys is DEFERRABLE, so that rows can
+  // be loaded with SET CONSTRAINTS ALL DEFERRED (populationSql.js), as in
+  // the PostgreSQL export.
   const cols = (cs) => cs.map(c => q(c.name)).join(', ')
   const asFks = queries.filter(x => x.technique === 'foreignKey' && !x.fk.existing)
+  const edges = [...storedFks.map(fk => [fk.fromTable, fk.toTable]), ...asFks.map(x => [x.fk.fromTable, x.fk.toTable])]
+  const reaches = (a, b) => {
+    const seen = new Set([a]), todo = [a]
+    while (todo.length) { const t = todo.pop(); if (t === b) return true; for (const [f, to] of edges) if (f === t && !seen.has(to)) { seen.add(to); todo.push(to) } }
+    return false
+  }
+  const deferrable = (from, to) => (from !== to && reaches(to, from) ? ' DEFERRABLE' : '')
+  for (const fk of storedFks) {
+    lines.push(`ALTER TABLE ${q(storedName(fk.fromTable))} ADD ${fk.name?.explicit ? `CONSTRAINT ${q(fk.name.name)} ` : ''}FOREIGN KEY (${fk.from.map(c => q(c.name)).join(', ')})`
+      + ` REFERENCES ${q(storedName(fk.toTable))} (${fk.to.map(c => q(c.name)).join(', ')})${deferrable(fk.fromTable, fk.toTable)};`)
+  }
+  if (storedFks.length) lines.push('')
   if (asFks.length) lines.push('-- Assertions that are foreign keys:', '')
   for (const x of asFks) {
     const { fk } = x
     lines.push(`-- ${x.label}`, `--   ${x.text}`)
     if (fk.addUnique) lines.push(`ALTER TABLE ${q(storedName(fk.toTable))} ADD UNIQUE (${cols(fk.to)});`)
     lines.push(`ALTER TABLE ${q(storedName(fk.fromTable))} ADD ${x.name ? `CONSTRAINT ${q(snakeName(x.name).slice(0, 128))} ` : ''}FOREIGN KEY (${cols(fk.from)})`
-      + ` REFERENCES ${q(storedName(fk.toTable))} (${cols(fk.to)});`, '')
+      + ` REFERENCES ${q(storedName(fk.toTable))} (${cols(fk.to)})${deferrable(fk.fromTable, fk.toTable)};`, '')
   }
   const order = viewOrder(views)
   if (order.length) {
@@ -193,11 +205,14 @@ function write(state, schemaId, plan) {
     return name
   }
   const indent = (text, pad) => text.split('\n').map(l => `${pad}${l}`)
-  const triggerSql = (x, base, table) => {
+  // (One that asks for rows waits while the transaction holds a row of
+  // DEFER_TABLE; a trigger on that table checks it when the row is deleted.)
+  const triggerSql = (x, base, table, check = false) => {
     const what = (x.name ? `${x.name} (${x.kind})` : x.kind).replace(/'/g, "''").slice(0, 1800)
     return [`CREATE OR REPLACE TRIGGER ${q(fresh(`${base}_on_${table}`))}`,
-      `  AFTER INSERT OR UPDATE OR DELETE ON ${q(table)}`,
+      check ? `  AFTER DELETE ON ${q(table)}` : `  AFTER INSERT OR UPDATE OR DELETE ON ${q(table)}`,
       'DECLARE', '  violated NUMBER;', 'BEGIN',
+      ...(x.mustHave && !check ? [`  SELECT COUNT(*) INTO violated FROM ${q(DEFER_TABLE)};`, '  IF violated > 0 THEN RETURN; END IF;'] : []),
       '  SELECT COUNT(*) INTO violated FROM dual WHERE EXISTS (',
       ...indent(x.query, '    '),
       '  );',
@@ -208,6 +223,16 @@ function write(state, schemaId, plan) {
   const asserted = queries.filter(x => x.technique === 'assertion')
   const triggered = queries.filter(x => x.technique === 'trigger')
   const commented = queries.filter(x => x.technique === 'audit')
+  // Triggers of one that waits, the check on DEFER_TABLE included.
+  const triggersOf = (x, base) => [...onTables(x).map(t => triggerSql(x, base, t)),
+    ...(x.mustHave && onTables(x).length ? [triggerSql(x, base, DEFER_TABLE, true)] : [])]
+  if (triggered.some(x => x.mustHave) || asserted.some(x => x.mustHave && x.fallback === 'trigger')) {
+    lines.push(`-- Assertions that ask for rows, when triggers check them, wait while the transaction`,
+      `-- holds a row of ${DEFER_TABLE} (other transactions do not see it), and deleting that`,
+      '-- row checks them, so a load can put rows in any order:',
+      `-- INSERT INTO ${DEFER_TABLE} VALUES (1); … DELETE FROM ${DEFER_TABLE}; COMMIT;`,
+      `CREATE TABLE ${q(DEFER_TABLE)} (${q('deferred')} NUMBER(1) PRIMARY KEY);`, '')
+  }
   if (asserted.length) {
     lines.push('-- Assertions (CREATE ASSERTION). Oracle checks one at commit when it is',
       '-- DEFERRABLE INITIALLY DEFERRED, else after each statement. When Oracle',
@@ -219,7 +244,7 @@ function write(state, schemaId, plan) {
       const create = `CREATE ASSERTION ${q(name)} CHECK (NOT EXISTS (\n${x.oracle.body}\n))${x.mustHave ? ' DEFERRABLE INITIALLY DEFERRED' : ''}`
       const on = onTables(x)
       const fallback = x.fallback === 'trigger' && on.length
-        ? on.map(t => `    EXECUTE IMMEDIATE ${qQuote(triggerSql(x, base, t))};`)
+        ? triggersOf(x, base).map(t => `    EXECUTE IMMEDIATE ${qQuote(t)};`)
         : []
       lines.push(`-- ${x.label}`, `--   ${x.text}`, 'BEGIN',
         `  EXECUTE IMMEDIATE ${qQuote(create)};`,
@@ -236,11 +261,11 @@ function write(state, schemaId, plan) {
     lines.push('-- Assertions Oracle cannot assert, enforced by triggers: each statement that',
       '-- changes a table an assertion reads runs its query and fails when it finds a',
       '-- row breaking it. Oracle has no deferred triggers, so the check is after each',
-      '-- statement: insert rows in an order that keeps it true.', '')
+      `-- statement (except, for those that ask for rows, while a row of ${DEFER_TABLE} waits).`, '')
     triggered.forEach((x, i) => {
       const base = snakeName(x.name) || `assertion_t${i + 1}`
       lines.push(`-- ${x.label}`, `--   ${x.text}`)
-      for (const t of onTables(x)) lines.push(triggerSql(x, base, t), '/')
+      for (const t of triggersOf(x, base)) lines.push(t, '/')
       lines.push('')
     })
   }
