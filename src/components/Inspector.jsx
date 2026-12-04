@@ -565,6 +565,18 @@ function PropertyDefinitionsEditor() {
     store.diagrams.forEach(d => (d.notes ?? []).forEach(count))
     return n
   }
+  // Until the schema has a property, only a small button to add the first one:
+  // users who never use custom properties see no section for them here, and
+  // none in the element inspectors (PropertiesSection shows nothing then).
+  if (!defs.length) return (
+    <div style={{ marginBottom: 16 }}>
+      <button className="ui-btn" onClick={() => setOpen(store.addPropertyDefinition())}
+        title="Declare a property, such as an acronym or a source reference, that can be filled in per element"
+        style={{ fontSize: 11, padding: '2px 8px' }}>
+        Add custom property…
+      </button>
+    </div>
+  )
   return (
     <div style={{ marginBottom: 16 }}>
       <div style={{ fontSize: 10, color: 'var(--accent)', fontWeight: 700,
@@ -572,11 +584,6 @@ function PropertyDefinitionsEditor() {
         borderBottom: '1px solid var(--border-soft)', paddingBottom: 5, marginBottom: 10 }}>
         Custom properties
       </div>
-      {defs.length === 0 && (
-        <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginBottom: 8, lineHeight: 1.4 }}>
-          Declare properties, such as an acronym or a source reference, that can be filled in per element.
-        </div>
-      )}
       {defs.map(d => {
         const isOpen = open === d.id
         const upd = patch => store.updatePropertyDefinition(d.id, patch)

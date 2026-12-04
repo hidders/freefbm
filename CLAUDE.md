@@ -41,7 +41,7 @@ All application state lives in a single **Zustand store** (`src/store/ormStore.j
 | Group | none (colours its members) | `name`, `colors{outline,fill,text,graphics,floating,constraint,deontic,connector}` (NORMA colour roles), `priority`, `members[]` (element, role or note ids); see `src/utils/groups.js` |
 | Schema | none (schema strip above the diagram tabs) | `name`, `profile` (`orm2` or `relational`); elements and diagrams carry `schemaId`, the active schema is the active diagram's; panels use `scopeToSchema`/`useScopedStore`. A relational schema is encoding B (table = entity type, column = binary fact type to a value type, see docs/logic/schema-mappings.tex), checked by the Relational Profile validation category, with PostgreSQL datatypes |
 | Mapping | none (Mappings tab in the bottom panel) | `name`, `sourceSchemaId`, `targetSchemaId`, `rules[]` of `{name, source, target}`; each side is a pattern in the rule-tree format (∃, ∧, fact, type, `x ≈ $y`/`x ≈ 'c'` as vcmp, table row `rel`, optional `opt` [$y], `not`); see `src/mapping/mapping.js` and docs/logic/schema-mappings.tex |
-| PropertyDefinition | none (values in each element's `properties`) | `name`, `category`, `type` (string/number/boolean/date/enum), `options`, `default`, `appliesTo[]`; see `src/utils/customProperties.js` |
+| PropertyDefinition | none (values in each element's `properties`) | `name`, `category`, `type` (string/number/boolean/date/enum), `options`, `default`, `appliesTo[]`; see `src/utils/customProperties.js`. Until a schema has one, the schema inspector shows only an Add custom property… button and element inspectors no section (Jan, 2026-12-04) |
 
 Roles connect FactTypes to ObjectTypes; `RoleConnectors.jsx` draws the SVG lines.
 
