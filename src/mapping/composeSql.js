@@ -55,7 +55,7 @@ import { sqliteType } from '../relational/sqliteDdl.js'
 import { oracleType } from '../relational/oracleDdl.js'
 import { relationalView } from '../relational/relationalView.js'
 import { fkOrder, mysqlForeignKeyChecks, sqlServerConstraints } from '../relational/populationSql.js'
-import { deferLines, DEFER_TABLE } from '../relational/enforcement.js'
+import { deferLines, deferStatements, DEFER_TABLE } from '../relational/enforcement.js'
 import { quoteIdent as q, withDialect, sqlDialect } from '../relational/sqlNames.js'
 
 class ComposeError extends Error {}
@@ -1296,7 +1296,7 @@ function compose(state, ex, { header = null, sourceSchema = '', targetSchema = '
     const inSchema = (schema, name) => (schema ? `${schema.split('.').map(x => q(x.trim())).join('.')}.${q(name)}` : q(name))
     const qualify = (table) => inSchema(sourceSchema, table.name)
     const inTarget = (name) => inSchema(targetSchema, name)
-    const defer = defers ? [[`INSERT INTO ${inTarget(DEFER_TABLE)} VALUES (1);   -- assertions that ask for rows are checked once, at the end`], [`DELETE FROM ${inTarget(DEFER_TABLE)};   -- checks them`]] : null
+    const defer = defers ? deferStatements(inTarget(DEFER_TABLE)) : null
     // (T-SQL: the recursive queries a table's SELECTs use, written at the
     // top of each of its statements.)
     let hoisted = []

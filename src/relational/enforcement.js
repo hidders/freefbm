@@ -67,22 +67,31 @@ export function sqlSettings(schema) {
   }
 }
 
-// SQL Server, MySQL and SQLite have no deferred triggers: an assertion that
-// asks for rows is checked after each statement (SQL Server) or row, except
+// SQL Server, MySQL, SQLite and Oracle (when it refuses CREATE ASSERTION and
+// triggers take its place) have no deferred triggers: an assertion that asks
+// for rows is checked after each statement (SQL Server, Oracle) or row, except
 // while the transaction holds a row of this table (other transactions do not
 // see it); deleting that row checks them all once (a trigger on it). Scripts
 // that load rows (populationSql, composed scripts) do so.
 export const DEFER_TABLE = 'freefbm_deferred'
-const DEFERRING = new Set(['sqlserver', 'mysql', 'sqlite'])
-export const defersAssertions = (plan) => DEFERRING.has(plan?.target?.id) && (plan.items ?? []).some(x => x.technique === 'trigger' && x.entry?.mustHave)
+const DEFERRING = new Set(['sqlserver', 'mysql', 'sqlite', 'oracle'])
+// (On Oracle also a deferred CREATE ASSERTION whose fallback is triggers, as
+// Oracle may refuse it when the script runs.)
+export const waitsForDefer = (x) => x.entry?.mustHave && (x.technique === 'trigger' || (x.technique === 'assertion' && x.entry?.fallback === 'trigger'))
+export const defersAssertions = (plan) => DEFERRING.has(plan?.target?.id) && (plan.items ?? []).some(waitsForDefer)
 // The statements around a load: [after the start of the transaction, before its end].
 // (name: the table as the script writes it.)
 export function deferLines(state, schemaId, target, name = DEFER_TABLE) {
   if (!DEFERRING.has(target)) return null
   const schema = (state.schemas ?? []).find(x => x.id === schemaId)
   if (!defersAssertions(planEnforcement(state, schemaId, { ...sqlSettings(schema), target }))) return null
-  return [[`INSERT INTO ${name} VALUES (1);   -- assertions that ask for rows are checked once, at the end`],
-    [`DELETE FROM ${name};   -- checks them`]]
+  return deferStatements(name)
+}
+// (The comments on lines of their own: SQL*Plus reads text after a
+// statement's ; as part of it.)
+export function deferStatements(name) {
+  return [['-- Assertions that ask for rows are checked once, at the end.', `INSERT INTO ${name} VALUES (1);`],
+    ['-- Checks them:', `DELETE FROM ${name};`]]
 }
 
 // The comment the exports write for constraints over views that need no
@@ -253,7 +262,7 @@ export function planEnforcement(state, schemaId, settings0 = null) {
         const ora = dialect(() => oracleAssertion(e.query, model))
         const mustHave = (assertionTables(e.entry?.formula, model).positive ?? []).length > 0
         const fallback = mode === 'audit' || !stored.length ? 'audit' : 'trigger'
-        const after = mustHave ? ' (checked after each statement, as Oracle has no deferred triggers)' : ''
+        const after = mustHave ? ` (checked after each statement, as Oracle has no deferred triggers, or once at the end of a load that defers it (a row in ${DEFER_TABLE}))` : ''
         if (ora.ok) {
           item({ ...base, technique: 'assertion', choice, entry: { ...entry, oracle: ora, mustHave, fallback },
             status: ora.likely || fallback === 'trigger' ? 'enforced' : 'partly',

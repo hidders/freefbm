@@ -56,7 +56,9 @@ const NUMERIC = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
 const norm = (v, bool) => {
   if (v == null || v === '' || v === '<null>') return ''
   const s = String(v)
-  if (bool || s === 'true' || s === 'false') return ['true', 't', '1'].includes(s) ? 't' : ['false', 'f', '0'].includes(s) ? 'f' : s
+  // (Oracle 23's BOOLEAN reads as TRUE/FALSE.)
+  const b = s.toLowerCase()
+  if (bool || b === 'true' || b === 'false') return ['true', 't', '1'].includes(b) ? 't' : ['false', 'f', '0'].includes(b) ? 'f' : s
   return NUMERIC.test(s) ? String(Number(s)) : s
 }
 const sqlOf = (r) => (typeof r === 'string' ? r : r.sql)

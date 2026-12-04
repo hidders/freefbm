@@ -64,7 +64,7 @@ export const DBMS = {
     text: (x) => `TO_CHAR(${x})`,
     join: (xs) => xs.map(x => `NVL(${x}, '<null>')`).join(` || '|' || `),
     rows(sch, query) {
-      const r = this.run(null, `${query};`)
+      const r = this.run(this.db[sch], `${query};`)
       return r.ok ? { ok: true, rows: r.out.split('\n').map(l => l.trimEnd()).filter(l => l !== '') } : r
     },
   },
