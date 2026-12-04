@@ -345,9 +345,6 @@ function specOnce(state, S, { surrogates = 'never', overrides = {} } = {}) {
       // when the rule binds the end in a fact atom outside the closure, else
       // through the roles its instances play, instancesListed; else no view.)
       if (n.t === 'tc' && n.star && (n.args ?? []).some(a => isEntity(types.get(a)) && !Tab.has(types.get(a)) && !boundOutside(f.derivationRule?.body, a) && !instancesListed(types.get(a)))) noView.add(f.id)
-      // (Nor one over a type with a composite identifier and no table: the
-      // view's closure ranges over the rows of the type's table.)
-      if (n.t === 'tc' && (n.vars ?? []).some(v => isEntity(v.typeId) && (leaves(v.typeId)?.length ?? 1) > 1 && !Tab.has(v.typeId))) noView.add(f.id)
       Object.values(n).forEach(x => walk(x, deep || n.t === 'not' || n.t === 'agg'))
     }
     walk(f.derivationRule?.body)

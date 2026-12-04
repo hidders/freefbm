@@ -613,7 +613,6 @@ function unfold(el, kind, X, Y, ctxs, atomics, { forView = false } = {}) {
   for (const c of tcs) c.args.forEach((arg, k) => {
     const t = ctxX.otById.get(varType.get(arg))
     if (t?.kind !== 'entity' || atomics.types.get(t.id)?.length) return
-    if (slotsOf(arg).length !== 1) throw new FoldError(`its transitive closure is over ${t.name}, which has a composite identifier and no table of its own`)
     if (c.star) {
       if (boundElsewhere(arg, c.parent)) return
       const roles = instanceRoles(t)

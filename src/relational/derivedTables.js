@@ -258,7 +258,19 @@ export function compileTableRule(state, table, rule, ctx = sideContext(state, ta
         case 'const': parts.push({ t: 'vcmp', op: '≈', left: { t: 'var', id: s(a.v) }, right: { t: 'const', text: a.text } }); break
         case 'bind': if (u.eqAt.has(a) && s(a.v) !== s(u.eqAt.get(a))) parts.push(valueEq(s(a.v), s(u.eqAt.get(a)))); break
         case 'not': parts.push({ t: 'not', arg: tree(a.vars, a.atoms, u) }); break
-        case 'or': parts.push({ t: 'or', args: (a.parts ?? []).map(p => tree(p.vars, p.atoms, u)) }); break
+        case 'or': {
+          // A value the union binds in every part (an end of a closure over
+          // a type without a table: each of its key's values) is one
+          // variable of the part around it, not one of each part.
+          const ps = (a.parts ?? []).map(p => tree(p.vars, p.atoms, u, { quantify: false }))
+          const reps = new Set([...u.rep.values()].map(x => s(x.id)))
+          const named = (b, id) => JSON.stringify(b).includes(`"${id}"`)
+          const hoist = new Map()
+          for (const p of ps) for (const v of p.vars) if (reps.has(v.id) && ps.every(q => named(q.body, v.id))) hoist.set(v.id, v)
+          for (const v of hoist.values()) if (!extra.some(x => x.id === v.id)) extra.push(v)
+          parts.push({ t: 'or', args: ps.map(p => p.vars.filter(v => !hoist.has(v.id)).reverse().reduce((b, v) => ({ t: 'exists', v: { id: v.id, typeId: v.typeId }, body: b }), p.body)) })
+          break
+        }
         case 'tc': {
           // [TC_{v̄,w̄} step](s̄, t̄) over the values its step binds to $v̄, $w̄
           // (one each, or lists: a closure over tuples, or over objects with

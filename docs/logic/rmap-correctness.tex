@@ -1356,9 +1356,12 @@ $S^-$ unchanged.
     equating them part by part; its ends are bound by the rule's other
     atoms (for a composite $E \in \Tab$, by rows of $\tbl{t}_E$, whose
     natural key is \texttt{UNIQUE NOT NULL} also when $E$ has a surrogate).
-    With a composite $E$ that has no table there is nothing to bind an
-    end of $\mathsf{TC}^*$ by, and the element has no view
-    (Section~\ref{sec:noview}).
+    A composite $E$ without a table is bound as above for a key of one
+    value, its ends taking all their key values at once: by a copy of
+    the step, whose atoms hold $\bar y_{\bar v}$ in the columns of their
+    rows, or for $\mathsf{TC}^*$ through the roles $E$'s objects play,
+    each row holding such a role holding the object's whole key; so it
+    gets a view under the same conditions.
 \end{itemize}
 In FreeFBM $T$'s table rules are derivation rules of $T$
 (\texttt{compileTableRule}), so Lemma~\ref{lem:derived} applies to $T$ as
@@ -1791,8 +1794,9 @@ reduces $M^s$ to $M$ instead.
     type, derived unaries of derived types, rules
     with a negation inside a negation or an aggregate other than in a
     derived binary's computed role, transitive closures over an entity type
-    without a table whose step has a negation, that are $\mathsf{TC}^*$, or
-    whose type has a composite identifier, and
+    without a table whose step has a negation, or that are $\mathsf{TC}^*$
+    over such a type whose objects play a role that no rule maps on its
+    own, and
     self-reading semi-derived rules of absorbed columns and subtypes have no
     view (Rmap reads them as elements without a view,
     Section~\ref{sec:noview}, so the theorem holds for them as written there;
