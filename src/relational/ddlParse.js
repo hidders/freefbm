@@ -607,6 +607,9 @@ function parseScript(sql0, dialect, oracle) {
           const ws = rest.slice(0, at).filter(t => t.t === 'id').map(t => t.v)
           const ts = new Stream(rest.slice(at + 1))
           const q = ts.qname()
+          // (Not the trigger on freefbm_deferred, which checks assertions
+          // again at the end of a load.)
+          if (q && DEFERRED.test(q.name)) { skip('CREATE TRIGGER (FreeFBM\'s deferred assertion check)'); return }
           // A statement trigger that raises an error when a violation query
           // has rows (SELECT COUNT(*) INTO v FROM dual WHERE EXISTS (query), as
           // FreeFBM's Oracle export writes constraints Oracle can't assert):
