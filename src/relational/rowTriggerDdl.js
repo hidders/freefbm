@@ -119,6 +119,7 @@ export function writeRowTriggerDdl(state, schemaId, plan, spec) {
     const skip = view?.kind === 'base' ? view.derivedCols : new Set()
     const items = []
     let autoPk = false
+    const autoCols = []
     for (const col of t.columns) {
       if (skip.has(col.fact.id)) continue
       const role = col.fact.roles[col.v]
@@ -133,10 +134,13 @@ export function writeRowTriggerDdl(state, schemaId, plan, spec) {
       let line = `  ${q(col.name)} ${type}`
       // SQLite: a one-column generated key is its rowid.
       if (!my && ty?.auto) {
-        if (t.pk?.length === 1 && t.pk[0] === col) { line = `  ${q(col.name)} INTEGER PRIMARY KEY AUTOINCREMENT`; autoPk = true }
-        else warnings.push(`${t.name}.${col.name}: SQLite generates only a one-column INTEGER primary key; it is an ordinary column`)
+        if (t.pk?.length === 1 && t.pk[0] === col) { line = `  ${q(col.name)} INTEGER ${named(t.pkName)}PRIMARY KEY AUTOINCREMENT`; autoPk = true }
+        else {
+          warnings.push(`${t.name}.${col.name}: SQLite generates only a one-column INTEGER primary key; it is an ordinary column`)
+          if (col.notNull && !view?.semiCols?.has(col.fact.id)) line += ' NOT NULL'
+        }
       } else if (col.notNull && !view?.semiCols?.has(col.fact.id)) line += ' NOT NULL'
-      if (my && ty?.auto) line += ' AUTO_INCREMENT'
+      if (my && ty?.auto) { line += ' AUTO_INCREMENT'; autoCols.push(col) }
       const kind = valueKindName(col.vt.datatypeAssignment) ?? ''
       for (const specs of [col.vt.valueRange, role.valueRange]) {
         const cond = specs?.length ? rangeSql(q(col.name), specs, false, spec.literalFor(kind)) : null
@@ -148,6 +152,9 @@ export function writeRowTriggerDdl(state, schemaId, plan, spec) {
     if (t.pk && !autoPk) items.push(`  ${named(t.pkName)}PRIMARY KEY (${cols(t.pk)})`)
     const kept = (cs) => cs.every(c => !skip.has(c.fact.id))
     t.uniques.forEach((u, i) => { if (kept(u)) items.push(`  ${named(t.uniqueNames?.[i])}UNIQUE (${cols(u)})`) })
+    // MySQL: an AUTO_INCREMENT column must start an index.
+    for (const col of autoCols)
+      if (t.pk?.[0] !== col && !t.uniques.some(u => kept(u) && u[0] === col)) items.push(`  KEY (${q(col.name)})`)
     for (const ch of t.checks) items.push(`  ${ch.name ? `CONSTRAINT ${q(fresh(ch.name))} ` : ''}CHECK (${ch.text})`)
     items.push(...(inner.get(t.id) ?? []))
     if (!t.columns.length) warnings.push(`Table ${t.name} has no columns`)

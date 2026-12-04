@@ -13,7 +13,8 @@ import { writeRowTriggerDdl } from './rowTriggerDdl.js'
 // SQL types in MySQL, and other profiles by their value kind. auto: an
 // AUTO_INCREMENT column. → { type, warning?, auto? } | null
 export function mysqlType(assignment, generated) {
-  const auto = !!generated
+  // (A UUID default is no AUTO_INCREMENT.)
+  const auto = !!generated && generated !== 'uuid'
   if (generated === 'serial') return { type: 'INT', auto }
   if (generated === 'smallserial') return { type: 'SMALLINT', auto }
   if (generated === 'bigserial') return { type: 'BIGINT', auto }
