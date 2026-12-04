@@ -165,6 +165,10 @@ this document was checked against the code of FreeFBM v1.3.4; where the code
 is the reference, the module is named (Appendix~\ref{app:code}). Design
 alternatives appear only as rationale, in shaded boxes like this one:
 
+Readers from database theory or logic who want the definition in its
+usual compact form, and a sense of what the logic can and cannot express,
+can start with Section~\ref{sec:glance}.
+
 \begin{rationale}
 \textbf{Rationale.} Boxes like this explain a choice and the alternatives
 that were considered. They can be skipped without losing the definition.
@@ -207,6 +211,222 @@ note saying why there is none yet. Everything downstream reads these
 entries; nothing downstream reads constraint types. A hand-written formula
 constraint and a graphical constraint with the same content are therefore
 the same statement, with the same sentence and the same check.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{The logic at a glance}
+\label{sec:glance}
+
+This section is for readers from database theory and logic. It gives \FBM\
+in the usual compact form (signature, abstract syntax, a semantics sketch)
+and places it among the familiar query logics. Everything here is a summary
+of Sections~\ref{sec:vocab} to~\ref{sec:derivation}, which are the
+definition; where a claim below is our own reading rather than something
+the rest of the document or the code settles, it is marked~$(\dagger)$.
+
+\subsection{Signature and structures}
+
+A schema gives a many-sorted signature
+$\Sigma = (\mathcal T, \sqsubseteq, \mathcal F, \pi, \mathcal S, \mathit{Op})$:
+\begin{itemize}
+  \item a finite set $\mathcal T$ of \emph{types} (entity types, value types,
+        objectified fact types) with a subtype relation $\sqsubseteq$;
+  \item a finite set $\mathcal F$ of fact-type symbols, each $f$ of arity
+        $n_f$ with role typing $\pi_f : \{1,\dots,n_f\} \to \mathcal T$
+        (link fact types of objectified fact types included);
+  \item a fixed set $\mathcal S$ of data sorts (\code{integer}, \code{decimal},
+        \code{string}, \code{date}, \dots), each interpreted by a fixed
+        infinite domain $D_s$ with a value equality and possibly a partial
+        order, and a fixed library $\mathit{Op}$ of partial data operators and
+        data predicates over them (Section~\ref{sec:operators}).
+\end{itemize}
+A structure is a \emph{population} $\pop$: a finite set $\pop(T)$ for each
+type and a finite relation $\pop(f) \subseteq \prod_i \pop(\pi_f(i))$ for
+each fact type. Instances of a value type are elements of its sort's
+domain; an entity with a reference mode has a data value $\val(x)$, the
+value it is identified by (a definable function, Section~\ref{sec:values});
+other objects have none. The data domains are fixed and infinite, but only
+their finitely many values in $\pop$ are objects.
+
+\subsection{Abstract syntax}
+
+Variables are typed, $x{:}\tau$ with $\tau$ a type or an intersection
+$T_1 \mathbin{\&} \cdots \mathbin{\&} T_k$ of types; $\bar x$ is a tuple of
+distinct variables; $n, m \in \mathbb N$; $c$ is a literal, read in the sort
+its place needs; $o \in \mathit{Op}$ an operator and $p$ a data predicate.
+\[
+\begin{array}{r@{\;\;}c@{\;\;}l}
+\varphi, \psi & ::= & \top
+  \mid f(x_1,\dots,x_{n_f})
+  \mid T(x)
+  \mid x = y
+  \mid t \odot t'
+  \mid p(t_1,\dots,t_k) \\[2pt]
+ & \mid & \neg\varphi \mid \varphi \wedge \psi \mid \varphi \vee \psi
+  \mid \varphi \to \psi \mid \varphi \leftrightarrow \psi
+  \mid \forall x\,\varphi \mid \exists x\,\varphi \\[2pt]
+ & \mid & \exists^{\le n}\bar x\,\varphi \mid \exists^{\ge n}\bar x\,\varphi
+  \mid \exists^{=n}\bar x\,\varphi \mid \exists^{n..m}\bar x\,\varphi \\[2pt]
+ & \mid & [\TC_{\bar v,\bar w}\,\varphi](\bar s,\bar t)
+  \mid [\TC^{*}_{\bar v,\bar w}\,\varphi](\bar s,\bar t)
+  \qquad (|\bar v| = |\bar w| = |\bar s| = |\bar t| \ge 1) \\[6pt]
+\odot & ::= & {\approx} \mid {\not\approx} \mid {<} \mid {\le} \mid {>} \mid {\ge} \\[6pt]
+t, t' & ::= & x \mid c \mid o(t_1,\dots,t_k)
+  \mid (\mathbf{if}\ \varphi\ \mathbf{then}\ t\ \mathbf{else}\ t')
+  \mid \dfn{Count}\{\bar v : \varphi\}
+  \mid \mathcal A^{\delta}\{t \mid \bar v : \varphi\} \\[6pt]
+\mathcal A & ::= & \dfn{Sum} \mid \dfn{Avg} \mid \dfn{Min} \mid \dfn{Max}
+  \qquad \delta \in \{\text{bag}, \mathit{distinct}\} \\[6pt]
+\chi & ::= & \varphi \mid \Ob(\varphi)
+  \qquad (\varphi \text{ closed; } \Ob \text{ only at the top})
+\end{array}
+\]
+A \emph{constraint} is a closed $\chi$. The arguments of fact, type and
+equality atoms and the ends of closures are variables, never terms; data
+terms occur only in comparisons and data predicates, and a variable used as
+a term must have a data value. $\TC$ binds $\bar v, \bar w$ in $\varphi$
+only, every other free variable of $\varphi$ being a parameter; aggregates
+and counting quantifiers bind $\bar v$ (resp.\ $\bar x$). Typing is soft: a
+variable in a place of another type of the same hierarchy is allowed and
+simply restricts it; a place that can never hold makes the atom false, with
+a warning (Section~\ref{sec:typing}).
+
+A schema also has \emph{derivation rules}, which define the populations of
+derived elements rather than constrain stored ones
+(Section~\ref{sec:derivation}):
+\[
+\begin{array}{l@{\qquad}l}
+S(x) \leftrightarrow \varphi(x) & \text{a derived subtype} \\
+\exists e\,\mathit{ident}(e,\bar a) \leftrightarrow \varphi(\bar a) & \text{an entity type derived through its reference values} \\
+p(\bar x, \bar y) \Leftarrow \varphi(\bar x, \bar z) \wedge \textstyle\bigwedge_i y_i \approx t_i(\bar x, \bar z) & \text{a fact type, $\bar y$ computed roles}
+\end{array}
+\]
+(with $\to$ for a semi-derived element, whose population is its stored one
+plus what the rule gives). The dependency graph of rules is acyclic, except
+that a semi-derived element may use itself positively, with least-fixpoint
+meaning.
+
+\subsection{Semantics in one paragraph}
+
+$\pop,\beta \models \varphi$ is two-valued, first-order and
+\emph{range-restricted}: a quantified or counted variable of type $\tau$
+ranges over the finite set $\pop(\tau)$ (for an intersection, the objects
+its types share), never over a data domain, so every formula is evaluated
+in the active domain of the population and nothing outside it exists.
+Counting quantifiers count tuples of such objects; $\TC$ and $\TC^{*}$ are
+the transitive and reflexive-transitive closures of the relation that
+$\varphi$, under the parameters, defines on tuples of objects. Data terms
+are evaluated in the data domains, extended with an undefined value
+$\udf$: operators are partial (division by zero, an overflow, a text that
+is no date), a term with an undefined argument is undefined, and a
+comparison or data predicate with an undefined term is \emph{false}, so
+undefinedness stops at the atom and the connectives stay classical
+(unlike SQL's three-valued logic, $\neg(x \approx t)$ and $x \not\approx t$
+differ when $t$ is undefined). Order comparisons are false between
+incomparable values. An aggregate collects the bag of values of $t$, one
+per binding of $\bar v$ that satisfies $\varphi$ (a set with
+\emph{distinct}); it is strict (undefined if $t$ is undefined for any
+binding), $\dfn{Count}$ and $\dfn{Sum}$ of nothing are 0, and $\dfn{Avg}$,
+$\dfn{Min}$, $\dfn{Max}$ of nothing are undefined. $\Ob(\varphi)$ has the
+truth value of $\varphi$; it only marks a false value as a broken
+obligation rather than an inconsistency. Derived elements take the
+populations their rules give, computed in dependency order; computed roles
+add the values their terms give to the populations of their types.
+
+\subsection{Expressiveness}
+
+\paragraph{Where it sits.} A formula of \FBM\ is a formula of many-sorted,
+range-restricted first-order logic with
+\begin{itemize}
+  \item counting quantifiers with constant thresholds, which are
+        abbreviations within first-order logic;
+  \item transitive closure over tuples with parameters, as in Immerman's
+        $\mathrm{FO}(\TC)$;
+  \item an interpreted numeric sort with arithmetic, $\dfn{Count}$ and the
+        other aggregates, in the style of the aggregate logics of Hella,
+        Libkin, Nurmonen and Wong; $\dfn{Count}$ compared with numbers or
+        with other counts gives the power of counting logic
+        ($\mathrm{FO}+\mathrm{C}$), e.g.\ that two sets are equally large, or
+        parity: $\dfn{Count}\{x : \varphi\} \mathbin{\mathrm{mod}} \dc{2} \approx \dc{0}$.
+\end{itemize}
+In short, roughly $\mathrm{FO}(\TC)$ with counting and aggregates over a
+two-sorted (objects and data values) finite structure.
+
+\paragraph{Complexity.} Every formula can be evaluated in polynomial time
+in the size of the population (data complexity): quantifiers range over the
+population, a closure is a reachability problem on polynomially many
+tuples, and aggregates collect polynomially many values. ($\dagger$: this
+assumes that the data operators are polynomial and that numbers stay small;
+integers overflow to $\udf$ and decimals are rounded to 15 significant
+digits, so they do.) Satisfiability and implication of constraints are
+undecidable, already for the first-order fragment over finite structures
+(Trakhtenbrot); this is why constraint accounting may answer
+``unknown''.
+
+\paragraph{Order and genericity.} Objects carry no built-in order, but data
+values of ordered sorts do, and an entity with a reference mode can be
+compared through its value. On populations in which every type is
+identified, directly or through the parts of a composite identifier, by
+values of ordered sorts, a linear order on each type is therefore
+definable, and by Immerman's theorem $\mathrm{FO}(\TC)$ then expresses
+every NL property ($\dagger$: we have not written this out for the
+many-sorted case). Where a type has no such identifier (an entity type
+identified only through other entities without values, values of an
+unordered sort), formulas are invariant under automorphisms of the
+population: they cannot pick an arbitrary element.
+
+\paragraph{SQL.} Every formula can be written in SQL with recursive
+\code{WITH} over the tables that Rmap generates: FreeFBM's SQL writer does
+so for PostgreSQL (\code{formulaSql.js}; other DBMSs refuse a few
+closures), with
+\code{EXISTS} for quantifiers, \code{COUNT(DISTINCT \dots)} for counts,
+correlated scalar subqueries for aggregates, \code{CASE} for conditional
+terms and a recursive query for each closure. Conversely, a query of
+relational algebra with grouping and aggregation, under set semantics,
+becomes a derived fact type: its selected roles are the grouping columns
+and its computed roles the aggregated ones ($\dagger$). SQL can do more:
+bags of rows, $\mathtt{NULL}$ and three-valued logic, \code{ORDER BY},
+\code{LIMIT} and window functions, user-defined functions, and recursive
+queries that compute new values at each step (path lengths, sums along a
+path).
+
+\paragraph{Datalog.} A closure is a linear recursive predicate, and a
+negation inside a step is a stratified negation, so single formulas sit
+inside stratified Datalog with aggregates, in its linear part. They lack
+non-linear recursion: on ordered structures, a property such as
+alternating reachability (P-complete) is not expressible by a formula
+unless $\mathrm{NL} = \mathrm{P}$ ($\dagger$: this relies on counting and
+the aggregates of bounded-precision numbers not raising $\mathrm{FO}(\TC)$
+beyond NL, which we believe but have not checked). Derivation rules add
+some general recursion at the level of a schema: a semi-derived element
+that uses itself positively, also non-linearly, has the least fixpoint of
+its rule, as a Datalog predicate does; mutual recursion between rules is
+not allowed. ($\dagger$: the document does not restrict computed roles in
+such a rule, and the iteration need not end when the rule computes new
+values from its own facts.)
+
+\paragraph{What it cannot express.}
+\begin{itemize}
+  \item Any property that is not decidable in polynomial time, such as
+        3-colourability or a Hamiltonian cycle, unless $\mathrm{P} =
+        \mathrm{NP}$; there is no quantification over sets or relations
+        (no MSO or second-order logic).
+  \item Recursion other than (reflexive) transitive closure inside a
+        formula: no general fixpoint operator, no non-linear or
+        non-monotone recursion.
+  \item New values inside a formula: a data term may compute a value that
+        is not in the population and compare it, but no variable can range
+        over it, and a closure only walks through objects of the
+        population, so path lengths or sums along a path are out of reach
+        unless the values are already there. Values are created only by the
+        computed roles of derivation rules.
+  \item Nulls, bags of facts and three-valued logic: populations are sets
+        and optional information is absence of a fact.
+  \item An order or a choice on objects that have no values of an ordered
+        sort to identify them by.
+  \item Nested or other modalities: $\Ob$ only marks a whole constraint;
+        there is no temporal logic and no ``now''.
+  \item User-defined functions: the data operators are a fixed library.
+\end{itemize}
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Vocabulary: what a schema provides}
