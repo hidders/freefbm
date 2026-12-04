@@ -20,6 +20,7 @@
 // type without extra variables shows F1 as ∀x (φ → ∃y p(x, y)): F2 then
 // gives yᵢ ≈ tᵢ(x) for every fact, so the equations add nothing to F1.
 
+import { readingLabel } from './atomReading.js'
 import { forall, exists, implies, iff, and, factAtom } from './formula.js'
 import { hole, upgradeRule, checkFormula, formulaVariables, ruleFormula, childPaths, isDerived } from './derivationRule.js'
 import { fits } from './dataOperators.js'
@@ -182,14 +183,7 @@ export function checkFactRule(fact, state, ctx, typing = { sorts: new Map(), par
 
 // "Article has markup MoneyAmount"
 export function factLabel(fact, ctx) {
-  const parts = fact.readingParts ?? []
-  const words = []
-  fact.roles.forEach((r, i) => {
-    if (parts[i]?.trim()) words.push(parts[i].trim())
-    words.push(ctx.typeName(r.objectTypeId))
-  })
-  if (parts[fact.roles.length]?.trim()) words.push(parts[fact.roles.length].trim())
-  return words.join(' ')
+  return readingLabel(fact, (i) => ctx.typeName(fact.roles[i].objectTypeId))
 }
 
 // The formulas of a rule that checkFactRule accepts:

@@ -46,9 +46,9 @@
 // A relational atom abbreviates the encoding-B formula (Definition "relational
 // atom"); expandSide spells it out, and the checks run on that.
 
+import { readingItems, readingLabel } from '../logic/atomReading.js'
 import { uid } from '../store/storeHelpers.js'
 import { relationalModel } from '../relational/relationalModel.js'
-import { plainParts } from '../verbalisation/hyphenBinding.js'
 import { compactName } from '../logic/constraintFormulas.js'
 
 export const mkMapping = (name, sourceSchemaId, targetSchemaId) =>
@@ -543,14 +543,7 @@ export function readingName(f, ctx) {
   // A column of a relational schema goes by its table and name.
   const col = ctx.columnByFact?.get(f.id)
   if (col) return `${col.table.name}.${col.name}`
-  const parts = plainParts(f.readingParts ?? [], f.roles.length)
-  const words = []
-  f.roles.forEach((r, i) => {
-    if (parts[i]?.trim()) words.push(parts[i].trim())
-    words.push(ctx.otById.get(r.objectTypeId)?.name ?? ctx.factById?.get(r.objectTypeId)?.objectifiedName ?? '?')
-  })
-  if (parts[f.roles.length]?.trim()) words.push(parts[f.roles.length].trim())
-  return words.join(' ')
+  return readingLabel(f, (i) => ctx.otById.get(f.roles[i].objectTypeId)?.name ?? ctx.factById?.get(f.roles[i].objectTypeId)?.objectifiedName ?? '?')
 }
 
 // A side as a list of tokens [{ text, kind }] (kind: 'var', 'fv', 'op',
@@ -565,12 +558,10 @@ export function sideTokens(side, ctx) {
     if (a.t === 'fact') {
       const f = ctx.factById.get(a.factId)
       if (!f) { push('□', 'op'); return }
-      const parts = plainParts(f.readingParts ?? [], f.roles.length)
-      f.roles.forEach((r, i) => {
-        if (parts[i]?.trim()) push(` ${parts[i].trim()} `, 'reading')
-        push(vname(a.args[i]), 'var')
+      readingItems(f).forEach((it, k, all) => {
+        if (it.text) push(k === 0 ? `${it.text} ` : k === all.length - 1 ? ` ${it.text}` : ` ${it.text} `, 'reading')
+        else push(vname(a.args[it.role]), 'var')
       })
-      if (parts[f.roles.length]?.trim()) push(` ${parts[f.roles.length].trim()}`, 'reading')
     } else if (a.t === 'type') {
       push(ctx.otById.get(a.typeId)?.name ?? '□', 'type'); push('('); push(vname(a.arg), 'var'); push(')')
     } else if (a.t === 'bind') {

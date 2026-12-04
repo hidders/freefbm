@@ -11,8 +11,8 @@
 // renderFormula takes an optional names map that it fills with each variable's
 // display name, so an editor can label the variables the same way.
 
+import { readingItems } from './atomReading.js'
 import { OPS, PREDS, AGGS } from './dataOperators.js'
-import { plainParts } from '../verbalisation/hyphenBinding.js'
 
 const SUBSCRIPTS = '₀₁₂₃₄₅₆₇₈₉'
 const subscript = (n) => String(n).split('').map(d => SUBSCRIPTS[d]).join('')
@@ -160,15 +160,12 @@ export function renderFormula(formula, ctx, names = new Map()) {
     switch (f.t) {
       case 'fact': {
         const fact = ctx.factById.get(f.factId) ?? ctx.linkById?.get(f.factId)
-        const parts = plainParts(fact?.readingParts ?? [], f.args.length)
         push('(')
-        const words = []
-        f.args.forEach((v, i) => {
-          if (parts[i]?.trim()) words.push(() => push(parts[i].trim(), 'reading'))
-          words.push(() => pushVar(v))
+        readingItems(fact, f.args.length).forEach((it, i) => {
+          if (i) push(' ')
+          if (it.text) push(it.text, 'reading')
+          else pushVar(f.args[it.role])
         })
-        if (parts[f.args.length]?.trim()) words.push(() => push(parts[f.args.length].trim(), 'reading'))
-        words.forEach((w, i) => { if (i) push(' '); w() })
         push(')')
         return
       }

@@ -12,6 +12,7 @@
 // fact type: uniqueness (uniqueness[i].id), frequency (internalFrequency[i].id)
 // and simple mandatory (role.mandatoryId).
 
+import { readingItems } from '../logic/atomReading.js'
 import { uid } from '../store/storeHelpers'
 
 export const COLOR_CHANNELS = ['outline', 'fill', 'text', 'graphics', 'floating', 'constraint', 'deontic', 'connector']
@@ -90,16 +91,11 @@ const roleNumbers = rs => (rs.length === 1 ? 'role ' : 'roles ') + [...rs].sort(
 
 function factLabel(f, state) {
   if (f.objectifiedName) return `“${f.objectifiedName}”`
-  const parts = f.readingParts ?? []
   const names = f.roles.map(r => state.objectTypes.find(o => o.id === r.objectTypeId)?.name
     ?? state.facts.find(x => x.id === r.objectTypeId)?.objectifiedName ?? '?')
-  if (!parts.some(p => p?.trim())) return names.join(' / ')
-  let s = ''
-  for (let i = 0; i <= names.length; i++) {
-    if (parts[i]?.trim()) s += ` ${parts[i].trim()}`
-    if (i < names.length) s += ` ${names[i]}`
-  }
-  return s.trim()
+  const items = readingItems(f)
+  if (!items.some(it => it.text)) return names.join(' / ')
+  return items.map(it => it.text ?? names[it.role]).join(' ')
 }
 
 // The ids that can be group members.

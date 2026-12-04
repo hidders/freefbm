@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { readingItems } from '../logic/atomReading.js'
 import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { useOrmStore } from '../store/ormStore'
@@ -18,7 +19,6 @@ import { QGAP } from '../logic/renderFormula.js'
 import { tcArity, tcParts } from '../logic/formula.js'
 import { TOKEN_STYLE, Formula } from './ConstraintsTab.jsx'
 import { handleTextPanelKey, hasTextSelection } from '../utils/textPanel.js'
-import { plainParts } from '../verbalisation/hyphenBinding.js'
 import { checkFormulaConstraint, formulaConstraintEntry } from '../logic/formulaConstraint.js'
 import { checkViewRule, viewRuleEntries, schemaRolesOf } from '../mapping/views.js'
 
@@ -427,16 +427,13 @@ export default function DerivationRuleEditor({ otId, factId, constraintId, seque
       }
       case 'fact': {
         const fact = atomFact(ctx, n.factId)
-        const parts = plainParts(fact?.readingParts ?? [], fact?.roles.length ?? 0)
-        const words = []
-        fact?.roles.forEach((r, i) => {
-          if (parts[i]?.trim()) words.push(<span key={`p${i}`} style={TOKEN_STYLE.reading}>{parts[i].trim()}</span>)
+        const words = (fact ? readingItems(fact) : []).map((it, k) => {
+          if (it.text) return <span key={`p${k}`} style={TOKEN_STYLE.reading}>{it.text}</span>
+          const i = it.role
           const withArg = (id) => ({ ...n, args: n.args.map((a, j) => (j === i ? id : a)) })
-          words.push(<React.Fragment key={`v${i}`}>{varPicker(path, n.args[i], scope, r.objectTypeId,
-            (id) => replace(path, withArg(id)), false, withArg)}</React.Fragment>)
+          return <React.Fragment key={`v${i}`}>{varPicker(path, n.args[i], scope, fact.roles[i].objectTypeId,
+            (id) => replace(path, withArg(id)), false, withArg)}</React.Fragment>
         })
-        const last = fact?.roles.length ?? 0
-        if (parts[last]?.trim()) words.push(<span key="end" style={TOKEN_STYLE.reading}>{parts[last].trim()}</span>)
         body = <>{'('}{words.map((w, i) => <React.Fragment key={i}>{i > 0 && ' '}{w}</React.Fragment>)}{')'}</>
         break
       }

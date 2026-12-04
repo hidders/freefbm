@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { readingItems } from '../logic/atomReading.js'
 import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { useOrmStore } from '../store/ormStore'
@@ -6,7 +7,6 @@ import { sideContext, sideTokens, checkRule, variableNames, readingName, newVarI
 import { isRelationalFace } from '../relational/face.js'
 import { getAt, setAt, hole, typeGraph } from '../logic/derivationRule.js'
 import { QGAP } from '../logic/renderFormula.js'
-import { plainParts } from '../verbalisation/hyphenBinding.js'
 import { handleTextPanelKey, hasTextSelection } from '../utils/textPanel.js'
 import { TOKEN_STYLE } from './ConstraintsTab.jsx'
 import { VarSelect, ConstInput, btn, selectStyle, sectionLabel } from './DerivationRuleEditor.jsx'
@@ -256,16 +256,13 @@ function RuleEditor({ mapping, rule, onUpdate, table = null, tableRule = null })
       }
       case 'fact': {
         const f = ctx.factById.get(n.factId)
-        const parts = plainParts(f?.readingParts ?? [], f?.roles.length ?? 0)
-        const words = []
-        f?.roles.forEach((r, i) => {
-          if (parts[i]?.trim()) words.push(<span key={`p${i}`} style={TOKEN_STYLE.reading}>{parts[i].trim()}</span>)
+        const words = (f ? readingItems(f) : []).map((it, k) => {
+          if (it.text) return <span key={`p${k}`} style={TOKEN_STYLE.reading}>{it.text}</span>
+          const i = it.role
           const withArg = (id) => ({ ...n, args: n.args.map((a, j) => (j === i ? id : a)) })
-          words.push(<React.Fragment key={`v${i}`}>{varPicker(side, path, n.args[i], scope, r.objectTypeId,
-            (id) => replace(side, path, withArg(id)), withArg)}</React.Fragment>)
+          return <React.Fragment key={`v${i}`}>{varPicker(side, path, n.args[i], scope, f.roles[i].objectTypeId,
+            (id) => replace(side, path, withArg(id)), withArg)}</React.Fragment>
         })
-        const last = f?.roles.length ?? 0
-        if (parts[last]?.trim()) words.push(<span key="end" style={TOKEN_STYLE.reading}>{parts[last].trim()}</span>)
         body = f ? <>{'('}{words.map((w, i) => <React.Fragment key={i}>{i > 0 && ' '}{w}</React.Fragment>)}{')'}</>
           : <span style={{ color: 'var(--danger)' }}>(a deleted fact type)</span>
         break

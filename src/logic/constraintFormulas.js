@@ -8,8 +8,9 @@
 // type's or role's population. A deontic
 // constraint's formula φ is wrapped as O(φ) (modality.js).
 //
-// Atoms use the fact type's primary reading (readingParts), whose slots follow
-// roles[] order, so fact atom arguments are always in roles[] order.
+// Fact atom arguments are always in roles[] order; atoms are written with the
+// fact type's primary reading, or another one when that is empty
+// (atomReading.js).
 
 import { isIndependentType, identifiedRoles } from '../utils/independence.js'
 import {
@@ -23,7 +24,7 @@ import { valueAccess, withValues, valueConstant } from './values.js'
 import { isDerived, derivationEntry } from './derivationRule.js'
 import { isDerivedFact, factDerivationEntries } from './factDerivation.js'
 import { counterexample } from '../verbalisation/negative.js'
-import { plainParts } from '../verbalisation/hyphenBinding.js'
+import { readingLabel } from './atomReading.js'
 import { styleName } from '../verbalisation/nameStyle.js'
 import { findRefMode as findRefModeOf } from '../utils/refMode.js'
 import { isFormulaConstraint, formulaConstraintEntry, formulaElements } from './formulaConstraint.js'
@@ -159,14 +160,7 @@ function selectedCardinalityEntry(sel, ctx) {
 // ── Readable labels ──────────────────────────────────────────────────────────
 
 export function readingText(fact, ctx) {
-  const parts = plainParts(fact.readingParts ?? [], fact.roles.length)
-  const words = []
-  fact.roles.forEach((r, i) => {
-    if (parts[i]?.trim()) words.push(parts[i].trim())
-    words.push(ctx.typeName(r.objectTypeId))
-  })
-  if (parts[fact.roles.length]?.trim()) words.push(parts[fact.roles.length].trim())
-  return words.join(' ')
+  return readingLabel(fact, (i) => ctx.typeName(fact.roles[i].objectTypeId))
 }
 
 const BOUND_FIELDS = { single: ['value'], lower: ['lower'], upper: ['upper'], range: ['lower', 'upper'] }

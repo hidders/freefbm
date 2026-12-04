@@ -1,5 +1,6 @@
 // ORM2 schema validation rules, organised by category (matching NORMA's grouping).
 
+import { readingLabel } from '../logic/atomReading.js'
 import { findIdentifierCycles, canBeExternalUniquenessPI, findCompositePI, findRefMode, findInheritedPI, findAllInheritedPIs } from './refMode.js'
 import { VALUE_KINDS, valueKindOf, valueKindName, parseLiteral } from './datatypeValues.js'
 import { EXTERNAL_CONSTRAINT_TYPES } from '../constants.js'
@@ -774,11 +775,7 @@ export function runValidation(state, enabledCategories) {
     const typeName = id => otById.get(id)?.name ?? '?'
     const isTable = id => otById.get(id)?.kind === 'entity'
     const factName = f => {
-      const parts = f.readingParts ?? []
-      const words = []
-      f.roles.forEach((r, i) => { if (parts[i]?.trim()) words.push(parts[i].trim()); words.push(typeName(r.objectTypeId)) })
-      if (parts[f.roles.length]?.trim()) words.push(parts[f.roles.length].trim())
-      return `"${words.join(' ')}"`
+      return `"${readingLabel(f, (i) => typeName(f.roles[i].objectTypeId))}"`
     }
     const push = (id, el, elementKind, message, severity = 'error') => errors.push({
       id: `rel-${id}-${el.id}`, category: 'relationalProfile', elementId: el.id, elementKind, message, severity,
