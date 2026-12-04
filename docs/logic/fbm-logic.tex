@@ -1061,7 +1061,9 @@ closure over tuples. With it, a constraint such as an acyclic ring over such
 a type is carried to the tables as
 $\forall\bar k\,\neg\tcl{\bar v}{\bar w}{\tau(\varphi)}{\bar k,\bar k}$
 (\code{translate.js}) and written as a recursive query over the key columns
-(\code{formulaSql.js}).
+(\code{formulaSql.js}); a derived element whose rule holds such a closure
+becomes a view closing over the key values, whether or not the type has a
+table of its own (\code{fold.js}, \code{derivedTables.js}).
 \end{rationale}
 
 % ═════════════════════════════════════════════════════════════════════════════
@@ -1206,9 +1208,13 @@ source schema.
 \label{sec:open}
 
 \begin{itemize}
-  \item Closures over tuples are evaluated, carried across mappings and
-        written as assertions, but not yet written as views (Generate leaves
-        a derived element whose rule holds one without a view). The Oracle writer refuses a closure with
+  \item Generate writes a derived element whose rule holds a closure as a
+        view, over tuples and over types with a composite identifier, with
+        or without a table, except where the view cannot bind an end whose
+        type has no table: a $\TC^{*}$ end whose instances play a role no
+        mapping rule maps on its own, or a step that holds a negation. Such
+        an element gets no view and its constraints are carried unfolded.
+        The Oracle writer refuses a closure with
         parameters, since Oracle cannot correlate a recursive \code{WITH}
         inside a subquery.
   \item A rule tree's counting quantifier binds one variable; counts of
