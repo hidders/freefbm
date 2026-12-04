@@ -146,7 +146,17 @@ function write(state, schemaId, { format = 'insert', header = null, defer = null
   // defers them, MySQL and SQLite.)
   const plain = fkOrder(model.tables, views)
   const ordered = defer ? plain : fkOrder(model.tables, views, after)
-  const { order, cyclic } = ordered.cyclic && !plain.cyclic ? plain : ordered
+  // (A cycle breaks the foreign keys' order somewhere; the order with the
+  // assertions' wishes is taken only when it breaks no foreign key that the
+  // plain order keeps, as a foreign key off the cycle is not deferred.)
+  const broken = ({ order }) => {
+    const at = new Map(order.map((t, i) => [t, i]))
+    const out = new Set()
+    for (const t of order) for (const fk of t.fks) if (fk.toTable !== t && at.has(fk.toTable) && at.get(fk.toTable) > at.get(t)) out.add(fk)
+    return out
+  }
+  const plainBroken = broken(plain)
+  const { order, cyclic } = (ordered.cyclic && !plain.cyclic) || [...broken(ordered)].some(fk => !plainBroken.has(fk)) ? plain : ordered
   const notes = []
   const lines = []
   if (header) lines.push(...header.split('\n').map(l => `-- ${l}`), '')

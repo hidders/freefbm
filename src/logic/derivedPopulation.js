@@ -204,6 +204,11 @@ export function makePopulationEvaluator(rawData) {
   // while evaluating (a population that cannot be computed).
   const makeEval = (typing) => {
     const state = { failure: null }
+    // Variables a union binds while its parts are solved: each part gives
+    // them its own values, whatever value type it reads them at (a column of
+    // a view holds values of several column types), so they are bound by ≈
+    // and by fact atoms without a test of their own type.
+    const unionVars = new Set()
     const fail = (e) => { if (!state.failure) state.failure = e }
     const domain = (typeId) => {
       const p = population(typeId)
@@ -453,7 +458,10 @@ export function makePopulationEvaluator(rawData) {
             // inside bind x̄ too.
             b = liftExists(b, vs, env)
             const conjuncts = b.t === 'and' ? b.args : [b]
-            if (conjuncts.some(c => c.t === 'fact' && atomFact(ctx, c.factId) && c.args.some(id => vs.some(v => v.id === id))))
+            // So does a union each part of which names one of x̄.
+            const named = (p, id) => JSON.stringify(p).includes(`"${id}"`)
+            if (conjuncts.some(c => (c.t === 'fact' && atomFact(ctx, c.factId) && c.args.some(id => vs.some(v => v.id === id)))
+              || (c.t === 'or' && vs.some(v => c.args.every(p => named(p, v.id))))))
               return solve(b, vs, env, 1).length > 0
           }
           // ∀x̄ (∃z̄ φ → ψ) with fact atoms in φ: go through the bindings of
@@ -791,7 +799,7 @@ export function makePopulationEvaluator(rawData) {
               if (!typeIds) return
               // The tuple holds a player of the role; the variable may be of
               // another type in its hierarchy.
-              if (typeIds[0] !== fact.roles[i].objectTypeId && !population(typeIds[0]).keys?.has(key)) { ok = false; return }
+              if (typeIds[0] !== fact.roles[i].objectTypeId && !unionVars.has(id) && !population(typeIds[0]).keys?.has(key)) { ok = false; return }
               inner.set(id, { cell: t[i], key, typeIds })
               if (tried && typeAtoms.has(id) && !typeAtoms.get(id).every(c => holds(c, inner))) ok = false
             })
@@ -807,24 +815,40 @@ export function makePopulationEvaluator(rawData) {
           return
         }
         // A union every part of which binds an open variable: the values
-        // its parts give it (each part solved on its own).
+        // its parts give it (each part solved on its own), together with
+        // the other open variables every part names (the key values of an
+        // object with a composite identifier: bound in one go, since a
+        // part reads them together).
         for (const w of open) {
-          const u = conjuncts.find(c => c.t === 'or' && c.args.every(p => JSON.stringify(p).includes(`"${w.id}"`)))
+          const names = (p, id) => JSON.stringify(p).includes(`"${id}"`)
+          const u = conjuncts.find(c => c.t === 'or' && c.args.every(p => names(p, w.id)))
           if (!u) continue
-          const cells = new Map()
+          const ws = open.filter(x => u.args.every(p => names(p, x.id)))
+          const answers = new Map()
+          const added = ws.filter(x => !unionVars.has(x.id))
+          added.forEach(x => unionVars.add(x.id))
           for (const p of u.args) {
             let body = p
-            const pvs = [w]
+            const pvs = [...ws]
             while (body.t === 'exists') { pvs.push({ id: body.v.id, typeIds: [body.v.typeId] }); body = body.body }
-            for (const e of solve(body, pvs, env, 0, [w.id])) if (e.has(w.id)) cells.set(e.get(w.id).key, e.get(w.id).cell)
-            if (state.failure) return
+            for (const e of solve(body, pvs, env, 0, ws.map(x => x.id))) {
+              if (!ws.every(x => e.has(x.id))) continue
+              answers.set(JSON.stringify(ws.map(x => e.get(x.id).key)), ws.map(x => e.get(x.id).cell))
+            }
+            if (state.failure) break
           }
-          for (const [key, cell] of cells) go(new Map(env).set(w.id, { cell, key, typeIds: w.typeIds }))
+          added.forEach(x => unionVars.delete(x.id))
+          if (state.failure) return
+          for (const cells of answers.values()) {
+            const next = new Map(env)
+            ws.forEach((x, i) => next.set(x.id, { cell: cells[i], key: keyOf(cells[i]), typeIds: x.typeIds }))
+            go(next)
+          }
           return
         }
-        if (openTypes) {
+        if (openTypes || unionVars.size) {
           for (const w of open) {
-            if (!openTypes.has(w.typeIds[0])) continue
+            if (!openTypes?.has(w.typeIds[0]) && !unionVars.has(w.id)) continue
             const other = eqPartner(conjuncts, w.id, env)
             if (other === undefined) continue
             go(new Map(env).set(w.id, { cell: other.cell, key: keyOf(other.cell), typeIds: w.typeIds }))
