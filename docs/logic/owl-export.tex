@@ -53,7 +53,7 @@
 % Claims not checked against a specification or a source.
 \newcommand{\unverified}{\textsuperscript{\textcolor{BrickRed}{[unverified]}}}
 
-\title{Exporting FBM schemas to OWL~2: a validity notion and a bijection}
+\title{FBM schemas and OWL~2: export, import and a validity notion}
 \author{Jan Hidders}
 \date{December 2026 (draft)}
 
@@ -96,6 +96,8 @@ of validity that says how a graph is to be read against them. The validity
 notion of Section~\ref{sec:validity} has three parts, one per problem:
 a closed vocabulary, key-based identity, and closed-world model checking.
 Under it, Conjecture~\ref{conj:bijection} states the correspondence above.
+Section~\ref{sec:import} bases the import of OWL ontologies on the same
+notion, so that import is the inverse of export on the export's image.
 
 What OWL cannot express (most ring constraints, frequencies over several
 roles, subset and equality constraints over role sequences with joins,
@@ -693,6 +695,233 @@ abstract, and the conjecture holds with ``$\popOf(\graphOf(\pop)) =
 \pop$'' weakened to ``isomorphic''.
 
 % ═════════════════════════════════════════════════════════════════════════════
+\section{Import}
+\label{sec:import}
+
+The import reads an OWL~2 ontology $\Ont$, possibly with individuals, as
+an FBM schema $\mathit{imp}(\Ont)$ with a sample population and an import
+log. It rests on the same validity notion as the export
+(Section~\ref{sec:validity}), so that on the export's image it is the
+export's inverse. Outside that image it has to decide what each axiom is
+for, since an ontology written for OWL's open world uses axioms to
+\emph{infer} facts, which validity reads them as \emph{checking}.
+
+\subsection{Two readings of one axiom}
+
+Under the Direct Semantics, the axiom
+\[\ax{ObjectPropertyDomain}(p\ C)\]
+lets a
+reasoner conclude that every subject of $p$ is a $C$; under
+Definition~\ref{def:valid} it rejects a graph in which a subject of $p$ is
+not a $C$. An ontology that leaves type triples off its individuals
+because a domain axiom supplies them is fine under the first reading and
+invalid under the second. The same holds for $\ax{SubClassOf}$ into class
+expressions, property hierarchies, chains, transitivity, and for
+$\ax{HasKey}$ and functionality, which infer \iri{owl:sameAs}. The import
+resolves this in two ways:
+\begin{enumerate}
+  \item it \emph{classifies} first: the individuals of $\Ont$ are replaced
+    by their materialisation, so the sample population holds what the
+    ontology meant, and the axioms then hold of it as constraints
+    (Section~\ref{sec:classify});
+  \item it reads axioms whose purpose is clearly to define, not to
+    restrict, as derivation rules rather than constraints
+    (Section~\ref{sec:rules}).
+\end{enumerate}
+Future data checked against $\mathit{imp}(\Ont)$ is then read under
+validity: it must state what the ontology's reasoner would have added,
+or the user must have chosen to keep the corresponding axioms as rules.
+
+\subsection{Classification}
+\label{sec:classify}
+
+Let $A$ be the assertions of $\Ont$ (the ABox) and $T$ the rest. If $T
+\cup A$ is inconsistent, the import stops with the reasoner's explanation.
+Otherwise the \emph{materialisation} $A^{\ast}$ is the set of class,
+object and data property assertions over the named individuals and the
+literals of $\Ont$ that $T \cup A$ entails, together with the
+\iri{owl:sameAs} classes it entails. $A^{\ast}$ is finite: it ranges over
+the finitely many named individuals, and an entailed data assertion
+$p(a, v)$ needs $v$ to be fixed by the ontology (a literal of $\Ont$, a
+$\ax{DataHasValue}$)\unverified. Individuals in one \iri{owl:sameAs}
+class are merged into one IRI, and the classified class hierarchy of $T$
+(subsumptions between named classes) is computed in the same pass.
+
+\begin{proposition}[Classification is harmless on valid graphs]\label{prop:classify}
+Let $G$ be valid for $(\Ont(S), \Res)$ and let $A^{\ast}$ be the
+materialisation of $G$ under $\Ont(S)$. Then, modulo the merging of
+$\keq_G$-classes, $A^{\ast}$ consists exactly of the class and property
+assertions true in $\IG$.
+\end{proposition}
+
+\begin{proof}
+$\IG$ is a model of $\Os \cup \Oc$ that satisfies $G$, so every entailed
+assertion holds in $\IG$; and every assertion true in $\IG$ is entailed,
+as it is in $G$ up to the subtype closure and $\keq_G$, both of which
+$\Os$ entails. An entailed \iri{owl:sameAs} holds in $\IG$, hence is
+within $\keq_G$; conversely $\keq_G$ is entailed by the $\ax{HasKey}$
+axioms of $\Os$.
+\end{proof}
+
+So on the export's image classification changes nothing, and in general it
+only adds what any model must have. An implementation needs a reasoner.
+A complete OWL~2 DL reasoner is not available in JavaScript as far as we
+know\unverified; the OWL~2 RL rules~\cite{owl2profiles} are sound for
+OWL~2 DL entailment of assertions and easily run in FreeFBM, and the
+proof above holds for them too (they derive the subtype closure, the
+domain and range types, and \iri{owl:sameAs} from keys and functional
+properties). The log then says that entailments outside OWL~2 RL were not
+used.
+
+\subsection{Vocabulary}
+
+The vocabulary of $\mathit{imp}(\Ont)$ is read by inverting
+Table~\ref{tab:vocab}:
+\begin{itemize}
+  \item a named class becomes an entity type, and the classified hierarchy,
+    transitively reduced, its subtype links; equivalent named classes
+    become one type, the other names kept as aliases in the log;
+  \item a class whose instances carry two or more functional, mandatory
+    properties covered by one $\ax{HasKey}$, and that is the domain of no
+    other property, is read as a reified fact type $R_f$; it is
+    objectified when it plays roles of its own (is the range of a property,
+    or the domain of another one);
+  \item an object property becomes a binary fact type, a data property a
+    binary fact type with a value type; $\ax{InverseObjectProperties}(p\
+    q)$ makes $p$ and $q$ one fact type with two readings;
+  \item a datatype becomes a value type: a $D_V$ that the export declared
+    as itself, a built-in datatype as one value type per data property that
+    has it as range (named after the property, as the DDL import names
+    value types after columns), with facets as value ranges;
+  \item readings come from \iri{rdfs:label}, else from the property's
+    local name split at case changes (\emph{hasName} as ``has name''); a
+    class's \iri{rdfs:comment} becomes the type's definition.
+\end{itemize}
+The export writes an annotation on every symbol saying which FBM element
+it stands for (type, unary, reified fact type, role $i$ of $f$); when it is
+present the import follows it, so that unaries and reified fact types are
+not guessed. Without it, a class that has a single superclass, no
+subclasses and is in the domain or range of no property is ambiguous
+between a subtype and a unary; it is read as a subtype, which FreeFBM's
+subtype $\leftrightarrow$ unary transformation can turn round.
+
+\paragraph{Missing domains and ranges.} The domain of a property $p$ is
+the most specific named class $C$ with $T \models \exists p \sqsubseteq C$.
+When that is \iri{owl:Thing} it is the least common named superclass of
+the types of $p$'s subjects in $A^{\ast}$; when there are none, or their
+only common superclass is \iri{owl:Thing}, it is a new entity type
+\emph{Thing}, the root of every type that has no named superclass, with
+a log entry. A union class expression as domain gets a new supertype of
+its members, also logged. Ranges likewise.
+
+\paragraph{Missing keys.} A class without an inherited or declared
+$\ax{HasKey}$ has no reference scheme. The import proposes one in this
+order: a key whose properties are all functional and mandatory on the
+class (preferred identifier); a mandatory data property that is functional
+and inverse functional, or unique by a $\ax{HasKey}$ over it alone
+(reference mode); else the IRI itself, as a reference mode
+\emph{has IRI} with value type \iri{xsd:anyURI}. The last makes IRIs
+identifiers, a unique name assumption for that type, which is what
+Section~\ref{sec:correspondence} called the case without a reference
+scheme; the log says so. A $\ax{HasKey}$ over properties that are not
+functional and mandatory is an external uniqueness constraint, not an
+identifier: under OWL's ``there is a shared value'' it is weaker than an
+FBM preferred identifier.
+
+\subsection{Constraints and rules}
+\label{sec:rules}
+
+Axioms that match a row of Table~\ref{tab:constraints} (after the usual
+normalisation: $\ax{DisjointUnion}$ into its parts, $\ax{EquivalentClasses}$
+into two subsumptions, $\ax{ObjectExactCardinality}$ into min and max)
+become that constraint. Every other axiom is translated into \FBM\ by the
+standard translation of description logic into first-order logic with
+counting quantifiers: a class expression is a formula with one free
+variable, $\ax{ObjectMinCardinality}(n\ p\ C)$ becomes $\exists^{\ge n} y\,
+(p(x, y) \wedge C(y))$, $\ax{ObjectHasSelf}(p)$ becomes $p(x, x)$,
+$\ax{SubObjectPropertyOf}(\ax{ObjectPropertyChain}(p\ q)\ r)$ becomes
+$\forall x\, y\, z\, (p(x, y) \wedge q(y, z) \to r(x, z))$, and
+transitivity a first-order axiom of the same shape. Under model checking a
+constraint needs no transitive closure: a transitive property is checked
+to be closed, not closed by the check. The result is either a formula
+constraint, or one of the shapes $\mathit{asGraphical}$ already
+recognises (subset, equality, exclusion, frequency, inclusive- and
+exclusive-or with join paths), which FreeFBM then draws.
+
+Some axioms are better read as rules, which FreeFBM evaluates, than as
+constraints that the data must already meet:
+\begin{itemize}
+  \item $\ax{EquivalentClasses}(C\ \varphi)$ with $\varphi$ a class
+    expression: $C$ becomes a fully derived subtype with rule $\varphi$
+    (its asserted members are then computed, and agree with $A^{\ast}$);
+  \item property chains and transitivity: $r$ becomes a semi-derived fact
+    type whose rule is the chain, or for a transitive $r$ the closure
+    $[\TC_{x,y}\, r_0(x, y)](s, t)$ of its asserted part $r_0$;
+  \item $\ax{SubClassOf}$, domain, range, keys and cardinalities stay
+    constraints.
+\end{itemize}
+The import's default is the list above, and the import dialog shows it per
+axiom so the user can switch an axiom between constraint and rule. Since
+$A^{\ast}$ is already closed under all axioms, the sample population is
+legal either way.
+
+\paragraph{What has no place.} Nominals ($\ax{ObjectOneOf}$, $\ax{ObjectHasValue}$)
+name individuals, and \FBM\ has constants only for data values; a nominal
+of a type with a reference scheme becomes a condition on the reference
+values, otherwise the axiom is left out. Data ranges beyond value ranges
+and enumerations (\iri{xsd:pattern}, \iri{xsd:length}) become formula
+constraints over FreeFBM's data operators where they exist. Annotation
+properties other than labels and comments, negative property assertions,
+punning and anonymous individuals in the TBox are left out; anonymous
+individuals in the ABox get fresh IRIs. Datatypes outside OWL~2 DL's map
+(Section~\ref{sec:datatypes}) are read anyway. Every such case is an
+import note on the element it concerns (severity \emph{changed} or
+\emph{rewritten}, as for NORMA files) and a line in the import log.
+
+\subsection{The sample population}
+
+The population is $\popOf(A^{\ast})$ (Section~\ref{sec:correspondence})
+over $\mathit{imp}(\Ont)$, capped as the DDL import caps sample rows. It
+is legal for every constraint taken from $T$, because $A^{\ast}$ is closed
+under $T$'s consequences for named individuals, except where $\Ont$
+relies on unnamed individuals: a mandatory role that $T$ entails but
+$A$ does not fill (``every person has a mother'', with no mother named) is
+a violation in the population, which population validation reports as
+usual. That is the closed-world reading working as intended.
+
+\subsection{Guarantees}
+
+Call $\Phi$ the ontologies in which every axiom is the image of a row of
+Tables~\ref{tab:vocab} and~\ref{tab:constraints}, every property has a
+domain and range, and every root class has a $\ax{HasKey}$ over functional
+mandatory properties; with the export's annotations, $\Ont(S) \in \Phi$
+for $S$ in the fragment.
+
+\begin{conjecture}\label{conj:import}
+\begin{enumerate}
+  \item For $S$ in the fragment, $\mathit{imp}(\Ont(S)) = S$ up to names
+    of IRIs, diagrams and the residual constraints, which return as formula
+    constraints with the same formulas; and for valid $G$, the population
+    imported with $\Ont(S) \cup G$ is $\popOf(G)$.
+  \item For $\Ont \in \Phi$, $\Ont(\mathit{imp}(\Ont))$ equals $\Ont$ up to
+    normalisation and names.
+  \item (Soundness, any $\Ont$.) If $G$ is valid for the export of
+    $\mathit{imp}(\Ont)$ with all axioms kept as constraints, then $\IG$ is
+    a model of $\Ont$ apart from the axioms the log lists as left out; in
+    particular $\Ont \cup G$ is consistent.
+\end{enumerate}
+\end{conjecture}
+
+Part~1 follows from Proposition~\ref{prop:classify} and
+Conjecture~\ref{conj:bijection}, part~2 from reading the tables backwards,
+and part~3 from the standard translation being equivalent on every
+interpretation, $\IG$ among them. The converse of part~3 fails, by design:
+a graph consistent with $\Ont$ is valid only if it is itself a model, which
+is the closed-world reading of Section~\ref{sec:validity}. The import
+therefore commits the user to that reading, and the import log says so
+once.
+
+% ═════════════════════════════════════════════════════════════════════════════
 \section{What OWL reasoning still gives}
 
 Validity does not use an OWL reasoner, so it is fair to ask what the OWL
@@ -769,6 +998,11 @@ A possible plan, in the order of the workbench's other exports:
     closedness, $\keq_G$, $\IG$, $\popOf(G)$, then FreeFBM's population
     validation (\texttt{resultIssues}) for $\Oc$ and $\Res$ at once, since
     by Conjecture~\ref{conj:bijection} they are the schema's constraints.
+  \item \texttt{src/import/owl.js}: the ontology import of
+    Section~\ref{sec:import} (Turtle and RDF/XML through an RDF parser, OWL
+    functional syntax through a small parser of our own), OWL~2 RL
+    materialisation, the constraint-or-rule choice in an import dialog,
+    and import notes and the import log as for NORMA files.
   \item A property-based check in the style of
     \texttt{rmap-property-check.mjs}: random schemas and legal and
     mutated populations, export and import, and the two halves of the
@@ -790,6 +1024,10 @@ A possible plan, in the order of the workbench's other exports:
     properties, which FreeFBM's unary $\leftrightarrow$ boolean
     transformation relates.
   \item Datatypes outside the OWL~2 datatype map (Section~\ref{sec:datatypes}).
+  \item Whether the import should offer a reasoner outside FreeFBM (a
+    command-line OWL~2 DL reasoner) for ontologies that need more than
+    OWL~2 RL to classify.
+  \item Which axioms read as rules by default (Section~\ref{sec:rules}).
   \item Earlier ORM-to-OWL and ORM-to-DL translations (Keet; Franconi,
     Mosca and Solomakhin) target entailment under the open world rather than
     a bijection of populations; their constraint tables should be compared
@@ -807,6 +1045,9 @@ A possible plan, in the order of the workbench's other exports:
 \bibitem{shacl} H.~Knublauch, D.~Kontokostas (eds.). \emph{Shapes
   Constraint Language (SHACL)}. W3C Recommendation, 20 July 2017; SHACL~1.2
   Core is a working draft (2025).
+\bibitem{owl2profiles} B.~Motik, B.~Cuenca Grau, I.~Horrocks, Z.~Wu,
+  A.~Fokoue, C.~Lutz (eds.). \emph{OWL~2 Web Ontology Language Profiles
+  (Second Edition)}. W3C Recommendation, 11 December 2012.
 \bibitem{motik07} B.~Motik, I.~Horrocks, U.~Sattler. Bridging the gap
   between OWL and relational databases. In \emph{Proc.\ WWW 2007},
   807--816; extended in \emph{J.\ Web Semantics} 7(2), 2009.
