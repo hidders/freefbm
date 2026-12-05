@@ -41,6 +41,7 @@
 \newcommand{\Os}{\Ont_{\mathsf{s}}}
 \newcommand{\Oc}{\Ont_{\mathsf{c}}}
 \newcommand{\Res}{\Sigma_{\mathsf{r}}}
+\newcommand{\Sh}{\Sigma}
 \newcommand{\IG}{\mathcal{I}_G}
 \newcommand{\keq}{\sim}
 \newcommand{\popOf}{\mathsf{pop}}
@@ -53,9 +54,9 @@
 % Claims not checked against a specification or a source.
 \newcommand{\unverified}{\textsuperscript{\textcolor{BrickRed}{[unverified]}}}
 
-\title{FBM schemas and OWL~2: export, import and a validity notion}
+\title{FBM schemas, OWL~2 and SHACL: export, import and a validity notion}
 \author{Jan Hidders}
-\date{December 2026 (draft)}
+\date{December 2026 (draft; revised 5 December: validity by SHACL shapes)}
 
 \begin{document}
 \maketitle
@@ -91,23 +92,32 @@ between ORM2 and OWL stand in the way:
     is consistent, because a model may supply one.
 \end{enumerate}
 OWL itself does not decide validity: it decides consistency and
-entailment. So the export consists of two things: OWL axioms, and a notion
-of validity that says how a graph is to be read against them. The validity
-notion of Section~\ref{sec:validity} has three parts, one per problem:
-a closed vocabulary, key-based identity, and closed-world model checking.
-Under it, Conjecture~\ref{conj:bijection} states the correspondence above.
-Section~\ref{sec:import} bases the import of OWL ontologies on the same
-notion, so that import is the inverse of export on the export's image.
+entailment. So the export consists of two documents: an OWL~2 ontology
+that says what the vocabulary means, and a SHACL shapes graph that says
+which graphs are valid (Section~\ref{sec:validity}). The shapes deal with
+the three problems: closed shapes and domain shapes close the schema's
+part of a graph, key shapes make each object one node, and SHACL's counts
+are closed-world. Under that notion Conjecture~\ref{conj:bijection}
+states the correspondence above. Section~\ref{sec:import} reads OWL
+ontologies and SHACL shapes graphs back as FBM schemas, at face value: an
+ontology written for the open world becomes a schema with a closed,
+finite reading, and the import says so.
 
 What OWL cannot express (most ring constraints, frequencies over several
 roles, subset and equality constraints over role sequences with joins,
 cardinality ranges, value comparisons, aggregates, transitive closure,
-formula constraints) goes into the same validity notion as a residual
-set $\Res$ of constraints, written as \FBM\ formulas and, where possible,
-as SHACL constraints. Because validity is defined by model checking, the
-residual constraints are checked on the same structure as the OWL axioms,
-and the correspondence does not depend on which constraints OWL can
+formula constraints) is written in the shapes graph only, as SHACL-SPARQL
+constraints, and kept in FreeFBM as \FBM\ formulas. Because validity is
+defined by the shapes, it does not depend on which constraints OWL can
 express.
+
+(Earlier drafts of this note defined validity by a closed vocabulary, a
+key equivalence and model checking of a canonical interpretation, with
+the closed vocabulary as an assumption on graphs. Jan's decision of
+5~December 2026 is to aim at tools that read OWL and SHACL together, to
+close the schema with SHACL shapes rather than an assumption that alters
+the semantics, and to check date and time values with SHACL rather than
+leave OWL~2~DL.)
 
 Claims about the specifications have been checked against the W3C texts
 where a reference is given; claims marked \unverified\ have not, and are
@@ -171,170 +181,135 @@ partial dates (\iri{xsd:gYear}, \dots) or \iri{xsd:duration}
 \section{Validity}
 \label{sec:validity}
 
-The exported ontology $\Ont(S)$ is split in two:
+The export consists of two documents:
 \begin{itemize}
-  \item $\Os$, the \emph{structural} axioms: declarations, $\ax{SubClassOf}$
-    between named classes for subtype links, and one $\ax{HasKey}$ per
-    preferred identifier;
-  \item $\Oc$, the \emph{constraint} axioms: everything else that
-    Section~\ref{sec:translation} produces;
+  \item the ontology $\Ont(S)$, which says what the vocabulary means
+    under OWL's open world; it is split into $\Os$, the
+    \emph{structural} axioms (declarations, $\ax{SubClassOf}$ between named
+    classes for subtype links, and one $\ax{HasKey}$ per preferred
+    identifier), and $\Oc$, the \emph{constraint} axioms (everything else
+    that Section~\ref{sec:translation} produces);
+  \item the shapes graph $\Sh(S)$, in SHACL Core and
+    SHACL-SPARQL~\cite{shacl}, which says which graphs are valid. It holds
+    a shape for every axiom of $\Ont(S)$ that constrains a population,
+    and for the constraints OWL cannot express (the residual set $\Res$
+    of earlier drafts, now part of $\Sh(S)$; Section~\ref{sec:shapes}).
 \end{itemize}
-and comes with a residual set $\Res$ of constraints written as \FBM\
-formulas over the exported vocabulary. Validity checks $\Oc$ and $\Res$ on
-one structure, built from the graph by $\Os$.
+The shapes graph imports the ontology (\iri{owl:imports}), so tools that
+read both get both, while a tool that reads only OWL still gets an
+OWL~2~DL ontology. This split follows how the two languages are used in
+practice: OWL axioms are used for inference and SHACL shapes for
+validation, by validators that read the data graph as it is or after a
+chosen inference regime.
 
-\subsection{Closed vocabulary}
-
-\begin{definition}[Closed graph]\label{def:closed}
-A graph $G$ is \emph{closed} for $\Ont(S)$ when
-\begin{enumerate}
-  \item it has no blank nodes;
-  \item every triple is either $(s, \iri{rdf:type}, C)$ with $C$ a class
-    declared in $\Ont(S)$, or $(s, p, o)$ with $p$ an object or data
-    property declared in $\Ont(S)$; in particular $G$ holds no
-    \iri{owl:sameAs} or \iri{owl:differentFrom} triples;
-  \item no IRI of the vocabulary of $\Ont(S)$ occurs in $G$ as an individual;
-  \item every literal is of a datatype that $\Ont(S)$ declares (or its base
-    type) and has a lexical form in that datatype's lexical space.
-\end{enumerate}
-\end{definition}
-
-That every individual is an instance of some type is not part of this
-definition; it is the axiom $\ax{SubClassOf}(\iri{owl:Thing}\
-\ax{ObjectUnionOf}(R_1 \ldots R_k))$ of $\Oc$ over the root classes $R_i$,
-together with $\ax{DisjointClasses}(R_1 \ldots R_k)$
-(Section~\ref{sec:translation}). Conditions 1--4 are not expressible in OWL:
-an OWL axiom constrains the interpretation of the vocabulary, and says
-nothing about symbols outside it. They are conditions on the graph. SHACL
-closed shapes ($\iri{sh:closed}$, with \iri{rdf:type} among
-\iri{sh:ignoredProperties}) express condition~2 per class of focus nodes,
-but not for nodes that have no type triple\unverified; a plain scan of the
-graph is simpler and is what an implementation would do.
-
-\subsection{Key-based identity}
-
-Write $G^{\uparrow}$ for the closure of the type triples of $G$ under the
-$\ax{SubClassOf}$ axioms of $\Os$, and $N_G$ for the IRIs that occur in
-$G$ as subject or object. Two literals are \emph{value-equal} when they
-denote the same data value.
-
-\begin{definition}[Key equivalence]\label{def:keq}
-$\keq_G$ is the least equivalence relation on $N_G$ such that for every
-axiom $\ax{HasKey}(C\ (P_1 \ldots P_m)\ (Q_1 \ldots Q_k))$ of $\Os$ and all
-$x, y \in N_G$ with
-\[(x, \iri{rdf:type}, C), (y, \iri{rdf:type}, C) \in G^{\uparrow}:\]
-if for each $i$ there are $z_i \keq_G z_i'$ with $(x, P_i, z_i)$, $(y,
-P_i, z_i') \in G$, and for each $j$ value-equal literals $l_j,
-l_j'$ with $(x, Q_j, l_j), (y, Q_j, l_j') \in G$, then $x \keq_G y$.
-\end{definition}
-
-The least such relation exists (the condition is monotone in $\keq_G$, so
-it is the least fixpoint of an inflationary operator on a finite lattice)
-and is computed by iterating from the identity, as a congruence closure.
-(F1) is not needed for existence, but under (F1) $x \keq_G y$ means that
-$x$ and $y$ agree, recursively, on reference values, which is the identity
-of \FBM.
-
-Only preferred identifiers generate $\keq_G$. Other uniqueness constraints,
-including external uniqueness constraints that OWL writes as
-$\ax{HasKey}$, are in $\Oc$ and are checked, not used to identify
-(Proposition~\ref{prop:altkeys} explains why this makes no difference to
-validity).
-
-\subsection{The canonical interpretation}
-
-\begin{definition}[Canonical interpretation]\label{def:IG}
-For a closed graph $G$, $\IG$ is the interpretation with
-\begin{itemize}
-  \item object domain $N_G / {\keq_G}$, all of it $\mathsf{NAMED}$, the
-    named individual $x$ interpreted as its class $[x]$;
-  \item data domain the data values, a literal interpreted as its value;
-  \item $C^{\IG} = \{[x] \mid (x', \iri{rdf:type}, C) \in G^{\uparrow}
-    \text{ for some } x' \keq_G x\}$ for a class $C$;
-  \item $P^{\IG} = \{([x], [y]) \mid (x, P, y) \in G\}$ for an object
-    property, $Q^{\IG} = \{([x], \mathit{val}(l)) \mid (x, Q, l) \in G\}$
-    for a data property.
-\end{itemize}
-\end{definition}
-
-$\IG$ is a model of $\Os$: the $\ax{SubClassOf}$ axioms hold by the closure,
-and the $\ax{HasKey}$ axioms by Definition~\ref{def:keq}, since two
-elements of $\IG$ that share key values have representatives that do. It is
-the least such model in the obvious sense: it identifies only what the keys
-force and adds only the types the subtype links force. In the terminology
-of \cite{motik07} it is the minimal model of $G$ under the standard axioms
-$\Os$, with the domain taken as the named individuals.
-
-\subsection{Validity}
+\subsection{Valid graphs}
 
 \begin{definition}[Valid graph]\label{def:valid}
-A graph $G$ is \emph{valid} for $(\Ont(S), \Res)$ when it is closed,
-$\IG \models \Oc$ (Direct Semantics), and $\IG \models \Res$ (\FBM, with
-$\IG$ read as a population, Section~\ref{sec:correspondence}).
+A graph $G$ is \emph{valid} for $S$ when $G$ conforms to $\Sh(S)$, with
+$G$ as the data graph and no inference: neither the subclass, domain and
+range axioms of $\Ont(S)$ nor any other entailment is applied to $G$
+before validation.
 \end{definition}
+
+Reading $G$ as it is means that every instance states all its types; the
+shapes of subtype links ask for that ($\iri{sh:class}$ of the supertype
+on the subtype's node shape). A validator that applies RDFS or OWL
+inference first would add exactly the types that the domain and subtype
+shapes check, and so accept more graphs; Definition~\ref{def:valid} rules
+that out. The three differences of the introduction are handled by the
+shapes as follows.
+\begin{enumerate}
+  \item \emph{Open vocabulary.} Every root class has a closed node shape
+    ($\iri{sh:closed}$, $\iri{rdf:type}$ ignored) over the properties whose
+    domain is in its hierarchy, and every property of $\Ont(S)$ has a shape
+    that puts its subjects in its domain ($\iri{sh:targetSubjectsOf}$,
+    $\iri{sh:class}$) and its values in its range. So a node with a type of
+    the schema has only the schema's properties for that type, and a node
+    with a property of the schema has its types. A node that uses no
+    vocabulary of the schema at all is outside every shape's target; it is
+    not part of the population (Section~\ref{sec:correspondence}), and
+    validity says nothing about it. This replaces the finite-vocabulary
+    assumption of earlier drafts, which was a condition on the graph that
+    no standard language could state, and the axiom
+    $\ax{SubClassOf}(\iri{owl:Thing}\ \ax{ObjectUnionOf}(R_1 \ldots R_k))$,
+    which changed what the ontology means for every other ontology it is
+    combined with.
+  \item \emph{Names, not identifiers.} For every key (a preferred
+    identifier, an alternate key, the all-roles key of a reified fact) a
+    SHACL-SPARQL constraint reports two \emph{distinct} nodes of the class
+    that share a value of every key property. So in a valid graph each
+    object is one node. OWL's $\ax{HasKey}$ would instead identify the two
+    nodes; under validity they are an error, as two rows with the same key
+    are in SQL. This replaces the key equivalence $\keq_G$ of earlier
+    drafts and makes the canonical interpretation the graph itself.
+  \item \emph{Open world.} SHACL's counts are closed-world:
+    $\iri{sh:minCount}~1$ fails on a node without a value, which is what
+    a mandatory role means of a population; $\iri{sh:maxCount}~1$ fails
+    on two values, where OWL's functionality would identify them.
+\end{enumerate}
 
 \begin{definition}[Equivalent graphs]\label{def:equiv}
-$G \equiv G'$ when $\IG$ and $\mathcal{I}_{G'}$ are isomorphic by an
-isomorphism that is the identity on data values.
+Write $G|_S$ for the triples of $G$ whose predicate is a property of
+$\Ont(S)$ or that are type triples with a class of $\Ont(S)$. $G \equiv
+G'$ when $G|_S$ and $G'|_S$ are isomorphic by a renaming of IRIs that is
+the identity on the vocabulary of $\Ont(S)$ and maps every literal to a
+value-equal one.
 \end{definition}
 
-So $\equiv$ forgets which IRIs are used, how many IRIs name one object,
-which redundant type triples are stated, and how a value is spelt.
+So $\equiv$ forgets which IRIs are used for the individuals, how a value is
+spelt, and the triples about other vocabularies.
 
-\begin{remark}[Model checking, not consistency]\label{rem:ic}
-Validity asks whether one particular, finite interpretation is a model of
-$\Oc$. This is the integrity-constraint reading of OWL axioms of Motik,
-Horrocks and Sattler~\cite{motik07}, who check constraint axioms in the
-minimal models of a knowledge base, and of Tao, Sirin, Bao and
-McGuinness~\cite{tao10}, who check them under a weak unique name
-assumption: individuals are distinct unless the knowledge base makes them
-equal. Our $\keq_G$ is that assumption with only preferred identifiers
-making individuals equal. In both papers the constraint axioms can be
-written as queries over the data; the same is true here, since $\IG$ is
-finite and computed from $G$. The exact correspondence with either paper's
-definitions has not been checked\unverified.
-\end{remark}
+\subsection{Valid graphs and the ontology}
 
-\begin{example}[Why consistency is the wrong notion]
-Let \cls{Person} have the mandatory role \emph{Person has Name}, exported
-as \[\ax{SubClassOf}(\cls{Person}\ \ax{DataSomeValuesFrom}(\prop{hasName}\
-\cls{Name})).\] The graph $\{(\iri{:p}, \iri{rdf:type}, \cls{Person})\}$ is
-consistent with the ontology, and every population that gives the person
-some name is a model of it, so under consistency one graph would stand for
-infinitely many populations and for none of them in particular. Under
-Definition~\ref{def:valid} it is invalid, as the population with a nameless
-person is illegal. Conversely, with $\prop{bornIn}$ functional and
-\cls{Country} identified by a code, the graph with $(\iri{:p}, \prop{bornIn},
-\iri{:c1})$ and $(\iri{:p}, \prop{bornIn}, \iri{:c2})$ (plus types, names and
-the code of \iri{:c1} only) is consistent under the open world, which makes
-\iri{:c1} and \iri{:c2} equal; under Definition~\ref{def:valid} \iri{:c2}
-has no code, so the graph is invalid.
-\end{example}
+For a graph $G$, let $\IG$ be the interpretation with object domain the
+IRIs in subject or object position of $G|_S$, all of them
+$\mathsf{NAMED}$ and each interpreted as itself, data domain the data
+values (a literal interpreted as its value), $C^{\IG}$ the subjects of the
+type triples $(x, \iri{rdf:type}, C) \in G$, and $P^{\IG}$ the pairs of
+$P$-triples in $G$.
 
-\begin{proposition}[Alternate keys]\label{prop:altkeys}
-Let $E$ have a preferred identifier whose properties are functional and
-mandatory in $\Oc$, and let $\kappa = \ax{HasKey}(E\ \bar P\ \bar Q)$ be a
-further key. Let $G$ be closed with $\IG \models \Oc \setminus \{\kappa\}$.
-Then $\IG \models \kappa$ iff the interpretation obtained by adding
-$\kappa$ to $\Os$ (so that $\kappa$ also generates $\keq$) is a model of
-$\Oc \setminus \{\kappa\}$.
+\begin{proposition}[Valid graphs are models]\label{prop:models}
+If $G$ is valid for $S$, then $\IG \models \Ont(S)$, and hence $\Ont(S)
+\cup G|_S$ is consistent.
 \end{proposition}
 
 \begin{proof}[Sketch]
-If $\IG \models \kappa$, adding $\kappa$ to $\Os$ merges nothing. If
-$\IG \not\models \kappa$, two distinct elements share the values of $\bar
-P, \bar Q$; they are distinct, so they differ (recursively) in their
-preferred identifier, and merging them gives an element with two values of
-some functional identifying property, or, by the recursion, two merged
-elements further down that do; the deepest such pair violates
-functionality in $\Oc$.
+Axiom by axiom against its shape (Table~\ref{tab:shapes}): subclass axioms
+by the $\iri{sh:class}$ of subtype links; domain and range by the shapes
+of each property; functionality and mandatory roles by the counts;
+$\ax{HasKey}$, under the Direct Semantics, holds of two named
+individuals that share key values only if they are equal, and the key
+shapes leave no two distinct nodes sharing them; disjointness of the
+roots by its SPARQL shape. $\IG$ satisfies $G|_S$ by construction.
 \end{proof}
 
-So an OWL reasoner that treats every $\ax{HasKey}$ in the usual way and
-reports an inconsistency on the merged individuals finds the same
-violations of alternate keys as model checking, provided the preferred
-identifiers are complete in the graph. This is why the export may write
-alternate keys as $\ax{HasKey}$ without changing what they mean.
+The converse fails by design: $\{(\iri{:p}, \iri{rdf:type},
+\cls{Person})\}$ is consistent with an ontology in which every person has
+a name, since some model gives \iri{:p} one, and it is invalid, since the
+population it stands for has a person without a name. The shapes are the
+integrity-constraint reading of OWL axioms of Motik, Horrocks and
+Sattler~\cite{motik07} and of Tao, Sirin, Bao and
+McGuinness~\cite{tao10}, written in the W3C's language for it.
+
+\begin{example}[Keys]
+With \cls{Country} identified by \prop{hasCode}, the graph with
+$(\iri{:c1}, \prop{hasCode}, \texttt{"NL"})$ and $(\iri{:c2},
+\prop{hasCode}, \texttt{"NL"})$ is consistent with the ontology, which
+concludes that \iri{:c1} and \iri{:c2} are one country. It is invalid: the
+key shape of \cls{Country} reports the pair. A graph that wants to say
+that two IRIs name one country states \iri{owl:sameAs} and is valid only
+after the two have been merged.
+\end{example}
+
+\begin{remark}[$\Os$ and $\Oc$]\label{rem:split}
+With validity defined by the shapes, all keys are checked alike, and the
+split between $\Os$ and $\Oc$ no longer decides what is merged. It still
+says which keys give an object its reference values (the preferred
+identifiers in $\Os$, used by $\popOf$ in
+Section~\ref{sec:correspondence}), and which subclass axioms are subtype
+links rather than constraints (the unary classes). The export marks
+$\Os$ with an axiom annotation, and the import uses it.
+\end{remark}
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{The translation}
@@ -360,7 +335,9 @@ one functional role property $\rho_{f,i}$ per role.
 entity type $E$ & class $E$ \\
 value type $V$ & datatype $D_V$ with $\ax{DatatypeDefinition}(D_V\ B)$,
   $B$ the datatype of $V$'s sort (Section~\ref{sec:datatypes}) or a
-  restriction of it by $V$'s value range \\
+  restriction of it by $V$'s value range; $B = \iri{rdfs:Literal}$ when
+  the sort's datatype is not in the OWL~2 datatype map, which the shapes
+  then check \\
 subtype link $A \sqsubseteq B$ & $\ax{SubClassOf}(A\ B)$ \quad ($\Os$) \\
 unary $f$ of $E$ & class $U_f$; $\ax{SubClassOf}(U_f\ E)$ ($\Oc$) \\
 binary $f$, roles $A, B$, $A$ an entity type & object property
@@ -387,8 +364,7 @@ identity of a reified fact (no identifier of its own) &
 objectified $f$ with an identifier of its own & that identifier's
   $\ax{HasKey}$ in $\Os$; the key over all roles in $\Oc$ \\
 roots $R_1..R_k$ (root entity types, objectified and reified fact types)
-  & $\ax{SubClassOf}(\iri{owl:Thing}\ \ax{ObjectUnionOf}(R_1..R_k))$,
-  $\ax{DisjointClasses}(R_1..R_k)$ ($\Oc$) \\
+  & $\ax{DisjointClasses}(R_1..R_k)$ ($\Oc$) \\
 \bottomrule
 \end{tabularx}
 \caption{Vocabulary and structural axioms.}
@@ -402,24 +378,28 @@ In the tables, $\exists p$ abbreviates $\ax{ObjectSomeValuesFrom}(p\
 \paragraph{Reification and set semantics.} $\pop(f)$ is a set of tuples.
 A reified fact is a node, and two nodes could carry the same tuple; the
 $\ax{HasKey}$ over all roles makes them one object in $\IG$, so $\IG$
-holds each tuple once. For a fact type written as a property, RDF's own
-set semantics does the same. A non-objectified $R_f$ is not an FBM type;
-it is a root class all the same, so that the closed-world axiom over
-\iri{owl:Thing} accounts for its nodes.
+holds each tuple once (and the key shape of $R_f$ refuses a second node
+with the same tuple). For a fact type written as a property, RDF's own set
+semantics does the same. A non-objectified $R_f$ is not an FBM type; it is
+a root class all the same, so that the disjointness of the roots and the
+closed shapes cover its nodes.
 
 \paragraph{Unaries.} A unary becomes a class rather than a boolean data
 property, so that $\neg f(x)$ is the absence of a type triple and not a
 \dataVal{false} value that the population would have to hold. $U_f$ is not
 a subtype in FBM; it is in $\Os$ neither as a root nor as a subtype, and
-$\ax{SubClassOf}(U_f\ E)$ is the typing of its role.
+$\ax{SubClassOf}(U_f\ E)$ is the typing of its role (in the shapes, the
+$\iri{sh:class}~E$ of $U_f$'s node shape).
 
 \subsection{Constraints}
 
 Table~\ref{tab:constraints} gives the constraints that OWL~2 expresses
-exactly, all in $\Oc$. A constraint is \emph{exact} when, for every closed
-$G$, $\IG$ satisfies the axioms iff the population read from $\IG$
+exactly, all in $\Oc$. A constraint is \emph{exact} when, for every graph
+$G$ that conforms to the typing shapes (domains, ranges, subtype links,
+keys), $\IG$ satisfies the axioms iff the population read from $G$
 (Section~\ref{sec:correspondence}) satisfies the constraint's formula in
-\texttt{fbm-logic.tex}, Section~10. For a role $r$ of a binary $f$ write
+\texttt{fbm-logic.tex}, Section~10. Each row has its shape in
+Table~\ref{tab:shapes}, or will have one in a later stage of the export. For a role $r$ of a binary $f$ write
 $\exists r$ for $\exists p_f$ when $r$ is the role $p_f$ goes from, and
 $\exists p_f^{-}$ (with $\ax{ObjectInverseOf}$) when it is the other,
 which needs $p_f$ to be an object property; for a role $i$ of a reified
@@ -474,7 +454,7 @@ ring: (locally) reflexive & $\ax{SubClassOf}(\exists p_f\
   \ax{ObjectHasSelf}(p_f))$ \\
 \bottomrule
 \end{tabularx}
-\caption{Constraints that OWL~2 expresses exactly under model checking.}
+\caption{Constraints that OWL~2 expresses exactly on valid graphs.}
 \label{tab:constraints}
 \end{table}
 
@@ -485,15 +465,78 @@ simple once it is transitive or the superproperty of a chain or of a
 non-simple property\unverified\ (the restrictions of
 \cite[Section~11]{owl2syntax}, not rechecked here). A transitive ring
 constraint together with any of these on the same fact type would make
-$\Ont(S)$ an OWL~2 Full ontology. The export then moves the transitive
-constraint to $\Res$. Since validity is model checking, moving a
-constraint between $\Oc$ and $\Res$ changes nothing.
+$\Ont(S)$ an OWL~2 Full ontology. The export then leaves the transitive
+constraint out of $\Oc$ and writes it in the shapes only. Since validity
+is defined by the shapes, this changes nothing.
 
-\subsection{The residual constraints}
+\subsection{The shapes graph}
+\label{sec:shapes}
 
-What Table~\ref{tab:constraints} does not cover goes to $\Res$:
+Table~\ref{tab:shapes} gives the shapes of $\Sh(S)$ for the vocabulary and
+for the constraints that the export writes so far (FreeFBM's stage~1:
+entity and value types, subtype links, fact types, uniqueness and
+mandatory roles). Each class $C$ has a node shape with
+$\iri{sh:targetClass}~C$; ``on $C$'' below means a constraint of that
+shape, and a property shape on it is $\iri{sh:property}~[\iri{sh:path}~q
+\ldots]$ with $q$ a property or $[\iri{sh:inversePath}~p]$. The SPARQL
+queries compare literals with SPARQL's \texttt{=}, which compares values,
+so value-equal spellings count as equal.
 
-\begin{center}
+\begin{table}[ht]
+\footnotesize\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.3\textwidth} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{FBM} & \textbf{Shape in $\Sh(S)$} \\
+\midrule
+root class $R$ & on $R$: $\iri{sh:closed}~\texttt{true}$,
+  $\iri{sh:ignoredProperties}~(\iri{rdf:type})$, a property shape for
+  every property whose domain is in $R$'s hierarchy \\
+roots $R_1..R_k$ & a SPARQL constraint on $R_1..R_k$: no node is an
+  instance of two of them \\
+subtype link $A \sqsubseteq B$ & on $A$: $\iri{sh:class}~B$ (every
+  instance states its supertypes) \\
+unary $f$ of $E$ & on $U_f$: $\iri{sh:class}~E$ \\
+property $p$ from $A$ to $B$ & $\iri{sh:targetSubjectsOf}~p$,
+  $\iri{sh:class}~A$; on $A$: $[\iri{sh:path}~p;\ \iri{sh:class}~B]$, or
+  $\iri{sh:datatype}$ of $V$'s sort for a value type $B = V$
+  ($\iri{sh:nodeKind}~\iri{sh:Literal}$ if it has none) \\
+role $i$ of a reified $f$ & $\iri{sh:targetSubjectsOf}~\rho_{f,i}$,
+  $\iri{sh:class}~R_f$; on $R_f$: $[\iri{sh:path}~\rho_{f,i}$, range as
+  above, $\iri{sh:minCount}~1$, $\iri{sh:maxCount}~1]$ \\
+key over $q_1..q_m$ of $C$ (preferred identifier, alternate key,
+  uniqueness over several roles of a reified $f$, all-roles key of $R_f$,
+  uniqueness of a data property's value) & a SPARQL constraint on $C$: no
+  other node of $C$ shares a value of every $q_j$ \\
+uniqueness on the role $p$ goes from & on its player:
+  $[\iri{sh:path}~p;\ \iri{sh:maxCount}~1]$ \\
+uniqueness on the other role, $p$ an object property & on its player:
+  $[\iri{sh:path}~[\iri{sh:inversePath}~p];\ \iri{sh:maxCount}~1]$ \\
+mandatory role $r$ of an entity type $A$ & on $A$: $[\iri{sh:path}~q;\
+  \iri{sh:minCount}~1]$, $q$ the path from $A$ through $r$ (for a reified
+  role $[\iri{sh:inversePath}~\rho_{f,i}]$); for a unary, $\iri{sh:class}~U_f$ \\
+mandatory role $r$ of a value type $V$ & $\iri{sh:targetObjectsOf}$ the
+  properties into $V$; $[\iri{sh:path}~[\iri{sh:inversePath}~q];\
+  \iri{sh:minCount}~1]$, $q$ the property of $r$ \\
+preferred identifier of $E$ over $q_1..q_m$ & the key, and on $E$ each
+  $[\iri{sh:path}~q_j;\ \iri{sh:minCount}~1;\ \iri{sh:maxCount}~1]$ \\
+\bottomrule
+\end{tabularx}
+\caption{The shapes graph $\Sh(S)$ for the vocabulary, uniqueness and
+mandatory roles.}
+\label{tab:shapes}
+\end{table}
+
+The mandatory role of a value type shows why the shapes are not just the
+OWL axioms read in a closed world: OWL cannot say it, as values are never
+subjects, but under (F3) the population of $V$ is the set of values at
+roles $V$ plays, which $\iri{sh:targetObjectsOf}$ reaches.
+
+\subsection{Constraints OWL cannot express}
+
+What Table~\ref{tab:constraints} does not cover is in the shapes graph
+only (Table~\ref{tab:residual}).
+
+\begin{table}[ht]
 \small
 \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.38\textwidth} >{\raggedright\arraybackslash}X}
 \toprule
@@ -518,17 +561,17 @@ deontic constraints & not part of validity; SHACL shapes with
   \iri{sh:severity sh:Warning} \\
 \bottomrule
 \end{tabularx}
-\end{center}
+\caption{Constraints in the shapes graph only.}
+\label{tab:residual}
+\end{table}
 
-$\Res$ is primarily a set of \FBM\ formulas over the exported vocabulary,
-which FreeFBM evaluates on the population read from $\IG$ with the
-evaluator it already has. SHACL-SPARQL constraints (a \texttt{SELECT}
-query returning the violations, as \texttt{formulaSql.js} writes SQL) are a
-second serialisation for tools outside FreeFBM. They run on $G$ itself,
-without $\keq_G$ or the subtype closure, so they agree with $\IG$ only on
-\emph{canonical} graphs: graphs with one IRI per object and all supertype
-triples stated. The population export of Section~\ref{sec:correspondence}
-writes canonical graphs.
+FreeFBM keeps them as \FBM\ formulas and evaluates them on the population
+read from $G$ with the evaluator it already has. The SHACL-SPARQL
+constraint (a \texttt{SELECT} query returning the violations, as
+\texttt{formulaSql.js} writes SQL) is their serialisation for tools
+outside FreeFBM. Since a valid graph states all its types and has one
+node per object, the queries run on $G$ as it is: no subtype closure or
+merging of nodes is needed for them to agree with the formulas.
 
 \subsection{Datatypes}
 \label{sec:datatypes}
@@ -542,19 +585,19 @@ Each sort of \FBM\ gets an OWL datatype: \texttt{integer}
 \begin{enumerate}
   \item \texttt{date}, \texttt{time}, the partial dates and the durations
     have no datatype in the OWL~2 datatype map, so an OWL~2 DL ontology
-    cannot use them \cite[Section~4]{owl2syntax}. Options: write
-    \iri{xsd:date} anyway and accept OWL~2 Full (RDF-Based Semantics),
-    or declare $D_V$ as \iri{rdfs:Literal} in OWL and check the lexical
-    form with SHACL \iri{sh:datatype}. The second keeps the ontology in
-    OWL~2 DL and puts the check in $\Res$.
+    cannot use them \cite[Section~4]{owl2syntax}. The export declares
+    $D_V$ as \iri{rdfs:Literal} in OWL and checks the datatype with
+    $\iri{sh:datatype}~\iri{xsd:date}$ (etc.) in the shapes, which keeps
+    the ontology in OWL~2 DL. (Writing \iri{xsd:date} in OWL anyway would
+    make it OWL~2 Full.)
   \item \FBM\ widens numbers ($\texttt{integer} \sqsubseteq
     \texttt{decimal} \sqsubseteq \texttt{float}$); in OWL~2,
     \iri{xsd:double}'s value space is disjoint from \iri{owl:real}'s,
     which contains the decimals\unverified. Comparisons across these sorts
-    are in $\Res$ anyway (value comparisons), so only value ranges are
+    are in the shapes only anyway (value comparisons), so only value ranges are
     affected: a range over a float value type must be written with
     \iri{xsd:double} literals.
-  \item Value-equal literals of one datatype are one value in $\IG$ and in a
+  \item Value-equal literals of one datatype are one value in a
     population (\texttt{"01"\textasciicircum\textasciicircum xsd:integer}
     and \texttt{"1"\textasciicircum\textasciicircum xsd:integer}), so this
     is a matter of $\equiv$ only.
@@ -568,7 +611,7 @@ holds values of its own as a class of individuals with one data property
 holding the value; this changes how every role of $V$ is written and is
 not proposed. Under (F3), two value types with the same datatype share
 values in OWL but not in \FBM; that is harmless because each role property
-has one range, so the population read from $\IG$ puts each value in the
+has one range, so the population read from $G$ puts each value in the
 right type.
 \end{remark}
 
@@ -583,9 +626,9 @@ reasonable:
     for it, constraints that mention it are unfolded through its rule into
     constraints over stored elements as Generate tables does
     (\texttt{unfoldDerived}), and those go to $\Oc$ when
-    Table~\ref{tab:constraints} covers them, else to $\Res$.
+    Table~\ref{tab:constraints} covers them, and in any case to the shapes.
   \item \emph{Materialised}: the symbol is exported, the graph holds its
-    population, and the derivation rule is a constraint in $\Res$ (both
+    population, and the derivation rule is a SHACL-SPARQL constraint (both
     directions for a fully derived element, $\Leftarrow$ for a semi-derived
     one). Where the rule is a class expression the export may also write
     it in $\Oc$: a derived subtype $D$ with rule $\varphi$ as
@@ -600,12 +643,11 @@ part, and Conjecture~\ref{conj:bijection} is stated for those.
 \section{The correspondence}
 \label{sec:correspondence}
 
-\paragraph{From graphs to populations.} For a closed $G$ with $\IG \models
-\Oc$, $\popOf(G)$ is the population with
+\paragraph{From graphs to populations.} For a valid $G$, $\popOf(G)$ is
+the population with
 \begin{itemize}
   \item $\pop(T) = T^{\IG}$ for an entity type $T$, each element replaced by
-    its reference values (unique by the functional, mandatory identifying
-    properties and (F1));
+    its reference values (unique by the identifier's counts and (F1));
   \item $\pop(f) = \{(o) \mid o \in U_f^{\IG}\}$ for a unary,
     $\{(o, o') \mid (o, o') \in p_f^{\IG}\}$ (in role order) for a binary
     written as a property, and $\{(\rho_{f,1}(o), \ldots,
@@ -626,14 +668,14 @@ its type triple and role triples. $\graphOf(\pop)$ is canonical.
 
 \begin{conjecture}\label{conj:bijection}
 Under (F1)--(F3), for every schema $S$ in the fragment and its export
-$(\Ont(S), \Res)$:
+$(\Ont(S), \Sh(S))$:
 \begin{enumerate}
   \item for every legal $\pop$, $\graphOf(\pop)$ is valid and
     $\popOf(\graphOf(\pop)) = \pop$;
   \item for every valid $G$, $\popOf(G)$ is legal and $\graphOf(\popOf(G))
     \equiv G$.
 \end{enumerate}
-Hence $\popOf$ induces a bijection between $\Valid(\Ont(S), \Res)/{\equiv}$
+Hence $\popOf$ induces a bijection between $\Valid(S)/{\equiv}$
 and $\Legal(S)$, and $\graphOf$ picks a canonical representative of each
 class.
 \end{conjecture}
@@ -641,55 +683,58 @@ class.
 \begin{proof}[Proof sketch]
 Four lemmas.
 
-\emph{(a) Identity.} In $\graphOf(\pop)$, $\keq$ is the identity: two
-minted IRIs are key-equivalent iff they carry the same reference values
-(induction along the acyclic identification graph, (F1)), iff they are
-equal ($\mint$ is injective). Conversely in a valid $G$, distinct elements
-of $\IG$ have distinct reference values: equal ones would have been merged
-by $\keq_G$ (Definition~\ref{def:keq}, again by induction, which needs
-the identifying properties functional and mandatory, both in $\Oc$).
+\emph{(a) Identity.} In $\graphOf(\pop)$ two minted IRIs of one root
+type carry the same reference values iff they are equal ($\mint$ is
+injective), so the key shapes hold. Conversely in a valid $G$, distinct
+nodes of one root type have distinct reference values: by induction along
+the acyclic identification graph (F1), using the key shape of the
+preferred identifier at each step (two nodes that share the IRIs or
+values of every identifying property are reported) and its counts (each
+identifying property has exactly one value).
 
-\emph{(b) Typing.} In a valid $G$ every element of $\IG$ is in exactly one
-root class (the closed-world axiom over \iri{owl:Thing} and the
-disjointness of roots), every property value has the declared domain and
-range, and every reified node has exactly one value per role. So
-$\popOf(G)$ is a population: every fact is a tuple of instances of the
-roles' players.
+\emph{(b) Typing.} In a valid $G$ every node with a type of $\Ont(S)$ is in
+exactly one root class (the subtype shapes and the root disjointness
+shape), every property value has the declared domain and range (the
+property shapes), every node of a type has only the properties of its
+root's hierarchy (closed shapes), and every reified node has exactly one
+value per role. So $\popOf(G)$ is a population: every fact is a tuple of
+instances of the roles' players.
 
-\emph{(c) Constraints.} For each row of Table~\ref{tab:constraints}:
-$\IG \models$ the axioms iff $\popOf(G) \models$ the constraint's \FBM\
-formula. This is a comparison, row by row, of the Direct Semantics
-conditions \cite{owl2ds} with the formulas of \texttt{fbm-logic.tex},
-Section~10, using (a) (distinct elements are distinct objects, so counts
-and $\ax{HasKey}$ read as uniqueness agree) and (b). For $\Res$ it holds by
-definition. Implicit constraints (typing, subtype links, preferred
-identifiers, participation) are covered by Table~\ref{tab:vocab} and the
+\emph{(c) Constraints.} For each row of Tables~\ref{tab:constraints}
+and~\ref{tab:shapes}: $G$ conforms to the shapes iff $\popOf(G) \models$
+the constraint's \FBM\ formula. This is a comparison, row by row, of the
+SHACL validation conditions \cite{shacl} with the formulas of
+\texttt{fbm-logic.tex}, Section~10, using (a) (distinct nodes are distinct
+objects, so counts and keys read as uniqueness agree) and (b). For the
+SHACL-SPARQL constraints it holds by construction of the queries from the
+formulas. Implicit constraints (typing, subtype links, preferred
+identifiers, participation) are covered by Table~\ref{tab:shapes} and the
 participation row.
 
 \emph{(d) Round trips.} $\popOf(\graphOf(\pop)) = \pop$ by construction
-and (a). For a valid $G$, $\mathcal{I}_{\graphOf(\popOf(G))}$ and $\IG$
-are isomorphic by $[x] \mapsto \mint(\text{reference values of } [x])$,
-which is a bijection by (a) and preserves classes, properties and values by
-the definitions of $\popOf$ and $\graphOf$.
+and (a). For a valid $G$, $G|_S$ and $\graphOf(\popOf(G))$ are isomorphic
+by $x \mapsto \mint(\text{root type and reference values of } x)$, which is
+a bijection by (a) and preserves types, properties and values by the
+definitions of $\popOf$ and $\graphOf$ (every type is stated in both).
 
 Then 1 follows from (a), (c) and (d), and 2 from (b), (c) and (d).
 \end{proof}
 
 The proof sketch is short because the hard work is in the choice of
-validity: once $\keq_G$ gives FBM's identity and model checking gives
+validity: once the key shapes give FBM's identity and SHACL's counts give
 FBM's closed world, the export is a change of notation. What it leaves to
 check is (c) for every row, in particular the frequency rows (qualified
 cardinalities over inverse role properties count facts, which needs the
 all-roles key of reified facts) and the data property rows, and that the
 tables cover every construct FreeFBM has. Subtypes with an identifier of
 their own (FreeFBM's \texttt{subtypeMappings}) need a second
-$\ax{HasKey}$ on the subtype in $\Os$; Lemma~(a) then needs the two keys to
-agree, which the functional identifying properties of both enforce as in
-Proposition~\ref{prop:altkeys}, but this is not checked\unverified.
+$\ax{HasKey}$ on the subtype in $\Os$; under the shapes both keys are
+checked on one node, so Lemma~(a) holds with either, but the reading of
+reference values then has to pick one\unverified.
 
 \paragraph{Without reference schemes.} If (F1) is dropped for an entity
-type $E$, nothing generates $\keq$ on $E$, so distinct IRIs are distinct
-objects: a unique name assumption for $E$, which the export can state as
+type $E$, no key shape applies to $E$, so distinct IRIs are distinct
+objects: a unique name assumption for $E$, which OWL could state as
 $\ax{DifferentIndividuals}$ only per graph. The populations of $E$ are then
 abstract, and the conjecture holds with ``$\popOf(\graphOf(\pop)) =
 \pop$'' weakened to ``isomorphic''.
@@ -698,88 +743,48 @@ abstract, and the conjecture holds with ``$\popOf(\graphOf(\pop)) =
 \section{Import}
 \label{sec:import}
 
-The import reads an OWL~2 ontology $\Ont$, possibly with individuals, as
-an FBM schema $\mathit{imp}(\Ont)$ with a sample population and an import
-log. It rests on the same validity notion as the export
-(Section~\ref{sec:validity}), so that on the export's image it is the
-export's inverse. Outside that image it has to decide what each axiom is
-for, since an ontology written for OWL's open world uses axioms to
-\emph{infer} facts, which validity reads them as \emph{checking}.
+The import reads an OWL~2 ontology $\Ont$, a SHACL shapes graph $\Sh$, or
+both (a shapes graph that imports an ontology), possibly with
+individuals, as an FBM schema $\mathit{imp}(\Ont, \Sh)$ with a sample
+population and an import log. On the export's image it is the export's
+inverse. Outside that image it reads what it is given \emph{at face
+value}: it does not simulate OWL's open world with a reasoner, and it
+tells the user that the ORM2 schema is a closed, finite reading of
+something that is more open.
 
-\subsection{Two readings of one axiom}
+\subsection{Face value}
+\label{sec:facevalue}
 
-Under the Direct Semantics, the axiom
-\[\ax{ObjectPropertyDomain}(p\ C)\]
-lets a
-reasoner conclude that every subject of $p$ is a $C$; under
-Definition~\ref{def:valid} it rejects a graph in which a subject of $p$ is
-not a $C$. An ontology that leaves type triples off its individuals
-because a domain axiom supplies them is fine under the first reading and
-invalid under the second. The same holds for $\ax{SubClassOf}$ into class
-expressions, property hierarchies, chains, transitivity, and for
-$\ax{HasKey}$ and functionality, which infer \iri{owl:sameAs}. The import
-resolves this in two ways:
-\begin{enumerate}
-  \item it \emph{classifies} first: the individuals of $\Ont$ are replaced
-    by their materialisation, so the sample population holds what the
-    ontology meant, and the axioms then hold of it as constraints
-    (Section~\ref{sec:classify});
-  \item it reads axioms whose purpose is clearly to define, not to
-    restrict, as derivation rules rather than constraints
-    (Section~\ref{sec:rules}).
-\end{enumerate}
-Future data checked against $\mathit{imp}(\Ont)$ is then read under
-validity: it must state what the ontology's reasoner would have added,
-or the user must have chosen to keep the corresponding axioms as rules.
+Under the Direct Semantics, the axiom $\ax{ObjectPropertyDomain}(p\ C)$
+lets a reasoner conclude that every subject of $p$ is a $C$; in an FBM
+schema, $p$ becomes a fact type one of whose roles $C$ plays, and a
+population in which a subject of $p$ is not a $C$ is not a population at
+all. The same holds for $\ax{SubClassOf}$ into class expressions, property
+hierarchies, chains, transitivity, and for $\ax{HasKey}$ and functionality,
+which infer \iri{owl:sameAs}. Earlier drafts closed this gap by
+classifying the ontology first (materialising what it entails). The
+import now reads each axiom as the FBM element or constraint it looks like
+(Sections~\ref{sec:importvocab}--\ref{sec:shaclimport}), and computes only
+the class hierarchy, as follows: the named classes and the subsumptions
+between them that are stated, or that follow from stated
+$\ax{SubClassOf}$, $\ax{EquivalentClasses}$ and $\ax{DisjointUnion}$
+axioms between named classes by transitivity. No reasoner is needed, and
+the schema the user sees has the shape of the ontology.
 
-\subsection{Classification}
-\label{sec:classify}
-
-Let $A$ be the assertions of $\Ont$ (the ABox) and $T$ the rest. If $T
-\cup A$ is inconsistent, the import stops with the reasoner's explanation.
-Otherwise the \emph{materialisation} $A^{\ast}$ is the set of class,
-object and data property assertions over the named individuals and the
-literals of $\Ont$ that $T \cup A$ entails, together with the
-\iri{owl:sameAs} classes it entails. $A^{\ast}$ is finite: it ranges over
-the finitely many named individuals, and an entailed data assertion
-$p(a, v)$ needs $v$ to be fixed by the ontology (a literal of $\Ont$, a
-$\ax{DataHasValue}$)\unverified. Individuals in one \iri{owl:sameAs}
-class are merged into one IRI, and the classified class hierarchy of $T$
-(subsumptions between named classes) is computed in the same pass.
-
-\begin{proposition}[Classification is harmless on valid graphs]\label{prop:classify}
-Let $G$ be valid for $(\Ont(S), \Res)$ and let $A^{\ast}$ be the
-materialisation of $G$ under $\Ont(S)$. Then, modulo the merging of
-$\keq_G$-classes, $A^{\ast}$ consists exactly of the class and property
-assertions true in $\IG$.
-\end{proposition}
-
-\begin{proof}
-$\IG$ is a model of $\Os \cup \Oc$ that satisfies $G$, so every entailed
-assertion holds in $\IG$; and every assertion true in $\IG$ is entailed,
-as it is in $G$ up to the subtype closure and $\keq_G$, both of which
-$\Os$ entails. An entailed \iri{owl:sameAs} holds in $\IG$, hence is
-within $\keq_G$; conversely $\keq_G$ is entailed by the $\ax{HasKey}$
-axioms of $\Os$.
-\end{proof}
-
-So on the export's image classification changes nothing, and in general it
-only adds what any model must have. An implementation needs a reasoner.
-A complete OWL~2 DL reasoner is not available in JavaScript as far as we
-know\unverified; the OWL~2 RL rules~\cite{owl2profiles} are sound for
-OWL~2 DL entailment of assertions and easily run in FreeFBM, and the
-proof above holds for them too (they derive the subtype closure, the
-domain and range types, and \iri{owl:sameAs} from keys and functional
-properties). The log then says that entailments outside OWL~2 RL were not
-used.
+The import log, and a note on the first diagram, says once:
+\emph{This schema is a closed, finite reading of an open ontology: a
+population of it holds only the facts it states, and its constraints are
+checked, not used to infer missing facts.} Axioms that such a reading
+cannot keep (Section~\ref{sec:rules}) are listed.
 
 \subsection{Vocabulary}
+\label{sec:importvocab}
 
-The vocabulary of $\mathit{imp}(\Ont)$ is read by inverting
+The vocabulary of $\mathit{imp}(\Ont, \Sh)$ is read by inverting
 Table~\ref{tab:vocab}:
 \begin{itemize}
-  \item a named class becomes an entity type, and the classified hierarchy,
-    transitively reduced, its subtype links; equivalent named classes
+  \item a named class becomes an entity type, and the class hierarchy of
+    Section~\ref{sec:facevalue}, transitively reduced, its subtype links; equivalent named classes
     become one type, the other names kept as aliases in the log;
   \item a class whose instances carry two or more functional, mandatory
     properties covered by one $\ax{HasKey}$, and that is the domain of no
@@ -806,9 +811,11 @@ between a subtype and a unary; it is read as a subtype, which FreeFBM's
 subtype $\leftrightarrow$ unary transformation can turn round.
 
 \paragraph{Missing domains and ranges.} The domain of a property $p$ is
-the most specific named class $C$ with $T \models \exists p \sqsubseteq C$.
-When that is \iri{owl:Thing} it is the least common named superclass of
-the types of $p$'s subjects in $A^{\ast}$; when there are none, or their
+its stated domain (with several, the most specific in the hierarchy; a
+shape's $\iri{sh:targetSubjectsOf}~p$ with $\iri{sh:class}$, or a node
+shape with a property shape for $p$, counts as one). Without one, it is
+the least common named superclass of the stated types of $p$'s subjects
+among the individuals; when there are none, or their
 only common superclass is \iri{owl:Thing}, it is a new entity type
 \emph{Thing}, the root of every type that has no named superclass, with
 a log entry. A union class expression as domain gets a new supertype of
@@ -841,8 +848,8 @@ variable, $\ax{ObjectMinCardinality}(n\ p\ C)$ becomes $\exists^{\ge n} y\,
 (p(x, y) \wedge C(y))$, $\ax{ObjectHasSelf}(p)$ becomes $p(x, x)$,
 $\ax{SubObjectPropertyOf}(\ax{ObjectPropertyChain}(p\ q)\ r)$ becomes
 $\forall x\, y\, z\, (p(x, y) \wedge q(y, z) \to r(x, z))$, and
-transitivity a first-order axiom of the same shape. Under model checking a
-constraint needs no transitive closure: a transitive property is checked
+transitivity a first-order axiom of the same shape. Read as a constraint,
+transitivity needs no transitive closure: a transitive property is checked
 to be closed, not closed by the check. The result is either a formula
 constraint, or one of the shapes $\mathit{asGraphical}$ already
 recognises (subset, equality, exclusion, frequency, inclusive- and
@@ -853,7 +860,7 @@ constraints that the data must already meet:
 \begin{itemize}
   \item $\ax{EquivalentClasses}(C\ \varphi)$ with $\varphi$ a class
     expression: $C$ becomes a fully derived subtype with rule $\varphi$
-    (its asserted members are then computed, and agree with $A^{\ast}$);
+    (its members are then computed rather than stated);
   \item property chains and transitivity: $r$ becomes a semi-derived fact
     type whose rule is the chain, or for a transitive $r$ the closure
     $[\TC_{x,y}\, r_0(x, y)](s, t)$ of its asserted part $r_0$;
@@ -861,9 +868,9 @@ constraints that the data must already meet:
     constraints.
 \end{itemize}
 The import's default is the list above, and the import dialog shows it per
-axiom so the user can switch an axiom between constraint and rule. Since
-$A^{\ast}$ is already closed under all axioms, the sample population is
-legal either way.
+axiom so the user can switch an axiom between constraint and rule. These
+are the only places where the import keeps something of OWL's inference,
+and it does so as FBM derivation rules, which the user sees as such.
 
 \paragraph{What has no place.} Nominals ($\ax{ObjectOneOf}$, $\ax{ObjectHasValue}$)
 name individuals, and \FBM\ has constants only for data values; a nominal
@@ -878,54 +885,97 @@ individuals in the ABox get fresh IRIs. Datatypes outside OWL~2 DL's map
 import note on the element it concerns (severity \emph{changed} or
 \emph{rewritten}, as for NORMA files) and a line in the import log.
 
+\subsection{Shapes graphs}
+\label{sec:shaclimport}
+
+A shapes graph is the easier case, since shapes already read as
+closed-world constraints. The import inverts Table~\ref{tab:shapes}:
+\begin{itemize}
+  \item a node shape with $\iri{sh:targetClass}~C$ (or a class that is
+    itself a $\iri{sh:NodeShape}$) gives the entity type $C$;
+    $\iri{sh:class}~B$ on it a subtype link $C \sqsubseteq B$ when $B$ is
+    also a target class, else a subset constraint into the unary $B$;
+  \item a property shape $[\iri{sh:path}~p]$ on $C$ gives a fact type of
+    $C$ and the player its $\iri{sh:class}$ or $\iri{sh:datatype}$ names
+    (a value type named after $p$, as for data properties); an
+    $\iri{sh:inversePath}$ gives the same fact type seen from the other
+    role;
+  \item $\iri{sh:minCount}~1$ gives a mandatory role, $\iri{sh:maxCount}~1$
+    uniqueness on the role, other counts a frequency on it;
+    $\iri{sh:in}$, $\iri{sh:minInclusive}$ and the like value ranges;
+    $\iri{sh:lessThan}$, $\iri{sh:equals}$ and $\iri{sh:disjoint}$ value
+    comparisons, equality and exclusion; $\iri{sh:closed}$ nothing, since
+    a schema is closed anyway;
+  \item a SHACL-SPARQL constraint whose query has the shape the export
+    writes for keys becomes an external uniqueness constraint (a preferred
+    identifier when its properties have counts 1..1); other queries become
+    formula constraints where the CHECK reader of the DDL import can read
+    them (its subqueries are SPARQL's graph patterns), else a note;
+  \item $\iri{sh:or}$, $\iri{sh:and}$, $\iri{sh:not}$, $\iri{sh:xone}$ and
+    $\iri{sh:node}$ give formula constraints by the same standard
+    translation as class expressions; deactivated shapes are left out,
+    and shapes of severity $\iri{sh:Warning}$ or $\iri{sh:Info}$ give
+    deontic constraints.
+\end{itemize}
+With both an ontology and shapes, the ontology gives the vocabulary, the
+hierarchy and the readings, the shapes the constraints, and an axiom and a
+shape that say the same (a functional property and its
+$\iri{sh:maxCount}~1$) give one constraint; a datatype that the ontology
+declares as \iri{rdfs:Literal} takes the $\iri{sh:datatype}$ of the
+shapes (the export's dates).
+
 \subsection{The sample population}
 
-The population is $\popOf(A^{\ast})$ (Section~\ref{sec:correspondence})
-over $\mathit{imp}(\Ont)$, capped as the DDL import caps sample rows. It
-is legal for every constraint taken from $T$, because $A^{\ast}$ is closed
-under $T$'s consequences for named individuals, except where $\Ont$
-relies on unnamed individuals: a mandatory role that $T$ entails but
-$A$ does not fill (``every person has a mother'', with no mother named) is
-a violation in the population, which population validation reports as
-usual. That is the closed-world reading working as intended.
+The population is $\popOf$ of the individuals of $\Ont$ (and of a data
+graph given with it) over $\mathit{imp}(\Ont, \Sh)$, as they are stated,
+capped as the DDL import caps sample rows. The import adds only the types
+that the stated subclass links, domains and ranges give (the RDFS reading
+of the individuals), each addition logged; it does not merge individuals
+that keys or functional properties would make equal, nor invent the values
+that mandatory roles would ask for. Where the ontology relies on such
+inference, or on unnamed individuals (``every person has a mother'', with
+no mother named), the population breaks a constraint, which population
+validation reports as usual. That is the closed reading working as
+intended, and the import log's notice explains it.
 
 \subsection{Guarantees}
 
-Call $\Phi$ the ontologies in which every axiom is the image of a row of
-Tables~\ref{tab:vocab} and~\ref{tab:constraints}, every property has a
-domain and range, and every root class has a $\ax{HasKey}$ over functional
-mandatory properties; with the export's annotations, $\Ont(S) \in \Phi$
+Call $\Phi$ the pairs $(\Ont, \Sh)$ in which every axiom of $\Ont$ is the
+image of a row of Tables~\ref{tab:vocab} and~\ref{tab:constraints}, every
+shape of $\Sh$ the image of a row of Table~\ref{tab:shapes} or a
+SHACL-SPARQL constraint written from an \FBM\ formula, every property has
+a domain and range, and every root class has a key whose properties have
+counts 1..1; with the export's annotations, $(\Ont(S), \Sh(S)) \in \Phi$
 for $S$ in the fragment.
 
 \begin{conjecture}\label{conj:import}
 \begin{enumerate}
-  \item For $S$ in the fragment, $\mathit{imp}(\Ont(S)) = S$ up to names
-    of IRIs, diagrams and the residual constraints, which return as formula
-    constraints with the same formulas; and for valid $G$, the population
-    imported with $\Ont(S) \cup G$ is $\popOf(G)$.
-  \item For $\Ont \in \Phi$, $\Ont(\mathit{imp}(\Ont))$ equals $\Ont$ up to
-    normalisation and names.
-  \item (Soundness, any $\Ont$.) If $G$ is valid for the export of
-    $\mathit{imp}(\Ont)$ with all axioms kept as constraints, then $\IG$ is
-    a model of $\Ont$ apart from the axioms the log lists as left out; in
-    particular $\Ont \cup G$ is consistent.
+  \item For $S$ in the fragment, $\mathit{imp}(\Ont(S), \Sh(S)) = S$ up to
+    names of IRIs and diagrams, the constraints OWL cannot express
+    returning as formula constraints with the same formulas; and for valid
+    $G$, the population imported with $G$ is $\popOf(G)$.
+  \item For $(\Ont, \Sh) \in \Phi$, the export of $\mathit{imp}(\Ont,
+    \Sh)$ equals $(\Ont, \Sh)$ up to normalisation and names.
+  \item (Soundness, any $\Ont$ and $\Sh$.) If $G$ is valid for the export
+    of $\mathit{imp}(\Ont, \Sh)$, then $G$ conforms to $\Sh$ and $\IG$ is a
+    model of $\Ont$, apart from the axioms and shapes the log lists as left
+    out; in particular $\Ont \cup G$ is consistent.
 \end{enumerate}
 \end{conjecture}
 
-Part~1 follows from Proposition~\ref{prop:classify} and
-Conjecture~\ref{conj:bijection}, part~2 from reading the tables backwards,
-and part~3 from the standard translation being equivalent on every
-interpretation, $\IG$ among them. The converse of part~3 fails, by design:
-a graph consistent with $\Ont$ is valid only if it is itself a model, which
-is the closed-world reading of Section~\ref{sec:validity}. The import
-therefore commits the user to that reading, and the import log says so
-once.
+Part~1 follows from Conjecture~\ref{conj:bijection} and from reading the
+tables backwards, part~2 likewise, and part~3 from
+Proposition~\ref{prop:models} and from the standard translation being
+equivalent on every interpretation, $\IG$ among them. The converse of
+part~3 fails, by design: a graph consistent with $\Ont$ is valid only if
+it is itself a model and states what a reasoner would have inferred. That
+is the closed reading the import's notice announces.
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{What OWL reasoning still gives}
 
 Validity does not use an OWL reasoner, so it is fair to ask what the OWL
-form is for.
+ontology is for.
 \begin{enumerate}
   \item \emph{Interchange.} The ontology documents the schema in a standard
     vocabulary that other tools read; the population as a canonical graph
@@ -934,8 +984,8 @@ form is for.
     under OWL's open world, the axioms entail what the schema guarantees:
     from the mandatory and key axioms a reasoner infers missing types,
     identities and existence of values. This is the intended reading of
-    OWL, and the reason not to put the closed-world conditions into the
-    ontology itself.
+    OWL, and the reason why the closed-world conditions are in the shapes
+    and not in the ontology.
   \item \emph{Schema checks.} Class satisfiability in $\Ont(S)$ is a
     sufficient test that a type of $S$ can be populated only in the
     unrestricted sense: OWL~2 DL (SROIQ) does not have the finite model
@@ -974,9 +1024,9 @@ that fits FBM closely:
 \end{itemize}
 The bundle closure is, as far as we know, a generated disjointness of
 concepts not related by specialisation\unverified; that gives the root
-disjointness of Table~\ref{tab:vocab} for free, but not the closed
-vocabulary or model checking of Section~\ref{sec:validity}, which an OML
-export would still state outside OML. OML's restriction of relation
+disjointness of Table~\ref{tab:vocab} for free, but not the counts and
+keys of Section~\ref{sec:validity}, which an OML export would still state
+in SHACL beside it. OML's restriction of relation
 entities to binary relations means FBM's $n$-ary fact types are concepts,
 as in the OWL export. A FreeFBM OML writer could share the translation of
 Section~\ref{sec:translation} and differ only in syntax.
@@ -984,49 +1034,46 @@ Section~\ref{sec:translation} and differ only in syntax.
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Implementation in FreeFBM}
 
-A possible plan, in the order of the workbench's other exports:
+The plan, in the order of the workbench's other exports:
 \begin{enumerate}
-  \item \texttt{src/export/owl.js}: $\Ont(S)$ in Turtle (or OWL functional
-    syntax), with $\Os$ and $\Oc$ marked by an annotation, $\Res$ as
-    annotations holding the \FBM\ formulas (as the NORMA export keeps
-    informal rules), and a SHACL shapes graph for closed shapes, value
-    comparisons, deontic warnings and the SPARQL-expressible residuals.
-    The constraint entries come from \texttt{formalise}, as for the
-    Constraints tab and \texttt{formulaSql.js}.
+  \item \texttt{src/export/owl.js} (stage~1, done): $\Ont(S)$ in Turtle,
+    with $\Os$ marked by an axiom annotation, and beside it $\Sh(S)$ as
+    \texttt{<name>.shacl.ttl} for Table~\ref{tab:shapes}; File \textrightarrow{}
+    Export OWL ontology and SHACL shapes.
+  \item The other rows of Table~\ref{tab:constraints} in both files, and
+    the constraints OWL cannot express as SHACL-SPARQL, written from the
+    constraint entries of \texttt{formalise} as \texttt{formulaSql.js}
+    writes SQL; deontic constraints as shapes of severity
+    $\iri{sh:Warning}$.
   \item The population as the canonical graph $\graphOf(\pop)$.
-  \item An RDF import that reads a graph against an exported ontology:
-    closedness, $\keq_G$, $\IG$, $\popOf(G)$, then FreeFBM's population
-    validation (\texttt{resultIssues}) for $\Oc$ and $\Res$ at once, since
-    by Conjecture~\ref{conj:bijection} they are the schema's constraints.
-  \item \texttt{src/import/owl.js}: the ontology import of
-    Section~\ref{sec:import} (Turtle and RDF/XML through an RDF parser, OWL
-    functional syntax through a small parser of our own), OWL~2 RL
-    materialisation, the constraint-or-rule choice in an import dialog,
-    and import notes and the import log as for NORMA files.
+  \item An RDF import that reads a graph against an exported schema:
+    $\popOf(G)$, then FreeFBM's population validation
+    (\texttt{resultIssues}), which by Conjecture~\ref{conj:bijection}
+    agrees with SHACL validation.
+  \item \texttt{src/import/owl.js}: the import of
+    Section~\ref{sec:import} for ontologies and shapes graphs (Turtle and
+    RDF/XML through an RDF parser), the constraint-or-rule choice in an
+    import dialog, and import notes and the import log as for NORMA files.
   \item A property-based check in the style of
     \texttt{rmap-property-check.mjs}: random schemas and legal and
-    mutated populations, export and import, and the two halves of the
-    conjecture; and, against an OWL reasoner, that every $\Oc$ axiom holds
-    in $\mathcal{I}_{\graphOf(\pop)}$ for legal $\pop$.
+    mutated populations, export, SHACL validation (pySHACL) against
+    population validation, and import.
 \end{enumerate}
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Open points}
 
 \begin{enumerate}
-  \item Whether Definition~\ref{def:valid} coincides with the IC semantics
-    of \cite{motik07} or \cite{tao10} for our split of $\Os$ and $\Oc$
-    (Remark~\ref{rem:ic}).
   \item Value types with populations of their own (Remark~\ref{rem:valuetypes}).
   \item Subtypes with identifiers of their own, and objectified fact types
     that are subtypes.
-  \item Whether to export unaries as classes (proposed) or boolean data
-    properties, which FreeFBM's unary $\leftrightarrow$ boolean
-    transformation relates.
-  \item Datatypes outside the OWL~2 datatype map (Section~\ref{sec:datatypes}).
-  \item Whether the import should offer a reasoner outside FreeFBM (a
-    command-line OWL~2 DL reasoner) for ontologies that need more than
-    OWL~2 RL to classify.
+  \item Nodes that carry only types from outside the schema, or a type of
+    the schema and one from outside: $\iri{rdf:type}$ is ignored by the
+    closed shapes, so both are valid. A shape that refuses type triples
+    to other classes is easy to add if wanted.
+  \item Validators differ in the inference they apply by default (pySHACL
+    none, others RDFS); Definition~\ref{def:valid} asks for none, and the
+    shapes file says so in a comment.
   \item Which axioms read as rules by default (Section~\ref{sec:rules}).
   \item Earlier ORM-to-OWL and ORM-to-DL translations (Keet; Franconi,
     Mosca and Solomakhin) target entailment under the open world rather than

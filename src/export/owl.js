@@ -1,0 +1,810 @@
+// OWL 2 and SHACL export of an ORM2 schema (docs/logic/owl-export.tex).
+//
+// exportOwl(state, { schemaId, name, base }) writes one ORM2 schema as an
+// OWL 2 ontology and a SHACL shapes graph, both in Turtle, and returns
+// { ttl, shacl, report, base }: report lists what the export left out or
+// adapted ({ level: 'note' | 'warn', text }), in the style of the import log.
+//
+// The ontology says what the terms mean (OWL's open world); the shapes say
+// which graphs are valid (Jan, 2026-12-05: aim at tools that read OWL and
+// SHACL together, close the schema with closed shapes rather than a finite
+// vocabulary assumption). A graph is valid when it conforms to the shapes,
+// read as it is (no inference; every instance states all its types).
+//
+// The ontology is split as in the note: O_s, the structure that identity and
+// the subtype closure need (subclass links between FBM types, preferred
+// identifiers as HasKey, the all-roles key of a reified fact type), and O_c,
+// the constraints. Every O_s axiom carries the annotation ffbm:part "O_s"
+// (an owl:Axiom with annotatedSource, annotatedProperty, annotatedTarget);
+// every other logical axiom belongs to O_c. Each constraint is written
+// twice: as its OWL axiom (meaning) and as a shape (validity).
+//
+// Vocabulary (Table "Vocabulary and structural axioms"):
+//   entity type E                 class E
+//   value type V                  datatype D_V = its sort's XML Schema type
+//   subtype link A ⊑ B            SubClassOf(A B)                       O_s
+//   unary f of E                  class U_f, SubClassOf(U_f E)          O_c
+//   binary with an entity role    object or data property p_f from the
+//                                 first entity role in role order, with
+//                                 domain and range                      O_c
+//   other fact types (n ≥ 3,      class R_f with a functional role
+//   value–value binaries) and     property ρ_{f,i} per role, mandatory on
+//   objectified fact types        R_f, with domain and range            O_c;
+//                                 HasKey(R_f) over all roles            O_s
+//                                 (O_c when an objectified fact type has
+//                                 an identifier of its own, which is O_s)
+//   preferred identifier          HasKey(E …) over the properties from E O_s;
+//                                 those properties functional and
+//                                 mandatory on E                        O_c
+//   root types                    disjoint                              O_c
+//
+// Constraints of stage 1 (Table "Constraints that OWL 2 expresses exactly"):
+// internal uniqueness (functional, inverse functional, or HasKey for a data
+// property or a reified fact type), external uniqueness over binaries from
+// one entity type (HasKey; an alternate reference scheme, Jan's choice 3),
+// and mandatory roles. Other constraints are listed in the report as left
+// for a later stage; mandatory roles of value types are shapes only (OWL
+// cannot say them).
+//
+// Shapes (Table "The shapes graph" of the note): a node shape per class
+// (targetClass), closed on the root classes (sh:closed, rdf:type ignored)
+// over the properties of the root's hierarchy; sh:class for subtype links
+// and unaries; subjects of each property in its domain (targetSubjectsOf),
+// values in its range (sh:class, sh:datatype); sh:minCount 1 for mandatory
+// roles, sh:maxCount 1 for single-role uniqueness, exactly one value per
+// role of a reified fact; keys (preferred identifiers, alternate keys,
+// uniqueness over several roles of a reified fact, uniqueness of a data
+// value) and the disjointness of the roots as SHACL-SPARQL; a mandatory
+// role of a value type with targetObjectsOf the properties into it.
+//
+// Derived elements: fully derived types and fact types are left out (the
+// note's stored part only); semi-derived ones are written as stored.
+//
+// Datatypes outside the OWL 2 datatype map (date, time, partial dates,
+// durations) are rdfs:Literal in the ontology, which stays OWL 2 DL, and
+// checked by sh:datatype in the shapes (Jan, 2026-12-05).
+
+import { findRefMode, findCompositePI } from '../utils/refMode.js'
+import { valueKindName } from '../utils/datatypeValues.js'
+import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
+
+export const FFBM_NS = 'https://freefbm.org/ns/owl#'
+
+// Sorts of FBM (value kinds of datatypeValues.js) as OWL 2 datatypes.
+const DATATYPE = {
+  string: 'xsd:string', text: 'xsd:string', integer: 'xsd:integer', decimal: 'xsd:decimal',
+  float: 'xsd:double', boolean: 'xsd:boolean', yesNo: 'xsd:boolean', datetime: 'xsd:dateTime',
+  language: 'xsd:language', binary: 'xsd:hexBinary', hexBinary: 'xsd:hexBinary', base64Binary: 'xsd:base64Binary',
+}
+// Sorts whose XML Schema datatype is not in the OWL 2 datatype map.
+const OUTSIDE_OWL = {
+  date: 'xsd:date', time: 'xsd:time', gYear: 'xsd:gYear', gYearMonth: 'xsd:gYearMonth', gMonth: 'xsd:gMonth',
+  gMonthDay: 'xsd:gMonthDay', gDay: 'xsd:gDay', duration: 'xsd:duration',
+  dayTimeDuration: 'xsd:dayTimeDuration', yearMonthDuration: 'xsd:yearMonthDuration',
+}
+
+// ── names ───────────────────────────────────────────────────────────────────
+
+const words = (t) => String(t ?? '').split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+const upper1 = (w) => w ? w[0].toUpperCase() + w.slice(1) : ''
+const lower1 = (w) => w ? w[0].toLowerCase() + w.slice(1) : ''
+export const pascalName = (t) => words(t).map(upper1).join('')
+export const camelName = (t) => lower1(pascalName(t))
+
+// A Turtle string literal.
+export function turtleString(s) {
+  return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"'
+}
+const langTag = (l) => /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(l ?? '') ? `@${l}` : ''
+
+// The default base IRI for a schema name.
+export function defaultOwlBase(name) {
+  const slug = String(name ?? 'model').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'model'
+  return `http://example.org/freefbm/${slug}#`
+}
+
+// ── the export ──────────────────────────────────────────────────────────────
+
+export function exportOwl(state, { schemaId = null, name = null, base = null } = {}) {
+  const report = []
+  const note = (text) => report.push({ level: 'note', text })
+  const warn = (text) => report.push({ level: 'warn', text })
+  // remarks of one kind about many elements, reported as one line each
+  const lists = new Map()
+  const listed = (key, item) => { if (!lists.has(key)) lists.set(key, []); if (!lists.get(key).includes(item)) lists.get(key).push(item) }
+
+  const schemas = state.schemas ?? []
+  const schema = schemas.find(s => s.id === schemaId) ?? schemas.find(s => s.profile !== 'relational') ?? null
+  const sid = schema?.id ?? null
+  const inSchema = (x) => !sid || schemas.length <= 1 || x.schemaId === sid || x.schemaId == null
+  const allOts = (state.objectTypes ?? []).filter(inSchema)
+  const allFacts = (state.facts ?? []).filter(inSchema)
+  const allSubtypes = (state.subtypes ?? []).filter(inSchema)
+  const constraints = (state.constraints ?? []).filter(inSchema)
+  const modelName = name || schema?.name || 'Model'
+  base = base || defaultOwlBase(modelName)
+
+  const baseLang = state.baseLanguage ?? schema?.language ?? 'en'
+  const viewLang = state.viewLanguage ?? baseLang
+  // An element's name in the base language (IRIs are minted from it, so that
+  // they do not depend on the view language), and its labels per language.
+  const baseName = (el, key = 'name') => (viewLang === baseLang ? el[key] : el.lexicon?.[baseLang]?.[key] ?? el[key]) ?? ''
+  const labelsOf = (el, key = 'name') => {
+    const out = new Map()
+    if (el[key]) out.set(viewLang, el[key])
+    for (const [l, lex] of Object.entries(el.lexicon ?? {})) if (lex?.[key] && !out.has(l)) out.set(l, lex[key])
+    return [...out].map(([l, t]) => turtleString(t) + langTag(l))
+  }
+
+  // ── what is exported ──────────────────────────────────────────────────────
+  const fullyDerived = (x) => x.derivation === 'derived'
+  const ots = allOts.filter(o => !fullyDerived(o))
+  const leftOutTypes = allOts.filter(fullyDerived)
+  const otById = new Map(ots.map(o => [o.id, o]))
+  const objectified = new Map(allFacts.filter(f => f.objectified && !fullyDerived(f)).map(f => [f.id, f]))
+  const isClassId = (id) => otById.get(id)?.kind === 'entity' || objectified.has(id)
+  const isValueId = (id) => otById.get(id)?.kind === 'value'
+  const nameOfPlayer = (id) => otById.has(id) ? baseName(otById.get(id)) : objectified.has(id) ? baseName(objectified.get(id), 'objectifiedName') || 'Fact' : '?'
+  for (const t of leftOutTypes) listed('derivedType', t.name)
+
+  // A fully derived type is left out; a role it plays in a stored fact type,
+  // or a subtype link to it, goes to its nearest exported supertype, and that
+  // its players are its members is a residual constraint (its rule).
+  const derivedIds = new Set([...leftOutTypes.map(t => t.id), ...allFacts.filter(f => f.objectified && fullyDerived(f)).map(f => f.id)])
+  const lift = (id, seen = new Set()) => {
+    if (!derivedIds.has(id)) return isClassId(id) || isValueId(id) ? id : null
+    seen.add(id)
+    for (const st of allSubtypes) if (st.subId === id && !seen.has(st.superId)) { const r = lift(st.superId, seen); if (r) return r }
+    return null
+  }
+  const facts = []
+  for (const f of allFacts) {
+    if (fullyDerived(f)) { listed('derivedFact', factLabel(f)); continue }
+    const roles = f.roles.map(r => { const to = lift(r.objectTypeId); return to && { ...r, objectTypeId: to, liftedFrom: to !== r.objectTypeId ? r.objectTypeId : undefined } })
+    if (roles.some(r => !r)) { warn(`${factLabel(f)} is left out: a role's player is not exported and has no exported supertype.`); continue }
+    for (const r of roles) if (r.liftedFrom) listed('lifted', `${nameOfAny(r.liftedFrom)} (as ${nameOfPlayer(r.objectTypeId)})`)
+    facts.push(roles.some(r => r.liftedFrom) ? { ...f, roles, orig: f } : f)
+  }
+  function nameOfAny(id) { return allOts.find(o => o.id === id)?.name ?? allFacts.find(x => x.id === id)?.objectifiedName ?? '?' }
+  const semi = [...ots, ...facts].filter(x => x.derivation === 'semiDerived')
+  if (semi.length) note(`${semi.length} semi-derived element${semi.length > 1 ? 's are' : ' is'} written as stored; ${semi.length > 1 ? 'their' : 'its'} derivation rule${semi.length > 1 ? 's are' : ' is'} not exported yet.`)
+
+  function factLabel(f) {
+    f = f.orig ?? f
+    if (f.objectifiedName) return f.objectifiedName
+    const rd = readingsOf(f)[0]
+    return rd ? readingText(f, rd, nameOfAny) : f.id
+  }
+
+  // ── IRIs ──────────────────────────────────────────────────────────────────
+  const usedLocals = new Set()
+  const mint = (want, fallback) => {
+    let l = want || fallback
+    if (/^[0-9]/.test(l)) l = `_${l}`
+    let out = l, n = 2
+    while (usedLocals.has(out)) out = `${l}${n++}`
+    usedLocals.add(out)
+    return out
+  }
+  const iri = (local) => `:${local}`
+
+  // classes and datatypes first, so they get the plain names
+  const iriOf = new Map()   // element id → IRI
+  for (const o of ots) iriOf.set(o.id, iri(mint(pascalName(baseName(o)), o.kind === 'value' ? 'Value' : 'Entity')))
+  for (const f of objectified.values()) iriOf.set(f.id, iri(mint(pascalName(baseName(f, 'objectifiedName')), 'Fact')))
+
+  // how each fact type is written
+  const info = new Map()   // fact id → { mode, subj, obj, data, p, cls, rho[] }
+  for (const f of facts) {
+    const n = f.roles.length
+    const players = f.roles.map(r => r.objectTypeId)
+    if (n === 1 && !objectified.has(f.id)) {
+      if (!isClassId(players[0])) { listed('valueUnary', factLabel(f)); continue }
+      const rd = readingsOf(f)[0]
+      const cls = iri(mint(pascalName(`${nameOfPlayer(players[0])} ${rd ? rd.parts.join(' ') : ''}`), 'Unary'))
+      info.set(f.id, { mode: 'unary', cls, f })
+    } else if (n === 2 && !objectified.has(f.id) && players.some(isClassId)) {
+      const subj = isClassId(players[0]) ? 0 : 1, obj = 1 - subj
+      const rd = readingsOf(f).find(r => r.roleOrder[0] === subj)
+      const objName = nameOfPlayer(players[obj])
+      const want = rd ? camelName(`${rd.parts[1]} ${objName} ${rd.parts[2]}`) : camelName(`has ${objName}`)
+      const label = (rd ? `${rd.parts[1]} ${nameOfPlayer(players[obj])} ${rd.parts[2]}` : `has ${nameOfPlayer(players[obj])}`).replace(/\s+/g, ' ').trim()
+      info.set(f.id, { mode: 'property', subj, obj, data: !isClassId(players[obj]), p: iri(mint(want, 'relates')), label, f })
+    } else {
+      let clsName
+      if (objectified.has(f.id)) clsName = iriOf.get(f.id)
+      else {
+        const rd = readingsOf(f)[0]
+        clsName = iri(mint(pascalName(rd ? readingText(f, rd, nameOfPlayer) : players.map(nameOfPlayer).join(' ')), 'Fact'))
+      }
+      const stem = lower1(clsName.slice(1))
+      const labels = f.roles.map(r => r.roleName || nameOfPlayer(r.objectTypeId))
+      const rho = f.roles.map((r, i) => {
+        const dup = !r.roleName && labels.filter(l => l === labels[i]).length > 1
+        return iri(mint(`${stem}${pascalName(labels[i])}${dup ? i + 1 : ''}`, `${stem}Role${i + 1}`))
+      })
+      info.set(f.id, { mode: 'reified', cls: clsName, rho, f, objectified: objectified.has(f.id) })
+    }
+  }
+
+  // ── Turtle ────────────────────────────────────────────────────────────────
+  const sections = { classes: [], datatypes: [], properties: [], structure: [], constraints: [] }
+  const block = (sink, subject, pairs, comment) => {
+    const ps = pairs.filter(p => p && p[1] != null && p[1] !== '')
+    if (comment) sink.push(`# ${comment}`)
+    sink.push(`${subject}${ps.map(([p, o], i) => `${i ? ' ;\n    ' : ' '}${p} ${Array.isArray(o) ? o.join(', ') : o}`).join('')} .`)
+    sink.push('')
+  }
+  let blankNo = 0
+  const blank = () => `_:k${++blankNo}`
+  // an RDF list with labelled nodes, so that an axiom annotation can name it
+  const labelledList = (items, sink) => {
+    const nodes = items.map(blank)
+    items.forEach((it, i) => sink.push(`${nodes[i]} rdf:first ${it} ; rdf:rest ${nodes[i + 1] ?? 'rdf:nil'} .`))
+    return nodes[0] ?? 'rdf:nil'
+  }
+  const list = (items) => `( ${items.join(' ')} )`
+
+  // O_s axioms, with their annotation
+  const osAxiom = (s, p, o, comment, pre = []) => {
+    const sink = sections.structure
+    if (comment) sink.push(`# ${comment}`)
+    sink.push(...pre, `${s} ${p} ${o} .`)
+    sink.push(`[] a owl:Axiom ; owl:annotatedSource ${s} ; owl:annotatedProperty ${p} ; owl:annotatedTarget ${o} ; ffbm:part "O_s" .`, '')
+  }
+  // O_c axioms, once each
+  const ocSeen = new Set()
+  let ocCount = 0
+  const ocAxiom = (text, comment) => {
+    if (ocSeen.has(text)) return
+    ocSeen.add(text); ocCount++
+    if (comment) sections.constraints.push(`# ${comment}`)
+    sections.constraints.push(text, '')
+  }
+
+  // property expressions: { p, inv, data }
+  const expr = (e) => e.inv ? `[ owl:inverseOf ${e.p} ]` : e.p
+  const some = (e, filler) => `[ a owl:Restriction ; owl:onProperty ${expr(e)} ; owl:someValuesFrom ${filler ?? (e.data ? 'rdfs:Literal' : 'owl:Thing')} ]`
+  const keyAxiomText = (cls, exprs, listOf) => `${cls} owl:hasKey ${listOf(exprs.map(expr))}`
+  // the property expression from role `from` of a binary written as a property
+  const along = (fi, from) => fi.subj === from ? { p: fi.p, inv: false, data: fi.data } : { p: fi.p, inv: true, data: false }
+
+  // ── the shapes graph ──────────────────────────────────────────────────────
+  const sh = shapesBuilder(base)
+  // the range of a role as a shape: { class } or { datatype } or { nodeKind }
+  const rangeOf = (playerId) => isClassId(playerId) ? { class: iriOf.get(playerId) }
+    : shDatatype.has(playerId) ? { datatype: shDatatype.get(playerId) } : { nodeKind: 'sh:Literal' }
+
+  // ── classes ─────────────────────────────────────────────────────────────
+  const docPairs = (el) => [['rdfs:comment', el.definition ? turtleString(el.definition) : null], ['skos:note', el.note ? turtleString(el.note) : null]]
+  for (const o of ots) {
+    if (o.kind !== 'entity') continue
+    block(sections.classes, iriOf.get(o.id), [['a', 'owl:Class'], ['rdfs:label', labelsOf(o)], ...docPairs(o)])
+  }
+  for (const f of objectified.values()) {
+    if (!info.has(f.id)) continue
+    block(sections.classes, iriOf.get(f.id), [['a', 'owl:Class'], ['rdfs:label', labelsOf(f, 'objectifiedName')],
+      ['ffbm:reading', readingLiterals(f)], ...docPairs(f)], `objectified fact type, reified (one node per fact)`)
+    if (f.objectifiedKind === 'value') listed('objectifiedValue', f.objectifiedName)
+  }
+  for (const fi of info.values()) {
+    if (fi.mode === 'unary') {
+      block(sections.classes, fi.cls, [['a', 'owl:Class'], ['rdfs:label', turtleString(readingText(fi.f, readingsOf(fi.f)[0], nameOfPlayer))],
+        ['ffbm:reading', readingLiterals(fi.f)], ...docPairs(fi.f)], 'unary fact type')
+    } else if (fi.mode === 'reified' && !fi.objectified) {
+      block(sections.classes, fi.cls, [['a', 'owl:Class'], ['ffbm:reading', readingLiterals(fi.f)], ...docPairs(fi.f)],
+        `fact type of ${fi.f.roles.length} roles${fi.f.roles.length === 2 ? ' between value types' : ''}, reified (one node per fact)`)
+    }
+  }
+
+  // ── datatypes ─────────────────────────────────────────────────────────────
+  const shDatatype = new Map()   // value type id → the XML Schema datatype the shapes check
+  for (const o of ots) {
+    if (o.kind !== 'value') continue
+    const kind = valueKindName(o.datatypeAssignment)
+    let dt = DATATYPE[kind]
+    if (dt) shDatatype.set(o.id, dt)
+    else if (OUTSIDE_OWL[kind]) { dt = 'rdfs:Literal'; shDatatype.set(o.id, OUTSIDE_OWL[kind]); listed('outsideOwl', `${o.name} (${OUTSIDE_OWL[kind]})`) }
+    else {
+      dt = 'rdfs:Literal'
+      listed(kind ? 'otherDatatype' : 'noDatatype', kind ? `${o.name} (${o.datatypeAssignment?.datatypeId})` : o.name)
+    }
+    block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', dt], ...docPairs(o)],
+      OUTSIDE_OWL[kind] ? `${OUTSIDE_OWL[kind]} is not in the OWL 2 datatype map: rdfs:Literal here, checked as ${OUTSIDE_OWL[kind]} by the shapes` : null)
+    if (o.valueRange?.length) listed('valueRange', o.name)
+  }
+
+  // ── properties ────────────────────────────────────────────────────────────
+  for (const fi of info.values()) {
+    const f = fi.f
+    if (fi.mode === 'property') {
+      const players = f.roles.map(r => r.objectTypeId)
+      block(sections.properties, fi.p, [['a', fi.data ? 'owl:DatatypeProperty' : 'owl:ObjectProperty'],
+        ['rdfs:label', turtleString(fi.label)],
+        ['ffbm:reading', readingLiterals(f)], ...docPairs(f),
+        ['rdfs:domain', iriOf.get(players[fi.subj])], ['rdfs:range', iriOf.get(players[fi.obj])]])
+      sh.subjects(fi.p, iriOf.get(players[fi.subj]), players[fi.subj])
+      sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, rangeOf(players[fi.obj]), `the values of ${fi.p.slice(1)}`)
+      if (fi.data) sh.into(players[fi.obj], fi.p)
+    } else if (fi.mode === 'reified') {
+      f.roles.forEach((r, i) => {
+        const data = !isClassId(r.objectTypeId)
+        block(sections.properties, fi.rho[i], [['a', data ? 'owl:DatatypeProperty' : 'owl:ObjectProperty'],
+          ['a', 'owl:FunctionalProperty'],
+          ['rdfs:label', turtleString(`role ${i + 1} (${r.roleName || nameOfPlayer(r.objectTypeId)}) of ${fi.cls.slice(1)}`)],
+          ['rdfs:domain', fi.cls], ['rdfs:range', iriOf.get(r.objectTypeId)]])
+        ocAxiom(`${fi.cls} rdfs:subClassOf ${some({ p: fi.rho[i], data })} .`, `every ${fi.cls.slice(1)} node has role ${i + 1}`)
+        sh.subjects(fi.rho[i], fi.cls, f.id)
+        sh.prop(fi.cls, { p: fi.rho[i] }, { ...rangeOf(r.objectTypeId), minCount: 1, maxCount: 1 }, `role ${i + 1}: exactly one value`)
+        if (data) sh.into(r.objectTypeId, fi.rho[i])
+      })
+    } else if (fi.mode === 'unary') {
+      ocAxiom(`${fi.cls} rdfs:subClassOf ${iriOf.get(f.roles[0].objectTypeId)} .`, `the player of ${fi.cls.slice(1)}`)
+      sh.nodeClass(fi.cls, iriOf.get(f.roles[0].objectTypeId), 'an instance of the unary is an instance of its player')
+    }
+  }
+
+  // ── O_s: subtype links ────────────────────────────────────────────────────
+  const supersOf = new Map()
+  for (const st of allSubtypes) {
+    if (isValueId(st.subId) || isValueId(st.superId)) { listed('valueSubtype', `${nameOfPlayer(st.subId)} ⊑ ${nameOfPlayer(st.superId)}`); continue }
+    if (derivedIds.has(st.subId) || !isClassId(st.subId)) continue   // the link of a derived type is part of its rule
+    const sup = lift(st.superId)
+    if (!sup || !isClassId(sup) || (supersOf.get(st.subId) ?? []).includes(sup)) continue
+    if (sup !== st.superId) listed('liftedLink', `${nameOfPlayer(st.subId)} ⊑ ${nameOfAny(st.superId)} (as ⊑ ${nameOfPlayer(sup)})`)
+    supersOf.set(st.subId, [...(supersOf.get(st.subId) ?? []), sup])
+    osAxiom(iriOf.get(st.subId), 'rdfs:subClassOf', iriOf.get(sup), `subtype link ${nameOfPlayer(st.subId)} ⊑ ${nameOfAny(st.superId)}`)
+    sh.nodeClass(iriOf.get(st.subId), iriOf.get(sup), `subtype link: an instance states its supertype ${nameOfPlayer(sup)}`)
+    if (st.inheritsPreferredIdentifier === false) listed('ownId', nameOfPlayer(st.subId))
+  }
+
+  // ── preferred identifiers (O_s) ───────────────────────────────────────────
+  const keyed = new Set()      // HasKey texts already written (O_s), so O_c does not repeat them
+  const keyText = (cls, exprs) => `${cls}|${exprs.map(expr).join(' ')}`
+  const writeOsKey = (cls, exprs, comment) => {
+    keyed.add(keyText(cls, exprs))
+    sh.key(cls, exprs, comment)
+    const pre = []
+    const head = labelledList(exprs.map(expr), pre)
+    osAxiom(cls, 'owl:hasKey', head, comment, pre)
+  }
+  const writeOcKey = (cls, exprs, comment) => {
+    if (keyed.has(keyText(cls, exprs))) return
+    ocAxiom(`${keyAxiomText(cls, exprs, list)} .`, comment)
+    sh.key(cls, exprs, comment)
+  }
+  // functional and mandatory on E, which a preferred identifier implies
+  const implied = (cls, e, what) => {
+    ocAxiom(e.inv ? `${e.p} a owl:InverseFunctionalProperty .` : `${e.p} a owl:FunctionalProperty .`, `${what}: one value per instance`)
+    ocAxiom(`${cls} rdfs:subClassOf ${some(e)} .`, `${what}: every instance has a value`)
+    sh.prop(cls, e, { minCount: 1, maxCount: 1 }, `${what}: exactly one value`)
+  }
+
+  // the property expressions from E of an identifier over roles of binaries
+  // ({ factId, from }: the role E plays), or null when one is not a property
+  const exprsOf = (parts) => {
+    const out = []
+    for (const { factId, from } of parts) {
+      const fi = info.get(factId)
+      if (fi?.mode !== 'property') return null
+      out.push(along(fi, from))
+    }
+    return out
+  }
+  const identified = new Set()
+  const entityKinds = [...ots.filter(o => o.kind === 'entity'), ...objectified.values()]
+  for (const e of entityKinds) {
+    if (!info.has(e.id) && objectified.has(e.id)) continue
+    const cls = iriOf.get(e.id)
+    const rm = findRefMode(e, allFacts, allOts)
+    const cp = !rm && findCompositePI(e, allFacts, allOts, constraints)
+    let parts = null
+    if (rm) parts = [{ factId: rm.factId, from: 1 - rm.vtRoleIndex }]
+    else if (cp?.factIds) parts = cp.factIds.map((fid, k) => ({ factId: fid, from: cp.entityRoleIndices[k] }))
+    else if (cp && cp.factId && (allFacts.find(f => f.id === cp.factId)?.roles.length === 2)) parts = [{ factId: cp.factId, from: cp.entityRoleIndex }]
+    if (parts) {
+      const exprs = exprsOf(parts)
+      if (!exprs) { listed('reifiedId', nameOfPlayer(e.id)); identified.add(e.id); continue }
+      writeOsKey(cls, exprs, `preferred identifier of ${nameOfPlayer(e.id)}`)
+      exprs.forEach(x => implied(cls, x, `identifier of ${nameOfPlayer(e.id)}`))
+      identified.add(e.id)
+    } else if (cp) {
+      listed('reifiedId', nameOfPlayer(e.id))
+      identified.add(e.id)
+    }
+  }
+  // reified fact types: one node per tuple
+  for (const fi of info.values()) {
+    if (fi.mode !== 'reified') continue
+    const exprs = fi.rho.map((p, i) => ({ p, data: !isClassId(fi.f.roles[i].objectTypeId) }))
+    if (fi.objectified && identified.has(fi.f.id)) writeOcKey(fi.cls, exprs, `${fi.cls.slice(1)}: one node per fact (it has an identifier of its own)`)
+    else { writeOsKey(fi.cls, exprs, `${fi.cls.slice(1)}: one node per fact`); identified.add(fi.f.id) }
+  }
+  // entity types that inherit an identifier need nothing; the others have none
+  const ownPI = (id) => identified.has(id) || (() => { const t = allOts.find(o => o.id === id); return !!t && !!(findRefMode(t, allFacts, allOts) || findCompositePI(t, allFacts, allOts, constraints)) })()
+  const inherits = (id, seen = new Set()) => (allSubtypes.some(st => st.subId === id && st.inheritsPreferredIdentifier !== false
+    && (ownPI(st.superId) || (!seen.has(st.superId) && inherits(st.superId, new Set([...seen, id]))))))
+  for (const o of ots) if (o.kind === 'entity' && !identified.has(o.id) && !inherits(o.id)) listed('noId', o.name)
+
+  // ── roots (O_c) ───────────────────────────────────────────────────────────
+  const roots = [
+    ...ots.filter(o => o.kind === 'entity' && !supersOf.has(o.id)).map(o => iriOf.get(o.id)),
+    ...[...info.values()].filter(fi => fi.mode === 'reified' && !supersOf.has(fi.f.id)).map(fi => fi.cls),
+  ]
+  if (roots.length > 1) {
+    ocAxiom(`[] a owl:AllDisjointClasses ; owl:members ${list(roots)} .`, 'the root types are disjoint')
+    sh.rootsDisjoint(roots)
+  }
+  // closed shapes on the roots, over the properties of each root's hierarchy
+  const classIri = (id) => iriOf.get(id) ?? info.get(id)?.cls
+  const rootsOf = (id, seen = new Set()) => {
+    if (seen.has(id)) return []
+    seen.add(id)
+    const sups = supersOf.get(id) ?? []
+    return sups.length ? [...new Set(sups.flatMap(x => rootsOf(x, seen)))] : [classIri(id)]
+  }
+  sh.close(roots, rootsOf)
+
+  // ── internal uniqueness ───────────────────────────────────────────────────
+  for (const fi of info.values()) {
+    const f = fi.f
+    for (const u of f.uniqueness ?? []) {
+      const roles = [...u.roles].sort((a, b) => a - b)
+      if (isDeonticUniqueness(f, u.roles)) { listed('deontic', `uniqueness on ${factLabel(f)}`); continue }
+      const what = `uniqueness on ${factLabel(f)}`
+      if (fi.mode === 'unary') continue
+      if (fi.mode === 'property') {
+        if (roles.length === 2) continue   // spanning: set semantics
+        const r = roles[0]
+        const players = f.roles.map(x => x.objectTypeId)
+        if (r === fi.subj) {
+          ocAxiom(`${fi.p} a owl:FunctionalProperty .`, `${what}: each ${nameOfPlayer(players[fi.subj])} has at most one`)
+          sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, { maxCount: 1 }, what)
+        } else if (!fi.data) {
+          ocAxiom(`${fi.p} a owl:InverseFunctionalProperty .`, `${what}: each ${nameOfPlayer(players[fi.obj])} for at most one`)
+          sh.prop(iriOf.get(players[fi.obj]), { p: fi.p, inv: true }, { maxCount: 1 }, what)
+        }
+        else writeOcKey(iriOf.get(players[fi.subj]), [{ p: fi.p, data: true }], `${what}: each ${nameOfPlayer(players[fi.obj])} for at most one (no inverse functional data properties)`)
+      } else {
+        if (roles.length === f.roles.length) {
+          // spanning: the all-roles key, in O_s or O_c already
+          continue
+        }
+        writeOcKey(fi.cls, roles.map(i => ({ p: fi.rho[i], data: !isClassId(f.roles[i].objectTypeId) })), what)
+      }
+    }
+    if ((f.internalFrequency ?? []).length) listed('frequency', factLabel(f))
+    if (f.roles.some(r => r.valueRange?.length)) listed('roleRange', factLabel(f))
+  }
+
+  // ── mandatory roles ───────────────────────────────────────────────────────
+  for (const fi of info.values()) {
+    const f = fi.f
+    f.roles.forEach((r, i) => {
+      if (!r.mandatory) return
+      if (isDeonticMandatory(r)) { listed('deontic', `mandatory role of ${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`); return }
+      if (r.liftedFrom) { listed('liftedMandatory', `${nameOfAny(r.liftedFrom)} in ${factLabel(f)}`); return }
+      const what = `mandatory role of ${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`
+      if (!isClassId(r.objectTypeId)) {
+        listed('valueMandatory', `${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`)
+        sh.valueMandatory(r.objectTypeId, iriOf.get(r.objectTypeId), fi.mode === 'property' ? fi.p : fi.rho[i], what)
+        return
+      }
+      const cls = iriOf.get(r.objectTypeId)
+      if (fi.mode === 'unary') { ocAxiom(`${cls} rdfs:subClassOf ${fi.cls} .`, what); sh.nodeClass(cls, fi.cls, what) }
+      else if (fi.mode === 'property') { ocAxiom(`${cls} rdfs:subClassOf ${some(along(fi, i))} .`, what); sh.prop(cls, along(fi, i), { minCount: 1 }, what) }
+      else { ocAxiom(`${cls} rdfs:subClassOf ${some({ p: fi.rho[i], inv: true }, fi.cls)} .`, what); sh.prop(cls, { p: fi.rho[i], inv: true }, { minCount: 1 }, what) }
+    })
+  }
+
+  // ── external constraints ──────────────────────────────────────────────────
+  const later = {}
+  for (const c of constraints) {
+    if (c.constraintType !== 'uniqueness') { later[c.constraintType ?? 'other'] = (later[c.constraintType ?? 'other'] ?? 0) + 1; continue }
+    if (c.isPreferredIdentifier) continue   // written with the identifiers
+    if (c.deontic) { listed('deontic', `external uniqueness${c.name ? ` ${c.name}` : ''}`); continue }
+    // over the far roles of binaries from one entity type: HasKey (O_c)
+    const seq = (c.sequences ?? [])[0] ?? []
+    const parts = []
+    let owner = null, ok = seq.length > 0 && !c.untranslatedJoin
+    const used = new Set()
+    for (const m of seq) {
+      const fi = m.kind === 'role' && info.get(m.factId)
+      if (!fi || fi.mode !== 'property' || used.has(m.factId)) { ok = false; break }
+      used.add(m.factId)
+      const from = 1 - m.roleIndex
+      const player = fi.f.roles[from].objectTypeId
+      if (owner == null) owner = player
+      if (owner !== player || !isClassId(player)) { ok = false; break }
+      parts.push(along(fi, from))
+    }
+    if (c.targetObjectTypeId && owner && c.targetObjectTypeId !== owner) ok = false
+    if (!ok) { listed('externalUniqueness', c.name || c.normaName || c.id); continue }
+    writeOcKey(iriOf.get(owner), parts, `external uniqueness over the roles of ${nameOfPlayer(owner)}: an alternate reference scheme`)
+  }
+  const laterKinds = Object.entries(later)
+  if (laterKinds.length) note(`Left for a later stage: ${laterKinds.map(([k, n]) => `${n} ${k} constraint${n > 1 ? 's' : ''}`).join(', ')}.`)
+  const cards = [...ots, ...objectified.values()].filter(t => t.cardinalityRange?.length)
+  if (cards.length) note(`Left for a later stage: the cardinality ranges of ${cards.map(t => t.name ?? t.objectifiedName).join(', ')}.`)
+  const dependent = ots.filter(o => o.kind === 'entity' && !o.isIndependent).length
+  if (dependent) note('Implicit participation (an instance of a type that is not independent plays some role) is left for a later stage.')
+
+  // ── grouped remarks ───────────────────────────────────────────────────────
+  const TEMPLATES = [
+    ['derivedType', 'note', (l) => `Fully derived, left out (the export writes the stored part only): ${l}.`],
+    ['derivedFact', 'note', (l) => `Fully derived fact types left out: ${l}.`],
+    ['lifted', 'note', (l) => `Roles of fully derived types are written as roles of their nearest exported supertype; that their players are members is a residual constraint: ${l}.`],
+    ['liftedLink', 'note', (l) => `Subtype links to fully derived types go to their nearest exported supertype: ${l}.`],
+    ['liftedMandatory', 'warn', (l) => `Mandatory roles of fully derived types are residual constraints, not exported yet: ${l}.`],
+    ['valueSubtype', 'warn', (l) => `Subtype links between value types are left out (OWL has no such subdatatypes): ${l}.`],
+    ['ownId', 'note', (l) => `Subtypes with an identifier of their own (an open point of the design note; their own identifier is written as for any entity type): ${l}.`],
+    ['reifiedId', 'warn', (l) => `Preferred identifiers that go through a reified fact type, which HasKey cannot express (residual constraints, not exported yet): ${l}.`],
+    ['noId', 'warn', (l) => `No preferred identifier, so no HasKey (fragment condition F1 of the design note): ${l}.`],
+    ['outsideOwl', 'note', (l) => `Datatypes outside the OWL 2 datatype map, rdfs:Literal in the ontology and checked by sh:datatype in the shapes: ${l}.`],
+    ['noDatatype', 'note', (l) => `Value types without a datatype, written as rdfs:Literal: ${l}.`],
+    ['otherDatatype', 'note', (l) => `Datatypes without an OWL counterpart, written as rdfs:Literal: ${l}.`],
+    ['valueMandatory', 'note', (l) => `Mandatory roles of value types are in the shapes only (values are not subjects in OWL): ${l}.`],
+    ['externalUniqueness', 'warn', (l) => `External uniqueness constraints that are not over the roles of binaries from one entity type are residual constraints, not exported yet: ${l}.`],
+    ['valueUnary', 'warn', (l) => `Unaries played by value types are left out: ${l}.`],
+    ['objectifiedValue', 'note', (l) => `Objectified as value types, written as classes of reified facts like the others: ${l}.`],
+    ['valueRange', 'note', (l) => `Left for a later stage, the value ranges of ${l}.`],
+    ['roleRange', 'note', (l) => `Left for a later stage, the role value ranges of ${l}.`],
+    ['frequency', 'note', (l) => `Left for a later stage, the frequency constraints on ${l}.`],
+    ['deontic', 'note', (l) => `Deontic constraints are not part of validity; left for a later stage (SHACL warnings): ${l}.`],
+  ]
+  for (const [key, level, text] of TEMPLATES) {
+    const items = lists.get(key)
+    if (!items?.length) continue
+    const shown = items.length > 12 ? `${items.slice(0, 12).join(', ')} and ${items.length - 12} more` : items.join(', ')
+    report.push({ level, text: text(shown) })
+  }
+
+  // ── the document ──────────────────────────────────────────────────────────
+  const date = new Date().toISOString().slice(0, 10)
+  const header = [
+    `# ${modelName}: an OWL 2 ontology written by FreeFBM, ${date}.`,
+    '#',
+    '# The split follows docs/logic/owl-export.tex: axioms annotated ffbm:part "O_s" are',
+    '# the structure (subclass links between FBM types, the HasKey axioms that identify',
+    '# instances); every other logical axiom is a constraint (O_c). The axioms say what the',
+    '# terms mean; which graphs are valid is said by the SHACL shapes written beside this',
+    '# file (.shacl.ttl): a graph is valid when it conforms to them.',
+    '',
+    `@prefix : <${base}> .`,
+    '@prefix owl: <http://www.w3.org/2002/07/owl#> .',
+    '@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .',
+    '@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .',
+    '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .',
+    '@prefix skos: <http://www.w3.org/2004/02/skos/core#> .',
+    `@prefix ffbm: <${FFBM_NS}> .`,
+    '',
+    `<${base.replace(/#$/, '')}> a owl:Ontology ;`,
+    `    rdfs:label ${turtleString(modelName)} ;`,
+    `    rdfs:comment ${turtleString('Exported from FreeFBM. Valid graphs are those that conform to the SHACL shapes exported with it.')} .`,
+    '',
+    'ffbm:part a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString('"O_s" on an axiom of the structure: subclass links and identifying keys. Unannotated logical axioms are constraints (O_c).')} .`,
+    'ffbm:reading a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString('A reading of the fact type the element stands for.')} .`,
+    'skos:note a owl:AnnotationProperty .',
+    '',
+  ]
+  const part = (title, lines) => lines.length ? [`# ── ${title} ${'─'.repeat(Math.max(3, 70 - title.length))}`, '', ...lines] : []
+  const ttl = [
+    ...header,
+    ...part('Classes: entity types, objectified and reified fact types, unaries', sections.classes),
+    ...part('Datatypes: value types', sections.datatypes),
+    ...part('Properties: binary fact types and the roles of reified ones', sections.properties),
+    ...part('Structure (O_s): subtype links and identifiers', sections.structure),
+    ...part('Constraints (O_c)', sections.constraints),
+  ].join('\n').replace(/\n{3,}/g, '\n\n')
+
+  const shacl = sh.write({ modelName, date, ontology: `<${base.replace(/#$/, '')}>` })
+  report.unshift({ level: 'note', text: `${ots.filter(o => o.kind === 'entity').length + objectified.size} entity types and objectified fact types, ${ots.filter(o => o.kind === 'value').length} value types and ${info.size} fact types written; ${ocCount} constraint axioms and ${sh.count()} shapes. Base IRI ${base}` })
+  return { ttl, shacl, report, base }
+
+  // ── readings ──────────────────────────────────────────────────────────────
+  function readingsOf(f) {
+    const n = f.roles.length
+    const id = Array.from({ length: n }, (_, i) => i)
+    const pick = (el) => viewLang === baseLang ? el : { ...el, ...(el.lexicon?.[baseLang]?.readings ? { readingParts: null, alternativeReadings: el.lexicon[baseLang].readings } : {}) }
+    const g = pick(f)
+    return [
+      ...(g.readingParts ? [{ roleOrder: id, parts: g.readingParts }] : []),
+      ...(g.alternativeReadings ?? []).filter(r => r?.parts && r?.roleOrder),
+    ].filter(r => r.parts.length === n + 1)
+  }
+  function readingText(f, rd, nameOf) {
+    let s = rd.parts[0] ?? ''
+    rd.roleOrder.forEach((ri, k) => { s += ` ${nameOf(f.roles[ri]?.objectTypeId)} ${rd.parts[k + 1] ?? ''}` })
+    return s.replace(/\s+/g, ' ').trim()
+  }
+  function readingLiterals(f) {
+    const out = []
+    const n = f.roles.length
+    const id = Array.from({ length: n }, (_, i) => i)
+    const live = [
+      ...(f.readingParts ? [{ roleOrder: id, parts: f.readingParts }] : []),
+      ...(f.alternativeReadings ?? []).filter(r => r?.parts && r?.roleOrder),
+    ]
+    const liveName = (oid) => otById.get(oid)?.name ?? objectified.get(oid)?.objectifiedName ?? '?'
+    for (const rd of live) if (rd.parts.length === n + 1) out.push(turtleString(readingText(f, rd, liveName)) + langTag(viewLang))
+    for (const [l, lex] of Object.entries(f.lexicon ?? {})) {
+      if (l === viewLang) continue
+      const nm = (oid) => (otById.get(oid) ?? objectified.get(oid))?.lexicon?.[l]?.[otById.has(oid) ? 'name' : 'objectifiedName'] ?? liveName(oid)
+      for (const rd of lex?.readings ?? []) if (rd?.parts?.length === n + 1 && rd.roleOrder) out.push(turtleString(readingText(f, rd, nm)) + langTag(l))
+    }
+    return out.length ? out : null
+  }
+}
+
+// ── SHACL shapes ────────────────────────────────────────────────────────────
+//
+// The shapes read a data graph as it is: SHACL's sh:class and sh:targetClass
+// follow rdfs:subClassOf in the data graph, which a valid graph does not
+// need, since every instance states all its types (the subtype-link shapes
+// ask for them). Shapes have a namespace of their own beside the ontology's,
+// `<base>/shapes#`. SPARQL queries write IRIs in full, so the shapes need no
+// sh:prefixes.
+
+function shapesBuilder(base) {
+  const ontNs = base
+  const shapeNs = `${base.replace(/#$/, '')}/shapes#`
+  const full = (t) => t.startsWith(':') ? `<${ontNs}${t.slice(1)}>` : t
+  const local = (t) => t.startsWith(':') ? t.slice(1) : t.replace(/^.*[#/:]/, '')
+  const nodes = new Map()          // class IRI → { cls, classes, props: Map, sparql }
+  const subjects = new Map()       // property → { domain }
+  const allow = new Map()          // subject class id → Set of properties
+  const into = new Map()           // value type id → properties whose objects are its values
+  const valueMand = []             // { vt, vtIri, q, what }
+  const keys = new Set()
+  let disjointRoots = null
+  let closed = []                  // [{ root, props }]
+
+  const node = (cls) => {
+    if (!nodes.has(cls)) nodes.set(cls, { cls, classes: [], props: new Map(), sparql: [] })
+    return nodes.get(cls)
+  }
+  const pathOf = (e) => e.inv ? `[ sh:inversePath ${e.p} ]` : e.p
+
+  return {
+    subjects(p, domain, domainId) {
+      subjects.set(p, { domain })
+      if (!allow.has(domainId)) allow.set(domainId, new Set())
+      allow.get(domainId).add(p)
+      node(domain)
+    },
+    prop(cls, e, fields, why) {
+      const n = node(cls)
+      const k = pathOf(e)
+      const cur = n.props.get(k) ?? { path: k, why: [] }
+      for (const [f, v] of Object.entries(fields)) {
+        if (f === 'minCount') cur.minCount = Math.max(cur.minCount ?? 0, v)
+        else if (f === 'maxCount') cur.maxCount = Math.min(cur.maxCount ?? Infinity, v)
+        else cur[f] = v
+      }
+      if (why && !cur.why.includes(why)) cur.why.push(why)
+      n.props.set(k, cur)
+    },
+    nodeClass(cls, sup, why) {
+      const n = node(cls)
+      if (!n.classes.some(c => c.cls === sup)) n.classes.push({ cls: sup, why })
+    },
+    into(vt, q) {
+      if (!into.has(vt)) into.set(vt, [])
+      if (!into.get(vt).includes(q)) into.get(vt).push(q)
+    },
+    valueMandatory(vt, vtIri, q, what) { valueMand.push({ vt, vtIri, q, what }) },
+    // no two distinct instances of cls share a value of every property of the key
+    key(cls, exprs, why) {
+      const text = `${cls}|${exprs.map(pathOf).join(' ')}`
+      if (keys.has(text)) return
+      keys.add(text)
+      const lines = [`?other a ${full(cls)} .`, 'FILTER (?other != $this)']
+      exprs.forEach((e, i) => {
+        if (e.inv) lines.push(`?v${i} ${full(e.p)} $this . ?v${i} ${full(e.p)} ?other .`)
+        else if (e.data) lines.push(`$this ${full(e.p)} ?v${i} . ?other ${full(e.p)} ?w${i} . FILTER (?v${i} = ?w${i})`)
+        else lines.push(`$this ${full(e.p)} ?v${i} . ?other ${full(e.p)} ?v${i} .`)
+      })
+      const names = exprs.map(e => local(e.p) + (e.inv ? ' (inverse)' : '')).join(', ')
+      node(cls).sparql.push({
+        why,
+        message: `Another ${local(cls)} has the same ${names}.`,
+        select: `SELECT $this ?other WHERE {\n      ${lines.join('\n      ')}\n    }`,
+      })
+    },
+    rootsDisjoint(roots) { disjointRoots = roots },
+    close(roots, rootsOf) {
+      const props = new Map(roots.map(r => [r, new Set()]))
+      for (const [id, ps] of allow) for (const r of rootsOf(id)) if (props.has(r)) for (const p of ps) props.get(r).add(p)
+      closed = roots.map(r => ({ root: r, props: [...props.get(r)] }))
+      for (const r of roots) node(r)
+    },
+    count() { return nodes.size + subjects.size + valueMand.length + (disjointRoots ? 1 : 0) },
+
+    write({ modelName, date, ontology }) {
+      const out = []
+      const shape = (t) => `shape:${local(t)}`
+      const fieldLines = (p) => [
+        p.class && `sh:class ${p.class}`, p.datatype && `sh:datatype ${p.datatype}`, p.nodeKind && `sh:nodeKind ${p.nodeKind}`,
+        p.minCount && `sh:minCount ${p.minCount}`, Number.isFinite(p.maxCount) && `sh:maxCount ${p.maxCount}`,
+      ].filter(Boolean)
+      const Q = '"""'
+      const sparql = (q) => `sh:sparql [\n    a sh:SPARQLConstraint ;\n    sh:message ${turtleString(q.message)} ;\n    sh:select ${Q}\n    ${q.select}\n    ${Q}\n  ]`
+      const closedOf = new Map(closed.map(c => [c.root, c.props]))
+
+      out.push('# ── Node shapes: one per class ─────────────────────────────────────────', '')
+      for (const n of nodes.values()) {
+        const parts = ['a sh:NodeShape', `sh:targetClass ${n.cls}`]
+        const comments = []
+        for (const c of n.classes) { parts.push(`sh:class ${c.cls}`); if (c.why) comments.push(c.why) }
+        const props = [...n.props.values()]
+        const cl = closedOf.get(n.cls)
+        if (cl) {
+          parts.push('sh:closed true', 'sh:ignoredProperties ( rdf:type )')
+          comments.push("closed: an instance has only the properties of its root type's hierarchy")
+          for (const p of cl) if (!n.props.has(p)) props.push({ path: p, why: [], bare: true })
+        }
+        for (const p of props) {
+          const f = fieldLines(p)
+          const why = p.why.length ? p.why.join('; ') : p.bare ? 'allowed by the closed shape' : ''
+          if (why) parts.push(`# ${why}\n  sh:property [ sh:path ${p.path}${f.length ? ' ; ' + f.join(' ; ') : ''} ]`)
+          else parts.push(`sh:property [ sh:path ${p.path}${f.length ? ' ; ' + f.join(' ; ') : ''} ]`)
+        }
+        for (const q of n.sparql) parts.push(`${q.why ? `# ${q.why}\n  ` : ''}${sparql(q)}`)
+        for (const c of comments) out.push(`# ${c}`)
+        out.push(`${shape(n.cls)} ${joinParts(parts)} .`, '')
+      }
+
+      if (subjects.size) out.push('# ── The subjects of each property are in its domain ─────────────────────', '')
+      for (const [p, { domain }] of subjects) out.push(`shape:${local(p)}Subjects a sh:NodeShape ; sh:targetSubjectsOf ${p} ; sh:class ${domain} .`)
+      if (subjects.size) out.push('')
+
+      if (valueMand.length) out.push('# ── Mandatory roles of value types: a value at any role of the type plays this one ──', '')
+      valueMand.forEach((m, i) => {
+        const qs = into.get(m.vt) ?? [m.q]
+        out.push(`# ${m.what}`)
+        out.push(`shape:${local(m.vtIri)}Mandatory${i + 1} a sh:NodeShape ;\n  sh:targetObjectsOf ${qs.join(', ')} ;\n  sh:property [ sh:path [ sh:inversePath ${m.q} ] ; sh:minCount 1 ] .`, '')
+      })
+
+      if (disjointRoots) {
+        const inList = disjointRoots.map(full).join(', ')
+        out.push('# ── The root types are disjoint ──────────────────────────────────────────', '')
+        out.push(`shape:DisjointRoots ${joinParts(['a sh:NodeShape', `sh:targetClass ${disjointRoots.join(', ')}`, sparql({
+          message: 'A node is an instance of two root types.',
+          select: `SELECT $this ?r WHERE {\n      $this a ?r, ?s .\n      FILTER (?r != ?s && ?r IN (${inList}) && ?s IN (${inList}))\n    }`,
+        })])} .`, '')
+      }
+
+      const head = [
+        `# ${modelName}: SHACL shapes written by FreeFBM, ${date}.`,
+        '#',
+        '# A data graph is valid for the schema when it conforms to these shapes (SHACL Core',
+        '# and SHACL-SPARQL), read as it is: every instance states all its types, and no OWL',
+        '# or RDFS inference is to be applied first (it would add the very types that the',
+        '# domain shapes check). With pySHACL, for example:',
+        '#   pyshacl -s model.shacl.ttl -i none data.ttl',
+        '# The ontology (owl:imports below) says what the terms mean; validation does not',
+        '# need it.',
+        '',
+        `@prefix : <${ontNs}> .`,
+        `@prefix shape: <${shapeNs}> .`,
+        '@prefix sh: <http://www.w3.org/ns/shacl#> .',
+        '@prefix owl: <http://www.w3.org/2002/07/owl#> .',
+        '@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .',
+        '@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .',
+        '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .',
+        '',
+        `<${shapeNs.replace(/#$/, '')}> a owl:Ontology ;`,
+        `    rdfs:label ${turtleString(`${modelName} (shapes)`)} ;`,
+        `    owl:imports ${ontology} .`,
+        '',
+      ]
+      return [...head, ...out].join('\n').replace(/\n{3,}/g, '\n\n')
+    },
+  }
+}
+
+function joinParts(parts) {
+  return parts.map((p, i) => (i ? ' ;\n  ' : '') + p).join('')
+}

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveSql:   (opts) => ipcRenderer.invoke('dialog:saveSql', opts),
   openOrm:   ()     => ipcRenderer.invoke('dialog:openOrm'),
   saveOrm:   (opts) => ipcRenderer.invoke('dialog:saveOrm', opts),
+  saveOwl:   (opts) => ipcRenderer.invoke('dialog:saveOwl', opts),
 
   // The open file and whether it has unsaved changes (title bar, close guard).
   setDocument: (doc) => ipcRenderer.send('window:document', doc),
@@ -52,7 +53,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'menu:zoomIn', 'menu:zoomOut', 'menu:zoomReset',
       'menu:sidebarBrowser', 'menu:sidebarProblems', 'menu:shortcuts', 'menu:about', 'menu:schema', 'menu:mapping',
       'menu:exportPdf', 'menu:importSql', 'menu:exportSql', 'menu:loadSampleSql', 'menu:exportRowsSql',
-      'menu:importNorma', 'menu:exportNorma',
+      'menu:importNorma', 'menu:exportNorma', 'menu:exportOwl',
       'app:saveThenClose',
     ]
     if (!valid.includes(channel)) return
