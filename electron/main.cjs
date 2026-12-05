@@ -230,7 +230,7 @@ function buildMenu(win) {
         { type: 'separator' },
         { label: 'Import NORMA .orm…', click: send('menu:importNorma') },
         { label: 'Export NORMA .orm…', click: send('menu:exportNorma') },
-        { label: 'Export OWL ontology (Turtle)…', click: send('menu:exportOwl') },
+        { label: 'Export OWL ontology and SHACL shapes…', click: send('menu:exportOwl') },
         { type: 'separator' },
         { label: 'Import SQL DDL (PostgreSQL, Oracle, SQL Server, MySQL or SQLite)…', click: send('menu:importSql') },
         { label: 'Export SQL DDL…', click: send('menu:exportSql') },
@@ -414,13 +414,19 @@ ipcMain.handle('dialog:saveOrm', async (event, { defaultPath, content }) => {
 })
 
 // OWL 2 ontologies in Turtle written from an ORM2 schema (src/export/owl.js).
-ipcMain.handle('dialog:saveOwl', async (event, { defaultPath, content }) => {
+// The OWL ontology, and its SHACL shapes beside it as <name>.shacl.ttl.
+ipcMain.handle('dialog:saveOwl', async (event, { defaultPath, content, shapes }) => {
   const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
     defaultPath: defaultPath || 'model.ttl', filters: [{ name: 'Turtle (OWL 2 ontology)', extensions: ['ttl'] }],
   })
   if (canceled || !filePath) return null
   fs.writeFileSync(filePath, content, 'utf-8')
-  return filePath
+  let shapesPath = null
+  if (shapes != null) {
+    shapesPath = filePath.replace(/(\.shacl)?\.ttl$/i, '') + '.shacl.ttl'
+    fs.writeFileSync(shapesPath, shapes, 'utf-8')
+  }
+  return { path: filePath, shapesPath }
 })
 
 // SQL scripts: DDL read into, or written from, a relational schema.

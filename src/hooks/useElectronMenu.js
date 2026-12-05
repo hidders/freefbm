@@ -121,14 +121,14 @@ export function useElectronMenu() {
       if (path) s.setImportLog({ kind: 'export', source: path.split(/[\\/]/).pop(), entries: result.report })
     })
 
-    // File › Export OWL ontology (Turtle)…: the active ORM2 schema as an OWL 2
-    // ontology (export/owl.js, stage 1 of docs/logic/owl-export.tex); what it
+    // File › Export OWL ontology and SHACL shapes…: the active ORM2 schema as an OWL 2
+    // ontology and SHACL shapes (export/owl.js, docs/logic/owl-export.tex); what it
     // left out is shown in the import log panel.
     on('menu:exportOwl', async () => {
       const s = useOrmStore.getState()
       const schema = s.schemas.find(x => x.id === activeSchemaIdOf(s))
       if (schema?.profile === 'relational') {
-        alert('Export OWL ontology writes an ORM2 schema. Switch to an ORM2 schema first.')
+        alert('Export OWL ontology and SHACL shapes writes an ORM2 schema. Switch to an ORM2 schema first.')
         return
       }
       const base = (s.filePath ?? s.importedFrom ?? '').split(/[\\/]/).pop().replace(/\.(ffbm|orm2|json|orm)$/i, '')
@@ -136,8 +136,11 @@ export function useElectronMenu() {
       let result
       try { result = exportOwl(s, { schemaId: schema?.id ?? null, name }) }
       catch (err) { alert(`The export failed.${err?.message ? `\n${err.message}` : ''}`); return }
-      const path = await api.saveOwl({ defaultPath: `${name.replace(/[^\p{L}\p{N}_ -]+/gu, '_')}.ttl`, content: result.ttl })
-      if (path) s.setImportLog({ kind: 'export', source: path.split(/[\\/]/).pop(), entries: result.report })
+      const saved = await api.saveOwl({ defaultPath: `${name.replace(/[^\p{L}\p{N}_ -]+/gu, '_')}.ttl`, content: result.ttl, shapes: result.shacl })
+      if (saved) {
+        const file = (x) => x.split(/[\\/]/).pop()
+        s.setImportLog({ kind: 'export', source: `${file(saved.path)} and ${file(saved.shapesPath)}`, entries: result.report })
+      }
     })
 
     on('menu:exportSql', async () => {

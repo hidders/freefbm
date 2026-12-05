@@ -1,19 +1,23 @@
-// OWL 2 export of an ORM2 schema, stage 1 (docs/logic/owl-export.tex).
+// OWL 2 and SHACL export of an ORM2 schema (docs/logic/owl-export.tex).
 //
 // exportOwl(state, { schemaId, name, base }) writes one ORM2 schema as an
-// OWL 2 ontology in Turtle and returns { ttl, report, base }: report lists
-// what the export left out or adapted ({ level: 'note' | 'warn', text }), in
-// the style of the import log.
+// OWL 2 ontology and a SHACL shapes graph, both in Turtle, and returns
+// { ttl, shacl, report, base }: report lists what the export left out or
+// adapted ({ level: 'note' | 'warn', text }), in the style of the import log.
+//
+// The ontology says what the terms mean (OWL's open world); the shapes say
+// which graphs are valid (Jan, 2026-12-05: aim at tools that read OWL and
+// SHACL together, close the schema with closed shapes rather than a finite
+// vocabulary assumption). A graph is valid when it conforms to the shapes,
+// read as it is (no inference; every instance states all its types).
 //
 // The ontology is split as in the note: O_s, the structure that identity and
 // the subtype closure need (subclass links between FBM types, preferred
 // identifiers as HasKey, the all-roles key of a reified fact type), and O_c,
 // the constraints. Every O_s axiom carries the annotation ffbm:part "O_s"
 // (an owl:Axiom with annotatedSource, annotatedProperty, annotatedTarget);
-// every other logical axiom belongs to O_c. Validity of a graph is model
-// checking of O_c and the residual constraints on the canonical
-// interpretation that O_s gives (Section "Validity" of the note), not OWL
-// consistency.
+// every other logical axiom belongs to O_c. Each constraint is written
+// twice: as its OWL axiom (meaning) and as a shape (validity).
 //
 // Vocabulary (Table "Vocabulary and structural axioms"):
 //   entity type E                 class E
@@ -32,23 +36,33 @@
 //   preferred identifier          HasKey(E …) over the properties from E O_s;
 //                                 those properties functional and
 //                                 mandatory on E                        O_c
-//   root types                    owl:Thing ⊑ ⊔ roots, roots disjoint   O_c
+//   root types                    disjoint                              O_c
 //
 // Constraints of stage 1 (Table "Constraints that OWL 2 expresses exactly"):
 // internal uniqueness (functional, inverse functional, or HasKey for a data
 // property or a reified fact type), external uniqueness over binaries from
 // one entity type (HasKey; an alternate reference scheme, Jan's choice 3),
 // and mandatory roles. Other constraints are listed in the report as left
-// for a later stage; mandatory roles of value types are residual (FBM
-// formulas or SHACL-SPARQL, not written yet).
+// for a later stage; mandatory roles of value types are shapes only (OWL
+// cannot say them).
+//
+// Shapes (Table "The shapes graph" of the note): a node shape per class
+// (targetClass), closed on the root classes (sh:closed, rdf:type ignored)
+// over the properties of the root's hierarchy; sh:class for subtype links
+// and unaries; subjects of each property in its domain (targetSubjectsOf),
+// values in its range (sh:class, sh:datatype); sh:minCount 1 for mandatory
+// roles, sh:maxCount 1 for single-role uniqueness, exactly one value per
+// role of a reified fact; keys (preferred identifiers, alternate keys,
+// uniqueness over several roles of a reified fact, uniqueness of a data
+// value) and the disjointness of the roots as SHACL-SPARQL; a mandatory
+// role of a value type with targetObjectsOf the properties into it.
 //
 // Derived elements: fully derived types and fact types are left out (the
 // note's stored part only); semi-derived ones are written as stored.
 //
 // Datatypes outside the OWL 2 datatype map (date, time, partial dates,
-// durations) are written as their XML Schema datatype all the same (Jan,
-// 2026-12-05: the note's first workaround), so an ontology that uses one is
-// OWL 2 Full (RDF-Based Semantics) rather than OWL 2 DL; the report says so.
+// durations) are rdfs:Literal in the ontology, which stays OWL 2 DL, and
+// checked by sh:datatype in the shapes (Jan, 2026-12-05).
 
 import { findRefMode, findCompositePI } from '../utils/refMode.js'
 import { valueKindName } from '../utils/datatypeValues.js'
@@ -255,6 +269,12 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
   // the property expression from role `from` of a binary written as a property
   const along = (fi, from) => fi.subj === from ? { p: fi.p, inv: false, data: fi.data } : { p: fi.p, inv: true, data: false }
 
+  // ── the shapes graph ──────────────────────────────────────────────────────
+  const sh = shapesBuilder(base)
+  // the range of a role as a shape: { class } or { datatype } or { nodeKind }
+  const rangeOf = (playerId) => isClassId(playerId) ? { class: iriOf.get(playerId) }
+    : shDatatype.has(playerId) ? { datatype: shDatatype.get(playerId) } : { nodeKind: 'sh:Literal' }
+
   // ── classes ─────────────────────────────────────────────────────────────
   const docPairs = (el) => [['rdfs:comment', el.definition ? turtleString(el.definition) : null], ['skos:note', el.note ? turtleString(el.note) : null]]
   for (const o of ots) {
@@ -278,21 +298,21 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
   }
 
   // ── datatypes ─────────────────────────────────────────────────────────────
-  const provisional = []
+  const shDatatype = new Map()   // value type id → the XML Schema datatype the shapes check
   for (const o of ots) {
     if (o.kind !== 'value') continue
     const kind = valueKindName(o.datatypeAssignment)
     let dt = DATATYPE[kind]
-    if (!dt && OUTSIDE_OWL[kind]) { dt = OUTSIDE_OWL[kind]; provisional.push(`${o.name} (${dt})`) }
-    if (!dt) {
+    if (dt) shDatatype.set(o.id, dt)
+    else if (OUTSIDE_OWL[kind]) { dt = 'rdfs:Literal'; shDatatype.set(o.id, OUTSIDE_OWL[kind]); listed('outsideOwl', `${o.name} (${OUTSIDE_OWL[kind]})`) }
+    else {
       dt = 'rdfs:Literal'
       listed(kind ? 'otherDatatype' : 'noDatatype', kind ? `${o.name} (${o.datatypeAssignment?.datatypeId})` : o.name)
     }
     block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', dt], ...docPairs(o)],
-      OUTSIDE_OWL[kind] ? `${dt} is not in the OWL 2 datatype map: this makes the ontology OWL 2 Full` : null)
+      OUTSIDE_OWL[kind] ? `${OUTSIDE_OWL[kind]} is not in the OWL 2 datatype map: rdfs:Literal here, checked as ${OUTSIDE_OWL[kind]} by the shapes` : null)
     if (o.valueRange?.length) listed('valueRange', o.name)
   }
-  if (provisional.length) warn(`OWL 2 Full: ${provisional.join(', ')} ${provisional.length > 1 ? 'use datatypes' : 'uses a datatype'} that the OWL 2 datatype map lacks, so OWL 2 DL tools and reasoners may refuse the ontology.`)
 
   // ── properties ────────────────────────────────────────────────────────────
   for (const fi of info.values()) {
@@ -303,6 +323,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
         ['rdfs:label', turtleString(fi.label)],
         ['ffbm:reading', readingLiterals(f)], ...docPairs(f),
         ['rdfs:domain', iriOf.get(players[fi.subj])], ['rdfs:range', iriOf.get(players[fi.obj])]])
+      sh.subjects(fi.p, iriOf.get(players[fi.subj]), players[fi.subj])
+      sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, rangeOf(players[fi.obj]), `the values of ${fi.p.slice(1)}`)
+      if (fi.data) sh.into(players[fi.obj], fi.p)
     } else if (fi.mode === 'reified') {
       f.roles.forEach((r, i) => {
         const data = !isClassId(r.objectTypeId)
@@ -311,9 +334,13 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
           ['rdfs:label', turtleString(`role ${i + 1} (${r.roleName || nameOfPlayer(r.objectTypeId)}) of ${fi.cls.slice(1)}`)],
           ['rdfs:domain', fi.cls], ['rdfs:range', iriOf.get(r.objectTypeId)]])
         ocAxiom(`${fi.cls} rdfs:subClassOf ${some({ p: fi.rho[i], data })} .`, `every ${fi.cls.slice(1)} node has role ${i + 1}`)
+        sh.subjects(fi.rho[i], fi.cls, f.id)
+        sh.prop(fi.cls, { p: fi.rho[i] }, { ...rangeOf(r.objectTypeId), minCount: 1, maxCount: 1 }, `role ${i + 1}: exactly one value`)
+        if (data) sh.into(r.objectTypeId, fi.rho[i])
       })
     } else if (fi.mode === 'unary') {
       ocAxiom(`${fi.cls} rdfs:subClassOf ${iriOf.get(f.roles[0].objectTypeId)} .`, `the player of ${fi.cls.slice(1)}`)
+      sh.nodeClass(fi.cls, iriOf.get(f.roles[0].objectTypeId), 'an instance of the unary is an instance of its player')
     }
   }
 
@@ -327,6 +354,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
     if (sup !== st.superId) listed('liftedLink', `${nameOfPlayer(st.subId)} ⊑ ${nameOfAny(st.superId)} (as ⊑ ${nameOfPlayer(sup)})`)
     supersOf.set(st.subId, [...(supersOf.get(st.subId) ?? []), sup])
     osAxiom(iriOf.get(st.subId), 'rdfs:subClassOf', iriOf.get(sup), `subtype link ${nameOfPlayer(st.subId)} ⊑ ${nameOfAny(st.superId)}`)
+    sh.nodeClass(iriOf.get(st.subId), iriOf.get(sup), `subtype link: an instance states its supertype ${nameOfPlayer(sup)}`)
     if (st.inheritsPreferredIdentifier === false) listed('ownId', nameOfPlayer(st.subId))
   }
 
@@ -335,6 +363,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
   const keyText = (cls, exprs) => `${cls}|${exprs.map(expr).join(' ')}`
   const writeOsKey = (cls, exprs, comment) => {
     keyed.add(keyText(cls, exprs))
+    sh.key(cls, exprs, comment)
     const pre = []
     const head = labelledList(exprs.map(expr), pre)
     osAxiom(cls, 'owl:hasKey', head, comment, pre)
@@ -342,11 +371,13 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
   const writeOcKey = (cls, exprs, comment) => {
     if (keyed.has(keyText(cls, exprs))) return
     ocAxiom(`${keyAxiomText(cls, exprs, list)} .`, comment)
+    sh.key(cls, exprs, comment)
   }
   // functional and mandatory on E, which a preferred identifier implies
   const implied = (cls, e, what) => {
     ocAxiom(e.inv ? `${e.p} a owl:InverseFunctionalProperty .` : `${e.p} a owl:FunctionalProperty .`, `${what}: one value per instance`)
     ocAxiom(`${cls} rdfs:subClassOf ${some(e)} .`, `${what}: every instance has a value`)
+    sh.prop(cls, e, { minCount: 1, maxCount: 1 }, `${what}: exactly one value`)
   }
 
   // the property expressions from E of an identifier over roles of binaries
@@ -400,10 +431,19 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
     ...ots.filter(o => o.kind === 'entity' && !supersOf.has(o.id)).map(o => iriOf.get(o.id)),
     ...[...info.values()].filter(fi => fi.mode === 'reified' && !supersOf.has(fi.f.id)).map(fi => fi.cls),
   ]
-  if (roots.length) {
-    ocAxiom(`owl:Thing rdfs:subClassOf ${roots.length === 1 ? roots[0] : `[ a owl:Class ; owl:unionOf ${list(roots)} ]`} .`, 'every individual is an instance of a root type (closed vocabulary)')
-    if (roots.length > 1) ocAxiom(`[] a owl:AllDisjointClasses ; owl:members ${list(roots)} .`, 'the root types are disjoint')
+  if (roots.length > 1) {
+    ocAxiom(`[] a owl:AllDisjointClasses ; owl:members ${list(roots)} .`, 'the root types are disjoint')
+    sh.rootsDisjoint(roots)
   }
+  // closed shapes on the roots, over the properties of each root's hierarchy
+  const classIri = (id) => iriOf.get(id) ?? info.get(id)?.cls
+  const rootsOf = (id, seen = new Set()) => {
+    if (seen.has(id)) return []
+    seen.add(id)
+    const sups = supersOf.get(id) ?? []
+    return sups.length ? [...new Set(sups.flatMap(x => rootsOf(x, seen)))] : [classIri(id)]
+  }
+  sh.close(roots, rootsOf)
 
   // ── internal uniqueness ───────────────────────────────────────────────────
   for (const fi of info.values()) {
@@ -417,8 +457,13 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
         if (roles.length === 2) continue   // spanning: set semantics
         const r = roles[0]
         const players = f.roles.map(x => x.objectTypeId)
-        if (r === fi.subj) ocAxiom(`${fi.p} a owl:FunctionalProperty .`, `${what}: each ${nameOfPlayer(players[fi.subj])} has at most one`)
-        else if (!fi.data) ocAxiom(`${fi.p} a owl:InverseFunctionalProperty .`, `${what}: each ${nameOfPlayer(players[fi.obj])} for at most one`)
+        if (r === fi.subj) {
+          ocAxiom(`${fi.p} a owl:FunctionalProperty .`, `${what}: each ${nameOfPlayer(players[fi.subj])} has at most one`)
+          sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, { maxCount: 1 }, what)
+        } else if (!fi.data) {
+          ocAxiom(`${fi.p} a owl:InverseFunctionalProperty .`, `${what}: each ${nameOfPlayer(players[fi.obj])} for at most one`)
+          sh.prop(iriOf.get(players[fi.obj]), { p: fi.p, inv: true }, { maxCount: 1 }, what)
+        }
         else writeOcKey(iriOf.get(players[fi.subj]), [{ p: fi.p, data: true }], `${what}: each ${nameOfPlayer(players[fi.obj])} for at most one (no inverse functional data properties)`)
       } else {
         if (roles.length === f.roles.length) {
@@ -442,12 +487,13 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
       const what = `mandatory role of ${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`
       if (!isClassId(r.objectTypeId)) {
         listed('valueMandatory', `${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`)
+        sh.valueMandatory(r.objectTypeId, iriOf.get(r.objectTypeId), fi.mode === 'property' ? fi.p : fi.rho[i], what)
         return
       }
       const cls = iriOf.get(r.objectTypeId)
-      if (fi.mode === 'unary') ocAxiom(`${cls} rdfs:subClassOf ${fi.cls} .`, what)
-      else if (fi.mode === 'property') ocAxiom(`${cls} rdfs:subClassOf ${some(along(fi, i))} .`, what)
-      else ocAxiom(`${cls} rdfs:subClassOf ${some({ p: fi.rho[i], inv: true }, fi.cls)} .`, what)
+      if (fi.mode === 'unary') { ocAxiom(`${cls} rdfs:subClassOf ${fi.cls} .`, what); sh.nodeClass(cls, fi.cls, what) }
+      else if (fi.mode === 'property') { ocAxiom(`${cls} rdfs:subClassOf ${some(along(fi, i))} .`, what); sh.prop(cls, along(fi, i), { minCount: 1 }, what) }
+      else { ocAxiom(`${cls} rdfs:subClassOf ${some({ p: fi.rho[i], inv: true }, fi.cls)} .`, what); sh.prop(cls, { p: fi.rho[i], inv: true }, { minCount: 1 }, what) }
     })
   }
 
@@ -494,9 +540,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
     ['ownId', 'note', (l) => `Subtypes with an identifier of their own (an open point of the design note; their own identifier is written as for any entity type): ${l}.`],
     ['reifiedId', 'warn', (l) => `Preferred identifiers that go through a reified fact type, which HasKey cannot express (residual constraints, not exported yet): ${l}.`],
     ['noId', 'warn', (l) => `No preferred identifier, so no HasKey (fragment condition F1 of the design note): ${l}.`],
+    ['outsideOwl', 'note', (l) => `Datatypes outside the OWL 2 datatype map, rdfs:Literal in the ontology and checked by sh:datatype in the shapes: ${l}.`],
     ['noDatatype', 'note', (l) => `Value types without a datatype, written as rdfs:Literal: ${l}.`],
     ['otherDatatype', 'note', (l) => `Datatypes without an OWL counterpart, written as rdfs:Literal: ${l}.`],
-    ['valueMandatory', 'warn', (l) => `Mandatory roles of value types are residual constraints (values are not subjects in OWL), not exported yet: ${l}.`],
+    ['valueMandatory', 'note', (l) => `Mandatory roles of value types are in the shapes only (values are not subjects in OWL): ${l}.`],
     ['externalUniqueness', 'warn', (l) => `External uniqueness constraints that are not over the roles of binaries from one entity type are residual constraints, not exported yet: ${l}.`],
     ['valueUnary', 'warn', (l) => `Unaries played by value types are left out: ${l}.`],
     ['objectifiedValue', 'note', (l) => `Objectified as value types, written as classes of reified facts like the others: ${l}.`],
@@ -515,13 +562,13 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
   // ── the document ──────────────────────────────────────────────────────────
   const date = new Date().toISOString().slice(0, 10)
   const header = [
-    `# ${modelName}: an OWL 2 ontology written by FreeFBM (OWL export, stage 1), ${date}.`,
+    `# ${modelName}: an OWL 2 ontology written by FreeFBM, ${date}.`,
     '#',
     '# The split follows docs/logic/owl-export.tex: axioms annotated ffbm:part "O_s" are',
     '# the structure (subclass links between FBM types, the HasKey axioms that identify',
-    '# instances); every other logical axiom is a constraint (O_c). A graph is valid when',
-    '# it uses only this vocabulary and its canonical interpretation satisfies O_c (model',
-    '# checking, not OWL consistency).',
+    '# instances); every other logical axiom is a constraint (O_c). The axioms say what the',
+    '# terms mean; which graphs are valid is said by the SHACL shapes written beside this',
+    '# file (.shacl.ttl): a graph is valid when it conforms to them.',
     '',
     `@prefix : <${base}> .`,
     '@prefix owl: <http://www.w3.org/2002/07/owl#> .',
@@ -533,7 +580,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
     '',
     `<${base.replace(/#$/, '')}> a owl:Ontology ;`,
     `    rdfs:label ${turtleString(modelName)} ;`,
-    `    rdfs:comment ${turtleString('Exported from FreeFBM (OWL export, stage 1).')} .`,
+    `    rdfs:comment ${turtleString('Exported from FreeFBM. Valid graphs are those that conform to the SHACL shapes exported with it.')} .`,
     '',
     'ffbm:part a owl:AnnotationProperty ;',
     `    rdfs:comment ${turtleString('"O_s" on an axiom of the structure: subclass links and identifying keys. Unannotated logical axioms are constraints (O_c).')} .`,
@@ -552,8 +599,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
     ...part('Constraints (O_c)', sections.constraints),
   ].join('\n').replace(/\n{3,}/g, '\n\n')
 
-  report.unshift({ level: 'note', text: `${ots.filter(o => o.kind === 'entity').length + objectified.size} entity types and objectified fact types, ${ots.filter(o => o.kind === 'value').length} value types and ${info.size} fact types written; ${ocCount} constraint axioms. Base IRI ${base}` })
-  return { ttl, report, base }
+  const shacl = sh.write({ modelName, date, ontology: `<${base.replace(/#$/, '')}>` })
+  report.unshift({ level: 'note', text: `${ots.filter(o => o.kind === 'entity').length + objectified.size} entity types and objectified fact types, ${ots.filter(o => o.kind === 'value').length} value types and ${info.size} fact types written; ${ocCount} constraint axioms and ${sh.count()} shapes. Base IRI ${base}` })
+  return { ttl, shacl, report, base }
 
   // ── readings ──────────────────────────────────────────────────────────────
   function readingsOf(f) {
@@ -588,4 +636,175 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
     }
     return out.length ? out : null
   }
+}
+
+// ── SHACL shapes ────────────────────────────────────────────────────────────
+//
+// The shapes read a data graph as it is: SHACL's sh:class and sh:targetClass
+// follow rdfs:subClassOf in the data graph, which a valid graph does not
+// need, since every instance states all its types (the subtype-link shapes
+// ask for them). Shapes have a namespace of their own beside the ontology's,
+// `<base>/shapes#`. SPARQL queries write IRIs in full, so the shapes need no
+// sh:prefixes.
+
+function shapesBuilder(base) {
+  const ontNs = base
+  const shapeNs = `${base.replace(/#$/, '')}/shapes#`
+  const full = (t) => t.startsWith(':') ? `<${ontNs}${t.slice(1)}>` : t
+  const local = (t) => t.startsWith(':') ? t.slice(1) : t.replace(/^.*[#/:]/, '')
+  const nodes = new Map()          // class IRI → { cls, classes, props: Map, sparql }
+  const subjects = new Map()       // property → { domain }
+  const allow = new Map()          // subject class id → Set of properties
+  const into = new Map()           // value type id → properties whose objects are its values
+  const valueMand = []             // { vt, vtIri, q, what }
+  const keys = new Set()
+  let disjointRoots = null
+  let closed = []                  // [{ root, props }]
+
+  const node = (cls) => {
+    if (!nodes.has(cls)) nodes.set(cls, { cls, classes: [], props: new Map(), sparql: [] })
+    return nodes.get(cls)
+  }
+  const pathOf = (e) => e.inv ? `[ sh:inversePath ${e.p} ]` : e.p
+
+  return {
+    subjects(p, domain, domainId) {
+      subjects.set(p, { domain })
+      if (!allow.has(domainId)) allow.set(domainId, new Set())
+      allow.get(domainId).add(p)
+      node(domain)
+    },
+    prop(cls, e, fields, why) {
+      const n = node(cls)
+      const k = pathOf(e)
+      const cur = n.props.get(k) ?? { path: k, why: [] }
+      for (const [f, v] of Object.entries(fields)) {
+        if (f === 'minCount') cur.minCount = Math.max(cur.minCount ?? 0, v)
+        else if (f === 'maxCount') cur.maxCount = Math.min(cur.maxCount ?? Infinity, v)
+        else cur[f] = v
+      }
+      if (why && !cur.why.includes(why)) cur.why.push(why)
+      n.props.set(k, cur)
+    },
+    nodeClass(cls, sup, why) {
+      const n = node(cls)
+      if (!n.classes.some(c => c.cls === sup)) n.classes.push({ cls: sup, why })
+    },
+    into(vt, q) {
+      if (!into.has(vt)) into.set(vt, [])
+      if (!into.get(vt).includes(q)) into.get(vt).push(q)
+    },
+    valueMandatory(vt, vtIri, q, what) { valueMand.push({ vt, vtIri, q, what }) },
+    // no two distinct instances of cls share a value of every property of the key
+    key(cls, exprs, why) {
+      const text = `${cls}|${exprs.map(pathOf).join(' ')}`
+      if (keys.has(text)) return
+      keys.add(text)
+      const lines = [`?other a ${full(cls)} .`, 'FILTER (?other != $this)']
+      exprs.forEach((e, i) => {
+        if (e.inv) lines.push(`?v${i} ${full(e.p)} $this . ?v${i} ${full(e.p)} ?other .`)
+        else if (e.data) lines.push(`$this ${full(e.p)} ?v${i} . ?other ${full(e.p)} ?w${i} . FILTER (?v${i} = ?w${i})`)
+        else lines.push(`$this ${full(e.p)} ?v${i} . ?other ${full(e.p)} ?v${i} .`)
+      })
+      const names = exprs.map(e => local(e.p) + (e.inv ? ' (inverse)' : '')).join(', ')
+      node(cls).sparql.push({
+        why,
+        message: `Another ${local(cls)} has the same ${names}.`,
+        select: `SELECT $this ?other WHERE {\n      ${lines.join('\n      ')}\n    }`,
+      })
+    },
+    rootsDisjoint(roots) { disjointRoots = roots },
+    close(roots, rootsOf) {
+      const props = new Map(roots.map(r => [r, new Set()]))
+      for (const [id, ps] of allow) for (const r of rootsOf(id)) if (props.has(r)) for (const p of ps) props.get(r).add(p)
+      closed = roots.map(r => ({ root: r, props: [...props.get(r)] }))
+      for (const r of roots) node(r)
+    },
+    count() { return nodes.size + subjects.size + valueMand.length + (disjointRoots ? 1 : 0) },
+
+    write({ modelName, date, ontology }) {
+      const out = []
+      const shape = (t) => `shape:${local(t)}`
+      const fieldLines = (p) => [
+        p.class && `sh:class ${p.class}`, p.datatype && `sh:datatype ${p.datatype}`, p.nodeKind && `sh:nodeKind ${p.nodeKind}`,
+        p.minCount && `sh:minCount ${p.minCount}`, Number.isFinite(p.maxCount) && `sh:maxCount ${p.maxCount}`,
+      ].filter(Boolean)
+      const Q = '"""'
+      const sparql = (q) => `sh:sparql [\n    a sh:SPARQLConstraint ;\n    sh:message ${turtleString(q.message)} ;\n    sh:select ${Q}\n    ${q.select}\n    ${Q}\n  ]`
+      const closedOf = new Map(closed.map(c => [c.root, c.props]))
+
+      out.push('# ── Node shapes: one per class ─────────────────────────────────────────', '')
+      for (const n of nodes.values()) {
+        const parts = ['a sh:NodeShape', `sh:targetClass ${n.cls}`]
+        const comments = []
+        for (const c of n.classes) { parts.push(`sh:class ${c.cls}`); if (c.why) comments.push(c.why) }
+        const props = [...n.props.values()]
+        const cl = closedOf.get(n.cls)
+        if (cl) {
+          parts.push('sh:closed true', 'sh:ignoredProperties ( rdf:type )')
+          comments.push("closed: an instance has only the properties of its root type's hierarchy")
+          for (const p of cl) if (!n.props.has(p)) props.push({ path: p, why: [], bare: true })
+        }
+        for (const p of props) {
+          const f = fieldLines(p)
+          const why = p.why.length ? p.why.join('; ') : p.bare ? 'allowed by the closed shape' : ''
+          if (why) parts.push(`# ${why}\n  sh:property [ sh:path ${p.path}${f.length ? ' ; ' + f.join(' ; ') : ''} ]`)
+          else parts.push(`sh:property [ sh:path ${p.path}${f.length ? ' ; ' + f.join(' ; ') : ''} ]`)
+        }
+        for (const q of n.sparql) parts.push(`${q.why ? `# ${q.why}\n  ` : ''}${sparql(q)}`)
+        for (const c of comments) out.push(`# ${c}`)
+        out.push(`${shape(n.cls)} ${joinParts(parts)} .`, '')
+      }
+
+      if (subjects.size) out.push('# ── The subjects of each property are in its domain ─────────────────────', '')
+      for (const [p, { domain }] of subjects) out.push(`shape:${local(p)}Subjects a sh:NodeShape ; sh:targetSubjectsOf ${p} ; sh:class ${domain} .`)
+      if (subjects.size) out.push('')
+
+      if (valueMand.length) out.push('# ── Mandatory roles of value types: a value at any role of the type plays this one ──', '')
+      valueMand.forEach((m, i) => {
+        const qs = into.get(m.vt) ?? [m.q]
+        out.push(`# ${m.what}`)
+        out.push(`shape:${local(m.vtIri)}Mandatory${i + 1} a sh:NodeShape ;\n  sh:targetObjectsOf ${qs.join(', ')} ;\n  sh:property [ sh:path [ sh:inversePath ${m.q} ] ; sh:minCount 1 ] .`, '')
+      })
+
+      if (disjointRoots) {
+        const inList = disjointRoots.map(full).join(', ')
+        out.push('# ── The root types are disjoint ──────────────────────────────────────────', '')
+        out.push(`shape:DisjointRoots ${joinParts(['a sh:NodeShape', `sh:targetClass ${disjointRoots.join(', ')}`, sparql({
+          message: 'A node is an instance of two root types.',
+          select: `SELECT $this ?r WHERE {\n      $this a ?r, ?s .\n      FILTER (?r != ?s && ?r IN (${inList}) && ?s IN (${inList}))\n    }`,
+        })])} .`, '')
+      }
+
+      const head = [
+        `# ${modelName}: SHACL shapes written by FreeFBM, ${date}.`,
+        '#',
+        '# A data graph is valid for the schema when it conforms to these shapes (SHACL Core',
+        '# and SHACL-SPARQL), read as it is: every instance states all its types, and no OWL',
+        '# or RDFS inference is to be applied first (it would add the very types that the',
+        '# domain shapes check). With pySHACL, for example:',
+        '#   pyshacl -s model.shacl.ttl -i none data.ttl',
+        '# The ontology (owl:imports below) says what the terms mean; validation does not',
+        '# need it.',
+        '',
+        `@prefix : <${ontNs}> .`,
+        `@prefix shape: <${shapeNs}> .`,
+        '@prefix sh: <http://www.w3.org/ns/shacl#> .',
+        '@prefix owl: <http://www.w3.org/2002/07/owl#> .',
+        '@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .',
+        '@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .',
+        '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .',
+        '',
+        `<${shapeNs.replace(/#$/, '')}> a owl:Ontology ;`,
+        `    rdfs:label ${turtleString(`${modelName} (shapes)`)} ;`,
+        `    owl:imports ${ontology} .`,
+        '',
+      ]
+      return [...head, ...out].join('\n').replace(/\n{3,}/g, '\n\n')
+    },
+  }
+}
+
+function joinParts(parts) {
+  return parts.map((p, i) => (i ? ' ;\n  ' : '') + p).join('')
 }

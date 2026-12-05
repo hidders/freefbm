@@ -1,4 +1,4 @@
-// The OWL export, stage 1 (src/export/owl.js): node --test tests/export/*.test.mjs
+// The OWL and SHACL export (src/export/owl.js): node --test tests/export/*.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { exportOwl, camelName, pascalName, turtleString } from '../../src/export/owl.js'
@@ -75,8 +75,9 @@ test('identifiers, uniqueness and mandatory roles', () => {
   assert.match(ttl, /^:Person owl:hasKey \( :hasPersonName :wasBornOnDate \) \./m)
   // mandatory role
   assert.match(ttl, /^:Person rdfs:subClassOf \[ a owl:Restriction ; owl:onProperty :hasPersonName ; owl:someValuesFrom rdfs:Literal \] \./m)
-  // roots: closed and disjoint, the reified fact types among them
-  assert.match(ttl, /^owl:Thing rdfs:subClassOf \[ a owl:Class ; owl:unionOf \( :Person :Company :Club :PersonWorksForCompanyInYear :CodeMapsToCode \) \] \./m)
+  // roots: disjoint, the reified fact types among them; no closure over owl:Thing (the shapes close the schema)
+  assert.match(ttl, /^\[\] a owl:AllDisjointClasses ; owl:members \( :Person :Company :Club :PersonWorksForCompanyInYear :CodeMapsToCode \) \./m)
+  assert.doesNotMatch(ttl, /owl:Thing rdfs:subClassOf/)
 })
 
 test('report: derived types, value-type mandatory roles, dates', () => {
@@ -87,7 +88,33 @@ test('report: derived types, value-type mandatory roles, dates', () => {
   assert.match(ttl, /^:isAMemberOfClub a owl:ObjectProperty ;[\s\S]*?rdfs:domain :Person ;/m)
   assert.doesNotMatch(ttl, /onProperty :isAMemberOfClub ; owl:someValuesFrom/)
   assert.match(lines, /Mandatory roles of fully derived types[^\n]*Adult/)
-  assert.match(lines, /Mandatory roles of value types[^\n]*PersonName/)
-  assert.match(lines, /OWL 2 Full: Date \(xsd:date\)/)
-  assert.match(ttl, /^:Date a rdfs:Datatype ;[\s\S]*?owl:equivalentClass xsd:date \./m)
+  assert.match(lines, /Mandatory roles of value types are in the shapes only[^\n]*PersonName/)
+  // dates: rdfs:Literal in the ontology (OWL 2 DL), xsd:date in the shapes
+  assert.match(lines, /outside the OWL 2 datatype map[^\n]*Date \(xsd:date\)/)
+  assert.match(ttl, /^:Date a rdfs:Datatype ;[\s\S]*?owl:equivalentClass rdfs:Literal \./m)
+})
+
+test('shapes: closed roots, counts, keys, datatypes, value-type mandatory roles', () => {
+  const { shacl } = exportOwl(model(), { name: 'Test' })
+  assert.match(shacl, /^@prefix shape: <http:\/\/example\.org\/freefbm\/test\/shapes#> \./m)
+  assert.match(shacl, /owl:imports <http:\/\/example\.org\/freefbm\/test> \./)
+  // the root Person is closed over the properties of its hierarchy
+  const person = shacl.match(/^shape:Person a sh:NodeShape ;[\s\S]*?\n\n/m)?.[0] ?? ''
+  assert.match(person, /sh:targetClass :Person/)
+  assert.match(person, /sh:closed true ;\n  sh:ignoredProperties \( rdf:type \)/)
+  // preferred identifier: exactly one value, datatype, and a key query
+  assert.match(person, /sh:property \[ sh:path :hasPersonNr ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 \]/)
+  assert.match(person, /\?other a <http:\/\/example\.org\/freefbm\/test#Person> \.[\s\S]*?hasPersonNr/)
+  // date checked as xsd:date
+  assert.match(person, /sh:path :wasBornOnDate ; sh:datatype xsd:date/)
+  // the domain of a property
+  assert.match(shacl, /^shape:hasPersonNrSubjects a sh:NodeShape ; sh:targetSubjectsOf :hasPersonNr ; sh:class :Person \./m)
+  // a unary is an instance of its player
+  assert.match(shacl, /^shape:PersonSmokes a sh:NodeShape ;\n  sh:targetClass :PersonSmokes ;\n  sh:class :Person/m)
+  // reified roles: exactly one value each
+  assert.match(shacl, /sh:path :personWorksForCompanyInYearPerson ; sh:class :Person ; sh:minCount 1 ; sh:maxCount 1/)
+  // the mandatory role of a value type
+  assert.match(shacl, /^shape:PersonNameMandatory\d+ a sh:NodeShape ;\n  sh:targetObjectsOf [^\n]*\n  sh:property \[ sh:path \[ sh:inversePath :hasPersonName \] ; sh:minCount 1 \] \./m)
+  // the roots are disjoint
+  assert.match(shacl, /^shape:DisjointRoots a sh:NodeShape ;\n  sh:targetClass :Person, :Company/m)
 })

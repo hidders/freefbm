@@ -1,7 +1,9 @@
-// Exports ORM2 schemas as OWL 2 ontologies in Turtle (src/export/owl.js) and,
-// with --robot, checks each with ROBOT: that it is in the OWL 2 DL profile
-// and that HermiT finds every class satisfiable.
-//   node scripts/owl-export-check.mjs [--out DIR] [--robot robot.jar] [--print] [file.ffbm|file.orm …]
+// Exports ORM2 schemas as OWL 2 ontologies and SHACL shapes in Turtle
+// (src/export/owl.js) and, with --robot, checks each ontology with ROBOT:
+// that it is in the OWL 2 DL profile and that HermiT finds every class
+// satisfiable; with --pyshacl, checks each shapes graph against SHACL's own
+// shapes (pyshacl -m) on an empty data graph.
+//   node scripts/owl-export-check.mjs [--out DIR] [--robot robot.jar] [--pyshacl] [--print] [file.ffbm|file.orm …]
 // Without files it exports the sample. ROBOT: https://robot.obolibrary.org
 // (java -jar robot.jar); its jar is not part of the repository.
 import { createServer } from 'vite'
@@ -18,6 +20,7 @@ const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? (args.spl
 const out = opt('--out') ?? path.join(os.tmpdir(), 'owl-export')
 const robot = opt('--robot')
 const print = flag('--print')
+const pyshacl = flag('--pyshacl')
 const files = args.length ? args : [path.join(root, 'src/data/sample.ffbm')]
 fs.mkdirSync(out, { recursive: true })
 
@@ -54,9 +57,17 @@ for (const file of files) {
   } else useOrmStore.getState().loadModel(JSON.parse(text), null)
   const s = useOrmStore.getState()
   for (const schema of s.schemas.filter(x => x.profile !== 'relational')) {
-    const { ttl, report } = exportOwl(s, { schemaId: schema.id, name: schema.name })
+    const { ttl, shacl, report } = exportOwl(s, { schemaId: schema.id, name: schema.name })
     const target = path.join(out, `${path.basename(file).replace(/\.[^.]+$/, '')}-${schema.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.ttl`)
+    const shapes = target.replace(/\.ttl$/, '.shacl.ttl')
     fs.writeFileSync(target, ttl)
+    fs.writeFileSync(shapes, shacl)
+    if (pyshacl) {
+      const empty = path.join(out, 'empty.ttl')
+      fs.writeFileSync(empty, '')
+      try { execFileSync('pyshacl', ['-s', shapes, '-m', '-i', 'none', empty], { stdio: 'pipe' }); console.log('   ✓ shapes graph well-formed (pyshacl -m)') }
+      catch (err) { failed++; console.log(`   ✗ shapes graph (pyshacl -m)\n${String(err.stdout ?? '') + String(err.stderr ?? '')}`.trimEnd()) }
+    }
     console.log(`\n── ${path.basename(file)} › ${schema.name} → ${target}`)
     for (const e of report) console.log(`   ${e.level === 'warn' ? '⚠' : '·'} ${e.text}`)
     if (print) console.log(ttl)
