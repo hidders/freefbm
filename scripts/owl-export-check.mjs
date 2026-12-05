@@ -1,0 +1,73 @@
+// Exports ORM2 schemas as OWL 2 ontologies in Turtle (src/export/owl.js) and,
+// with --robot, checks each with ROBOT: that it is in the OWL 2 DL profile
+// and that HermiT finds every class satisfiable.
+//   node scripts/owl-export-check.mjs [--out DIR] [--robot robot.jar] [--print] [file.ffbm|file.orm …]
+// Without files it exports the sample. ROBOT: https://robot.obolibrary.org
+// (java -jar robot.jar); its jar is not part of the repository.
+import { createServer } from 'vite'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const args = process.argv.slice(2)
+const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args.splice(i, 2)[1] : null }
+const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? (args.splice(i, 1), true) : false }
+const out = opt('--out') ?? path.join(os.tmpdir(), 'owl-export')
+const robot = opt('--robot')
+const print = flag('--print')
+const files = args.length ? args : [path.join(root, 'src/data/sample.ffbm')]
+fs.mkdirSync(out, { recursive: true })
+
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
+// NORMA files: xmldom stands in for the browser's DOMParser, with iterable node lists
+if (!globalThis.DOMParser) {
+  const { DOMParser } = await import('@xmldom/xmldom')
+  const d = new DOMParser().parseFromString('<a><b/></a>', 'application/xml')
+  for (const l of [d.getElementsByTagName('*'), d.documentElement.childNodes]) {
+    const proto = Object.getPrototypeOf(l)
+    if (!proto[Symbol.iterator]) proto[Symbol.iterator] = Array.prototype[Symbol.iterator]
+  }
+  const elProto = Object.getPrototypeOf(d.documentElement)
+  if (!('children' in elProto)) Object.defineProperty(elProto, 'children', { get() { return [...this.childNodes].filter(n => n.nodeType === 1) } })
+  // closest('[Attr]') only, which is all the importer asks
+  elProto.closest ??= function (sel) {
+    const a = /^\[([\w:-]+)\]$/.exec(sel)?.[1]
+    for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (a && n.hasAttribute(a)) return n
+    return null
+  }
+  globalThis.DOMParser = DOMParser
+}
+const server = await createServer({ root, logLevel: 'error', server: { middlewareMode: true }, appType: 'custom', optimizeDeps: { noDiscovery: true, include: [] } })
+const load = (p) => server.ssrLoadModule(p)
+const { useOrmStore } = await load('/src/store/ormStore.js')
+const { exportOwl } = await load('/src/export/owl.js')
+
+let failed = 0
+for (const file of files) {
+  const text = fs.readFileSync(file, 'utf8')
+  if (/\.orm$/i.test(file)) {
+    const { importNorma } = await load('/src/import/norma.js')
+    useOrmStore.getState().loadModel(importNorma(text).data, null)
+  } else useOrmStore.getState().loadModel(JSON.parse(text), null)
+  const s = useOrmStore.getState()
+  for (const schema of s.schemas.filter(x => x.profile !== 'relational')) {
+    const { ttl, report } = exportOwl(s, { schemaId: schema.id, name: schema.name })
+    const target = path.join(out, `${path.basename(file).replace(/\.[^.]+$/, '')}-${schema.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.ttl`)
+    fs.writeFileSync(target, ttl)
+    console.log(`\n── ${path.basename(file)} › ${schema.name} → ${target}`)
+    for (const e of report) console.log(`   ${e.level === 'warn' ? '⚠' : '·'} ${e.text}`)
+    if (print) console.log(ttl)
+    if (robot) {
+      for (const [what, cmd] of [['OWL 2 DL profile', ['validate-profile', '--profile', 'DL', '--input', target]],
+                                 ['classes satisfiable (HermiT)', ['reason', '--reasoner', 'hermit', '--input', target]]]) {
+        try { execFileSync('java', ['-jar', robot, ...cmd], { stdio: 'pipe' }); console.log(`   ✓ ${what}`) }
+        catch (err) { failed++; console.log(`   ✗ ${what}\n${String(err.stdout ?? '') + String(err.stderr ?? '')}`.trimEnd()) }
+      }
+    }
+  }
+}
+await server.close()
+process.exit(failed ? 1 : 0)

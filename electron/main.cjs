@@ -230,6 +230,7 @@ function buildMenu(win) {
         { type: 'separator' },
         { label: 'Import NORMA .orm…', click: send('menu:importNorma') },
         { label: 'Export NORMA .orm…', click: send('menu:exportNorma') },
+        { label: 'Export OWL ontology (Turtle)…', click: send('menu:exportOwl') },
         { type: 'separator' },
         { label: 'Import SQL DDL (PostgreSQL, Oracle, SQL Server, MySQL or SQLite)…', click: send('menu:importSql') },
         { label: 'Export SQL DDL…', click: send('menu:exportSql') },
@@ -406,6 +407,16 @@ ipcMain.handle('dialog:openOrm', async (event) => {
 ipcMain.handle('dialog:saveOrm', async (event, { defaultPath, content }) => {
   const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
     defaultPath: defaultPath || 'model.orm', filters: [{ name: 'NORMA Model', extensions: ['orm'] }],
+  })
+  if (canceled || !filePath) return null
+  fs.writeFileSync(filePath, content, 'utf-8')
+  return filePath
+})
+
+// OWL 2 ontologies in Turtle written from an ORM2 schema (src/export/owl.js).
+ipcMain.handle('dialog:saveOwl', async (event, { defaultPath, content }) => {
+  const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+    defaultPath: defaultPath || 'model.ttl', filters: [{ name: 'Turtle (OWL 2 ontology)', extensions: ['ttl'] }],
   })
   if (canceled || !filePath) return null
   fs.writeFileSync(filePath, content, 'utf-8')
