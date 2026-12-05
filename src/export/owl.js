@@ -46,10 +46,9 @@
 // note's stored part only); semi-derived ones are written as stored.
 //
 // Datatypes outside the OWL 2 datatype map (date, time, partial dates,
-// durations): PROVISIONAL, pending Jan's choice between the note's two
-// workarounds. The datatype is defined as rdfs:Literal, which keeps the
-// ontology in OWL 2 DL, and the XML Schema datatype it stands for is kept as
-// ffbm:intendedDatatype, for a SHACL sh:datatype check later.
+// durations) are written as their XML Schema datatype all the same (Jan,
+// 2026-12-05: the note's first workaround), so an ontology that uses one is
+// OWL 2 Full (RDF-Based Semantics) rather than OWL 2 DL; the report says so.
 
 import { findRefMode, findCompositePI } from '../utils/refMode.js'
 import { valueKindName } from '../utils/datatypeValues.js'
@@ -283,18 +282,17 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
   for (const o of ots) {
     if (o.kind !== 'value') continue
     const kind = valueKindName(o.datatypeAssignment)
-    let dt = DATATYPE[kind], intended = null
-    if (!dt && OUTSIDE_OWL[kind]) { dt = 'rdfs:Literal'; intended = OUTSIDE_OWL[kind]; provisional.push(o.name) }
+    let dt = DATATYPE[kind]
+    if (!dt && OUTSIDE_OWL[kind]) { dt = OUTSIDE_OWL[kind]; provisional.push(`${o.name} (${dt})`) }
     if (!dt) {
       dt = 'rdfs:Literal'
       listed(kind ? 'otherDatatype' : 'noDatatype', kind ? `${o.name} (${o.datatypeAssignment?.datatypeId})` : o.name)
     }
-    block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', dt],
-      ['ffbm:intendedDatatype', intended], ...docPairs(o)],
-      intended ? `PROVISIONAL: ${intended} is not in the OWL 2 datatype map; rdfs:Literal keeps the ontology in OWL 2 DL` : null)
+    block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', dt], ...docPairs(o)],
+      OUTSIDE_OWL[kind] ? `${dt} is not in the OWL 2 datatype map: this makes the ontology OWL 2 Full` : null)
     if (o.valueRange?.length) listed('valueRange', o.name)
   }
-  if (provisional.length) warn(`Provisional: ${provisional.join(', ')} ${provisional.length > 1 ? 'have' : 'has'} a date, time or duration datatype, which OWL 2 DL lacks; written as rdfs:Literal with ffbm:intendedDatatype until the choice between the design note's two workarounds is made.`)
+  if (provisional.length) warn(`OWL 2 Full: ${provisional.join(', ')} ${provisional.length > 1 ? 'use datatypes' : 'uses a datatype'} that the OWL 2 datatype map lacks, so OWL 2 DL tools and reasoners may refuse the ontology.`)
 
   // ── properties ────────────────────────────────────────────────────────────
   for (const fi of info.values()) {
@@ -541,8 +539,6 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
     `    rdfs:comment ${turtleString('"O_s" on an axiom of the structure: subclass links and identifying keys. Unannotated logical axioms are constraints (O_c).')} .`,
     'ffbm:reading a owl:AnnotationProperty ;',
     `    rdfs:comment ${turtleString('A reading of the fact type the element stands for.')} .`,
-    'ffbm:intendedDatatype a owl:AnnotationProperty ;',
-    `    rdfs:comment ${turtleString('The XML Schema datatype a value type stands for when OWL 2 DL lacks it (provisional).')} .`,
     'skos:note a owl:AnnotationProperty .',
     '',
   ]

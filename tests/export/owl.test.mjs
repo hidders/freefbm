@@ -79,7 +79,7 @@ test('identifiers, uniqueness and mandatory roles', () => {
   assert.match(ttl, /^owl:Thing rdfs:subClassOf \[ a owl:Class ; owl:unionOf \( :Person :Company :Club :PersonWorksForCompanyInYear :CodeMapsToCode \) \] \./m)
 })
 
-test('report: derived types, value-type mandatory roles, provisional dates', () => {
+test('report: derived types, value-type mandatory roles, dates', () => {
   const { ttl, report } = exportOwl(model(), { name: 'Test' })
   const lines = report.map(r => r.text).join('\n')
   assert.match(lines, /Fully derived, left out[^\n]*Adult/)
@@ -88,6 +88,6 @@ test('report: derived types, value-type mandatory roles, provisional dates', () 
   assert.doesNotMatch(ttl, /onProperty :isAMemberOfClub ; owl:someValuesFrom/)
   assert.match(lines, /Mandatory roles of fully derived types[^\n]*Adult/)
   assert.match(lines, /Mandatory roles of value types[^\n]*PersonName/)
-  assert.match(lines, /Provisional: Date/)
-  assert.match(ttl, /^:Date a rdfs:Datatype ;[\s\S]*?owl:equivalentClass rdfs:Literal ;\s*ffbm:intendedDatatype xsd:date \./m)
+  assert.match(lines, /OWL 2 Full: Date \(xsd:date\)/)
+  assert.match(ttl, /^:Date a rdfs:Datatype ;[\s\S]*?owl:equivalentClass xsd:date \./m)
 })
