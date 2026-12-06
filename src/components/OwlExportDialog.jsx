@@ -4,12 +4,14 @@ import { exportOwl } from '../export/owl'
 
 const FONT = 'var(--font-ui)'
 const CLOSED_KEY = 'freefbm.owlExport.closedGraph'
+const DATA_KEY = 'freefbm.owlExport.population'
 
 // File › Export OWL ontology and SHACL shapes…: the active ORM2 schema as an
 // OWL 2 ontology and SHACL shapes (export/owl.js, docs/logic/owl-export.tex).
-// The one choice is the closed graph (off by default): the shapes then also
-// refuse every triple outside the schema's vocabulary, so a graph that
-// conforms says nothing else and the ontology is consistent with all of it.
+// Two choices, both off by default and remembered: the closed graph (the
+// shapes then also refuse every triple outside the schema's vocabulary, so a
+// graph that conforms says nothing else and the ontology is consistent with
+// all of it), and the sample population as a data graph (<name>.data.ttl).
 // What the export left out is shown in the import log panel. Opened with
 // store.owlExportDialog = { schemaId, name } (useElectronMenu.js).
 export default function OwlExportDialog() {
@@ -18,25 +20,29 @@ export default function OwlExportDialog() {
   return <Dialog {...dlg} />
 }
 
-const stored = () => { try { return localStorage.getItem(CLOSED_KEY) === 'true' } catch { return false } }
+const stored = (key) => () => { try { return localStorage.getItem(key) === 'true' } catch { return false } }
 
 function Dialog({ schemaId, name }) {
   const close = () => useOrmStore.setState({ owlExportDialog: null })
   const schema = useOrmStore(s => s.schemas.find(x => x.id === schemaId))
-  const [closedGraph, setClosedGraph] = useState(stored)
-  const choose = (v) => { setClosedGraph(v); try { localStorage.setItem(CLOSED_KEY, String(v)) } catch { /* ignore */ } }
+  const [closedGraph, setClosedGraph] = useState(stored(CLOSED_KEY))
+  const [withData, setWithData] = useState(stored(DATA_KEY))
+  const remember = (key, set) => (v) => { set(v); try { localStorage.setItem(key, String(v)) } catch { /* ignore */ } }
+  const choose = remember(CLOSED_KEY, setClosedGraph)
+  const chooseData = remember(DATA_KEY, setWithData)
   const save = async () => {
     close()
     const s = useOrmStore.getState()
     let result
-    try { result = exportOwl(s, { schemaId, name, closedGraph }) }
+    try { result = exportOwl(s, { schemaId, name, closedGraph, data: withData }) }
     catch (err) { alert(`The export failed.${err?.message ? `\n${err.message}` : ''}`); return }
     const api = window.electronAPI
     if (!api?.saveOwl) return
-    const saved = await api.saveOwl({ defaultPath: `${name.replace(/[^\p{L}\p{N}_ -]+/gu, '_')}.ttl`, content: result.ttl, shapes: result.shacl })
+    const saved = await api.saveOwl({ defaultPath: `${name.replace(/[^\p{L}\p{N}_ -]+/gu, '_')}.ttl`, content: result.ttl, shapes: result.shacl, data: withData ? result.data : null })
     if (saved) {
       const file = (x) => x.split(/[\\/]/).pop()
-      s.setImportLog({ kind: 'export', source: `${file(saved.path)} and ${file(saved.shapesPath)}`, entries: result.report })
+      const files = [saved.path, saved.shapesPath, saved.dataPath].filter(Boolean).map(file)
+      s.setImportLog({ kind: 'export', source: `${files.slice(0, -1).join(', ')} and ${files[files.length - 1]}`, entries: result.report })
     }
   }
   const text = { fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.45, margin: '6px 0 0' }
@@ -50,7 +56,7 @@ function Dialog({ schemaId, name }) {
         <div style={{ padding: '12px 14px 10px', borderBottom: '1px solid var(--border-soft)' }}>
           <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--ink-1)' }}>Export {schema?.name ?? name} as OWL ontology and SHACL shapes</div>
           <p style={text}>
-            Writes two Turtle files: the ontology (<code>{name}.ttl</code>), which says what the terms mean, and the
+            Writes two Turtle files (three with the sample population): the ontology (<code>{name}.ttl</code>), which says what the terms mean, and the
             shapes (<code>{name}.shacl.ttl</code>). A data graph is valid for the schema when it conforms to the shapes,
             read as it is: every instance states all its types, and no OWL inference is applied first.
           </p>
@@ -66,6 +72,17 @@ function Dialog({ schemaId, name }) {
                 (rdfs:label, rdfs:comment) stay allowed. A graph that conforms then says exactly a population of
                 the schema, and the ontology is consistent with the whole graph. Leave it off
                 when the data may say more than the schema, as is usual for RDF.
+              </span>
+            </span>
+          </label>
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12, color: 'var(--ink-1)', cursor: 'pointer', marginTop: 10 }}>
+            <input type="checkbox" checked={withData} onChange={e => chooseData(e.target.checked)} style={{ marginTop: 2 }} />
+            <span>
+              <span style={{ fontWeight: 600 }}>Sample population</span>
+              <span style={{ display: 'block', color: 'var(--ink-2)', lineHeight: 1.45, marginTop: 2 }}>
+                Also writes the schema's population as a data graph (<code>{name}.data.ttl</code>), one node per
+                object with all its types, so that you can try the shapes on it. Values that no fact uses are
+                left out, since a data graph holds values only as the objects of facts.
               </span>
             </span>
           </label>

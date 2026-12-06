@@ -899,9 +899,14 @@ export function computePopulationIssues(rawData) {
       for (const st of (subtypes || [])) {
         if (st.subId !== ot.id) continue
         if (st.inheritsPreferredIdentifier === false) continue
-        const sup = otById.get(st.superId)
+        // the supertype is an entity type, or an objectified fact type whose
+        // instances are its facts (or their nestedEntityMappings rows)
+        const supFact = !otById.has(st.superId) ? (facts || []).find(f => f.id === st.superId && f.objectified) : null
+        const sup = otById.get(st.superId) ?? (supFact ? { id: supFact.id, kind: 'entity', name: supFact.objectifiedName } : null)
         if (!sup || sup.kind !== 'entity') continue
-        const supKeys = popKeys(populations?.[sup.id])
+        const supKeys = supFact
+          ? popKeys((factPopulations?.[supFact.id] ?? []).map((t, i) => nestedEntityMappings?.[supFact.id]?.[i] ?? t))
+          : popKeys(populations?.[sup.id])
         myPop.forEach((v, idx) => {
           if (typeof v === 'string' && v === '') return
           if (Array.isArray(v) && v.some(c => typeof c !== 'string')) return
@@ -1035,7 +1040,11 @@ export function computePopulationIssues(rawData) {
       const width = shape.columns.length
       const supKeys = popKeys(populations?.[sup.id])
       const rows = subtypeMappings?.[edge.id] ?? []
-      const subPop = populations?.[edge.subId] ?? []
+      // an objectified subtype's instances are its facts (rows aligned with them)
+      const subFact = !otById.has(edge.subId) ? (facts || []).find(f => f.id === edge.subId && f.objectified) : null
+      const subPop = subFact
+        ? (factPopulations?.[subFact.id] ?? []).map((t, i) => nestedEntityMappings?.[subFact.id]?.[i] ?? t)
+        : (populations?.[edge.subId] ?? [])
       const displayInstance = (v) => Array.isArray(v)
         ? `(${v.map(displayInstance).join(', ')})`
         : `"${v}"`

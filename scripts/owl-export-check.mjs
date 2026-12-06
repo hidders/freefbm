@@ -3,8 +3,13 @@
 // that it is in the OWL 2 DL profile and that HermiT finds every class
 // satisfiable; with --pyshacl, checks each shapes graph against SHACL's own
 // shapes (pyshacl -m) on an empty data graph.
-// With --closed-graph, writes the shapes with the closed-graph option.
-//   node scripts/owl-export-check.mjs [--out DIR] [--robot robot.jar] [--pyshacl] [--closed-graph] [--print] [file.ffbm|file.orm …]
+// With --closed-graph, writes the shapes with the closed-graph option. With
+// --data, also writes each schema's population as a data graph
+// (<name>.data.ttl); with --pyshacl that graph is validated against the
+// shapes (it should conform when the population is legal), and with --robot
+// HermiT checks that the ontology is consistent with it (Proposition
+// prop:models of the design note: a valid graph is a model of the ontology).
+//   node scripts/owl-export-check.mjs [--out DIR] [--robot robot.jar] [--pyshacl] [--closed-graph] [--data] [--print] [file.ffbm|file.orm …]
 // Without files it exports the sample. ROBOT: https://robot.obolibrary.org
 // (java -jar robot.jar); its jar is not part of the repository.
 import { createServer } from 'vite'
@@ -23,6 +28,7 @@ const robot = opt('--robot')
 const print = flag('--print')
 const pyshacl = flag('--pyshacl')
 const closedGraph = flag('--closed-graph')
+const withData = flag('--data')
 const files = args.length ? args : [path.join(root, 'src/data/sample.ffbm')]
 fs.mkdirSync(out, { recursive: true })
 
@@ -59,23 +65,32 @@ for (const file of files) {
   } else useOrmStore.getState().loadModel(JSON.parse(text), null)
   const s = useOrmStore.getState()
   for (const schema of s.schemas.filter(x => x.profile !== 'relational')) {
-    const { ttl, shacl, report } = exportOwl(s, { schemaId: schema.id, name: schema.name, closedGraph })
+    const { ttl, shacl, report, data } = exportOwl(s, { schemaId: schema.id, name: schema.name, closedGraph, data: withData })
     const target = path.join(out, `${path.basename(file).replace(/\.[^.]+$/, '')}-${schema.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.ttl`)
     const shapes = target.replace(/\.ttl$/, '.shacl.ttl')
     fs.writeFileSync(target, ttl)
     fs.writeFileSync(shapes, shacl)
+    const dataFile = withData ? target.replace(/\.ttl$/, '.data.ttl') : null
+    if (dataFile) fs.writeFileSync(dataFile, data)
     if (pyshacl) {
       const empty = path.join(out, 'empty.ttl')
       fs.writeFileSync(empty, '')
       try { execFileSync('pyshacl', ['-s', shapes, '-m', '-i', 'none', empty], { stdio: 'pipe' }); console.log('   ✓ shapes graph well-formed (pyshacl -m)') }
       catch (err) { failed++; console.log(`   ✗ shapes graph (pyshacl -m)\n${String(err.stdout ?? '') + String(err.stderr ?? '')}`.trimEnd()) }
+      if (dataFile) {
+        try { execFileSync('pyshacl', ['-s', shapes, '-i', 'none', dataFile], { stdio: 'pipe' }); console.log('   ✓ the population conforms to the shapes') }
+        catch (err) { console.log(`   · the population does not conform to the shapes (fine when it breaks a constraint):\n${String(err.stdout ?? '').split('\n').slice(0, 12).join('\n')}`.trimEnd()) }
+      }
     }
     console.log(`\n── ${path.basename(file)} › ${schema.name} → ${target}`)
     for (const e of report) console.log(`   ${e.level === 'warn' ? '⚠' : '·'} ${e.text}`)
     if (print) console.log(ttl)
     if (robot) {
-      for (const [what, cmd] of [['OWL 2 DL profile', ['validate-profile', '--profile', 'DL', '--input', target]],
-                                 ['classes satisfiable (HermiT)', ['reason', '--reasoner', 'hermit', '--input', target]]]) {
+      const checks = [['OWL 2 DL profile', ['validate-profile', '--profile', 'DL', '--input', target]],
+                      ['classes satisfiable (HermiT)', ['reason', '--reasoner', 'hermit', '--input', target]]]
+      if (dataFile) checks.push(['the ontology is consistent with the population (HermiT)',
+        ['merge', '--input', target, '--input', dataFile, 'reason', '--reasoner', 'hermit']])
+      for (const [what, cmd] of checks) {
         try { execFileSync('java', ['-jar', robot, ...cmd], { stdio: 'pipe' }); console.log(`   ✓ ${what}`) }
         catch (err) { failed++; console.log(`   ✗ ${what}\n${String(err.stdout ?? '') + String(err.stderr ?? '')}`.trimEnd()) }
       }

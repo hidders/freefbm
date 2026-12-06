@@ -838,6 +838,57 @@ $\ax{DifferentIndividuals}$ only per graph. The populations of $E$ are then
 abstract, and the conjecture holds with ``$\popOf(\graphOf(\pop)) =
 \pop$'' weakened to ``isomorphic''.
 
+\subsection{The canonical graph and a check of Lemma~(c)}
+\label{sec:checking}
+
+\paragraph{$\graphOf$ in FreeFBM.} The export writes $\graphOf(\pop)$
+beside the ontology and the shapes (\texttt{<name>.data.ttl}, the dialog's
+\emph{Sample population} option; \texttt{src/export/owlData.js}). Instances
+are IRIs in the namespace \texttt{<base>/data\#}: $\mint$ takes the local
+name of the root type's class, an underscore, and the reference values
+flattened depth first, each percent-encoded (the full stop too) and joined by
+full stops (\iri{data:Room\_MAL.151}). All instances of one root type have
+cells of one shape, so $\mint$ is injective. An instance of a subtype with
+an identifier of its own is the node of the supertype instance that its
+\texttt{subtypeMappings} row names; an objectified fact type's instance is
+the node of its fact. FreeFBM does not store the facts of identifying fact
+types; $\graphOf$ writes them from the cells of what they identify. Values
+that no fact uses are left out (F3), and so are fully derived elements
+(F2).
+
+\paragraph{Traceability.} Each shape that checks a constraint names it:
+$\iri{ffbm:checks}$ on a property shape, a SPARQL constraint or a node shape
+gives the keys of the constraint entries (the Constraints tab) it checks,
+so a validation result names the constraint it is about. Shapes without
+$\iri{ffbm:checks}$ are the structure of Lemma~(b): domains and ranges,
+closed shapes, subtype membership, one value per role of a reified fact.
+
+\paragraph{The check.} \texttt{scripts/owl-coverage-check.mjs} tests
+part~1 of Conjecture~\ref{conj:bijection} with Lemma~(c) on random
+populations. For a schema, it takes the stored population and mutated ones
+(tuples and instances removed, added, duplicated or changed, then repaired
+until population validation reports nothing structural), value-reduces
+each, writes $\graphOf(\pop)$ and validates it with pySHACL against
+$\Sh(S)$, read as it is. For every constraint a shape checks, SHACL must
+report it exactly when its \FBM\ formula is false on $\pop$
+(\texttt{population-coverage-check.mjs} checks that the formulas agree with
+population validation); and no shape without $\iri{ffbm:checks}$ may report
+anything. On 6 December 2026 it found no disagreement on the sample and its
+four variants (61 populations each) and on 31 random schemas of the Rmap
+generator (31 populations each), after three fixes it led to: two in
+$\graphOf$ (an objectified fact type that is a subtype with an identifier
+of its own; stale stored facts of an identifying fact type) and one in
+FreeFBM's own population validation, which did not check that the
+instances of an objectified fact type in a subtype link are in its
+supertype. Part~2 (graphs not of the form $\graphOf(\pop)$) needs the
+import of Section~\ref{sec:import} and is not checked yet.
+
+\paragraph{The ontology.} \texttt{scripts/owl-export-check.mjs --robot
+robot.jar --data} has ROBOT check that $\Ont(S)$ is in the OWL~2 DL
+profile, that HermiT finds every class satisfiable, and that $\Ont(S)$ is
+consistent with $\graphOf(\pop)$ (Proposition~\ref{prop:models} for a legal
+population).
+
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Import}
 \label{sec:import}
@@ -1145,7 +1196,8 @@ The plan, in the order of the workbench's other exports:
     constraint entries of \texttt{formalise} as \texttt{formulaSql.js}
     writes SQL; deontic constraints as shapes of severity
     $\iri{sh:Warning}$.
-  \item The population as the canonical graph $\graphOf(\pop)$.
+  \item The population as the canonical graph $\graphOf(\pop)$ (stage~2,
+    done; Section~\ref{sec:checking}).
   \item An RDF import that reads a graph against an exported schema:
     $\popOf(G)$, then FreeFBM's population validation
     (\texttt{resultIssues}), which by Conjecture~\ref{conj:bijection}
@@ -1157,7 +1209,9 @@ The plan, in the order of the workbench's other exports:
   \item A property-based check in the style of
     \texttt{rmap-property-check.mjs}: random schemas and legal and
     mutated populations, export, SHACL validation (pySHACL) against
-    population validation, and import.
+    population validation (stage~2, done:
+    \texttt{owl-coverage-check.mjs}, Section~\ref{sec:checking}), and
+    import.
 \end{enumerate}
 
 % ═════════════════════════════════════════════════════════════════════════════
