@@ -43,6 +43,8 @@ export default function ImportLogPanel() {
             ? 'The fold is one step: Undo puts the derived elements, the originals and the rules back.'
           : log.kind === 'transform'
             ? 'A new version of the schema and the mapping to it; the old version is not changed. Undo removes both.'
+          : log.kind === 'owl'
+            ? 'This is a new, unsaved model. Save writes a .ffbm file; the .ttl files are not changed.'
             : 'This is a new, unsaved model. Save writes a .ffbm file; the .orm file is not changed.'}
       </div>
     </div>

@@ -1,0 +1,56 @@
+// File › Import OWL ontology and SHACL shapes…: an ontology written by
+// FreeFBM's OWL export (its shapes and data graph beside it, when there),
+// imported as a new, unsaved model with an import log. The schema is laid
+// out on one diagram by the ORM2 auto layout.
+
+import { importOwl, owlDataPopulation } from './owl'
+import { useOrmStore } from '../store/ormStore'
+import { layoutOrmDiagram } from '../layout/ormLayout'
+import { findRefMode } from '../utils/refMode'
+
+// diagrams with more elements than this start empty (auto layout takes long)
+const MAX_LAID_OUT = 250
+
+export function openOwlFiles({ path, content, shapes = null, data = null }) {
+  const store = useOrmStore.getState()
+  const { data: model, log, name } = importOwl({ ontology: content, shapes })
+  let full = model
+  if (data) {
+    // the population needs the schema in the store: load, read, load again
+    store.loadModel(model, null)
+    const s = useOrmStore.getState()
+    const pop = owlDataPopulation(s, s.schemas[0]?.id, data, name)
+    full = { ...model, populations: pop.populations, factPopulations: pop.factPopulations,
+      subtypeMappings: pop.subtypeMappings, nestedEntityMappings: pop.nestedEntityMappings }
+    const n = Object.values(pop.populations).reduce((a, c) => a + c.length, 0) + Object.values(pop.factPopulations).reduce((a, c) => a + c.length, 0)
+    log.push({ level: 'note', text: `Read the sample population from the data graph: ${n} instances and facts.` })
+    for (const t of pop.notes) log.push({ level: 'warn', text: t })
+  }
+  store.loadModel(full, null)
+  const s = useOrmStore.getState()
+  const diagram = s.diagrams.find(d => d.id === s.activeDiagramId) ?? s.diagrams[0]
+  const n = diagram?.occurrences?.length ?? 0
+  if (n > MAX_LAID_OUT) {
+    // too large to lay out at once (and to read): start with an empty diagram
+    s.applyDiagramLayout(diagram.id, { diagram: { ...diagram, occurrences: [], constraintOccurrences: [], subtypeOccurrences: [], subtypeEndpointOccs: {} } })
+    log.push({ level: 'note', text: `The schema has ${n} elements, too many for one diagram: the diagram starts empty. Grow (right of the diagram tabs) offers starting points and adds neighbours.` })
+  } else if (n) {
+    try {
+      // value types that only give reference modes are drawn in their entity types
+      const refFacts = new Set(), refValues = new Set()
+      for (const o of s.objectTypes) {
+        if (o.kind !== 'entity') continue
+        const rm = findRefMode(o, s.facts, s.objectTypes)
+        if (rm) { refFacts.add(rm.factId); refValues.add(rm.vtId) }
+      }
+      const onlyRef = new Set([...refValues].filter(v => s.facts.every(f => refFacts.has(f.id) || !f.roles.some(r => r.objectTypeId === v))))
+      if (onlyRef.size) s.applyDiagramLayout(diagram.id, { diagram: { ...diagram, occurrences: diagram.occurrences.filter(o => !onlyRef.has(o.schemaElementId)) } })
+      const res = layoutOrmDiagram(useOrmStore.getState(), diagram.id)
+      if (res) s.applyDiagramLayout(diagram.id, res)
+    } catch (err) { log.push({ level: 'warn', text: `The diagram could not be laid out (${err?.message ?? err}); use Auto layout.` }) }
+  }
+  const st = useOrmStore.getState()
+  st.markDirty()
+  st.setImportedFrom(path)
+  st.setImportLog({ kind: 'owl', source: path.split(/[\\/]/).pop(), entries: log })
+}

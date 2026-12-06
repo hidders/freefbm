@@ -37,20 +37,27 @@ function positive(n) {
     case 'exists': return positive(n.body)
     case 'and': return n.args.every(positive)
     case 'vcmp': return n.op === '≈'
+    case 'cmp': return n.op === '='
     default: return false
   }
 }
 
 // A role where variable id occurs in a fact atom of n (not an implied link).
-function roleOf(n, id) {
+// The role a variable plays in a fact atom of n; failing that, the role of an
+// objectified fact type whose link fact type it plays (<f>_il_<i>(n, x): x
+// plays role i of f).
+function roleOf(n, id) { return roleIn(n, id, false) ?? roleIn(n, id, true) }
+function roleIn(n, id, links) {
   if (!n || typeof n !== 'object') return null
   if (n.t === 'fact') {
-    if (n.factId.includes('_il_')) return null
+    const m = /^(.+)_il_(\d+)$/.exec(n.factId)
+    if (m) return links && n.args[1] === id ? { kind: 'role', factId: m[1], roleIndex: Number(m[2]) } : null
+    if (links) return null
     const i = n.args.indexOf(id)
     return i >= 0 ? { kind: 'role', factId: n.factId, roleIndex: i } : null
   }
-  for (const k of ['body', 'arg', 'left', 'right']) { const r = roleOf(n[k], id); if (r) return r }
-  for (const a of n.args ?? []) { if (typeof a === 'object') { const r = roleOf(a, id); if (r) return r } }
+  for (const k of ['body', 'arg', 'left', 'right']) { const r = roleIn(n[k], id, links); if (r) return r }
+  for (const a of n.args ?? []) { if (typeof a === 'object') { const r = roleIn(a, id, links); if (r) return r } }
   return null
 }
 
@@ -58,9 +65,44 @@ const free = (vars) => vars.map(v => ({ id: v.id, typeId: v.typeId }))
 const query = (vars, body, target = null) => ({ free: free(vars), target, body })
 
 // Sequences and queries of a set comparison over vars, or null.
+// The roles of vars in a body, each at an atom position of its own: a
+// variable at no role takes one of a variable it equals (x = y) that no
+// earlier variable took (NORMA's join paths over role pairs give such bodies).
+function rolesOf(b, vars) {
+  const occ = (n, id, out = []) => {
+    if (!n || typeof n !== 'object') return out
+    if (n.t === 'fact') {
+      const m = /^(.+)_il_(\d+)$/.exec(n.factId)
+      if (m) { if (n.args[1] === id) out.push({ atom: n, i: 1, role: { kind: 'role', factId: m[1], roleIndex: Number(m[2]) }, link: true }) }
+      else n.args.forEach((a, i) => { if (a === id) out.push({ atom: n, i, role: { kind: 'role', factId: n.factId, roleIndex: i } }) })
+      return out
+    }
+    for (const k of ['body', 'arg', 'left', 'right']) occ(n[k], id, out)
+    for (const a of n.args ?? []) if (typeof a === 'object') occ(a, id, out)
+    return out
+  }
+  const eqs = []
+  const walk = (n) => { if (!n || typeof n !== 'object') return; if (n.t === 'cmp' && n.op === '=') eqs.push([n.left, n.right]); for (const k of ['body', 'arg', 'left', 'right']) walk(n[k]); for (const a of n.args ?? []) if (typeof a === 'object') walk(a) }
+  walk(b)
+  const used = new Set()
+  const take = (os) => { const o = os.find(x => !x.link) ?? os[0]; if (o) used.add(o); return o?.role ?? null }
+  const all = new Map(vars.map(v => [v.id, occ(b, v.id)]))
+  // occurrences are found afresh per variable: compare them by atom and position
+  const same = (a, c) => a.atom === c.atom && a.i === c.i
+  const usedHas = (o) => [...used].some(u => same(u, o))
+  return vars.map(v => {
+    let os = all.get(v.id).filter(o => !usedHas(o))
+    if (!os.length) {
+      const partners = eqs.flatMap(([l, r]) => l === v.id ? [r] : r === v.id ? [l] : [])
+      os = partners.flatMap(w => occ(b, w)).filter(o => !usedHas(o))
+    }
+    return take(os)
+  })
+}
+
 function setComparison(constraintType, vars, bodies) {
   if (!vars.length || !bodies.every(positive)) return null
-  const sequences = bodies.map(b => vars.map(v => roleOf(b, v.id)))
+  const sequences = bodies.map(b => rolesOf(b, vars))
   if (sequences.some(s => s.some(m => !m))) return null
   return { constraintType, sequences, queries: bodies.map(b => query(vars, b)) }
 }
@@ -155,12 +197,27 @@ export function asGraphical(rule) {
   }
   if (n.t === 'iff') return setComparison('equality', vars, [n.left, n.right])
   if (n.t === 'not' && n.arg?.t === 'and' && n.arg.args.length === 2) return setComparison('exclusion', vars, n.arg.args)
+  // Exclusion of more than two parts: ¬(A ∧ B) ∧ ¬(A ∧ C) ∧ ¬(B ∧ C), one per pair.
+  if (n.t === 'and' && n.args.every(p => p.t === 'not' && p.arg?.t === 'and' && p.arg.args.length === 2)) {
+    const parts = [], keys = []
+    for (const p of n.args) for (const a of p.arg.args) { const k = canon(a); if (!keys.includes(k)) { keys.push(k); parts.push(a) } }
+    const pairs = new Set(n.args.map(p => p.arg.args.map(a => keys.indexOf(canon(a))).sort().join(',')))
+    if (parts.length > 2 && pairs.size === n.args.length && n.args.length === parts.length * (parts.length - 1) / 2) return setComparison('exclusion', vars, parts)
+  }
   // Inclusive-or about one variable.
   if (n.t === 'or' && vars.length === 1 && n.args.every(positive)) {
     const t = vars[0]
     const sequences = n.args.map(b => [roleOf(b, t.id)])
     if (sequences.some(s => !s[0])) return null
     return { constraintType: 'inclusiveOr', sequences, queries: n.args.map(b => query([t], b)), targetObjectTypeId: t.typeId }
+  }
+  // Exclusive-or about one variable: (A ∨ B ∨ …) ∧ ¬(A ∧ B) ∧ … (one part per pair).
+  if (n.t === 'and' && vars.length === 1 && n.args[0]?.t === 'or' && n.args[0].args.every(positive) && n.args.slice(1).every(p => p.t === 'not')) {
+    const t = vars[0], ds = n.args[0].args
+    if (n.args.length - 1 !== ds.length * (ds.length - 1) / 2) return null
+    const sequences = ds.map(b => [roleOf(b, t.id)])
+    if (sequences.some(s => !s[0])) return null
+    return { constraintType: 'exclusiveOr', sequences, queries: ds.map(b => query([t], b)), targetObjectTypeId: t.typeId }
   }
   return null
 }

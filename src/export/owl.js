@@ -76,6 +76,7 @@ import { withDerivedPopulations } from '../logic/derivedPopulation.js'
 import { canonicalizePopulationData } from '../utils/populationValidation.js'
 import { formalise } from '../logic/constraintFormulas.js'
 import { formulaToString } from '../logic/renderFormula.js'
+import { formulaToText } from '../logic/formulaText.js'
 import { referenceParts } from '../logic/derivationRule.js'
 import { formulaShapes, constructQuery, Unsupported } from './formulaSparql.js'
 
@@ -273,8 +274,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     if (!ann.length) return ocAxiom(text, comment)
     const reify = (o) => `[] a owl:Axiom ; owl:annotatedSource ${s} ; owl:annotatedProperty ${p} ; owl:annotatedTarget ${o}${annText(ann)} .`
     if (ocSeen.has(text)) {
-      // written before without these annotations: annotate it when its target is no blank node
+      // written before without these annotations: annotate it (a blank node
+      // target is written again, labelled, as the same axiom once more)
       if (!labelled) sections.constraints.push(reify(oInline), '')
+      else { const pre = [], o = labelled(pre); sections.constraints.push(...pre, `${s} ${shown} ${o} .`, reify(o), '') }
       return
     }
     ocSeen.add(text); ocCount++
@@ -418,7 +421,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     return gs.length ? [['ffbm:inGroup', gs]] : []
   }
   // the annotations of an element: definition, note, custom properties, groups
-  const docPairs = (el, id = el?.id) => [
+  const docPairs = (el, id = el?.id, withId = true) => [
+    ['ffbm:id', withId && id ? turtleString(id) : null],
     ['rdfs:comment', el?.definition ? turtleString(el.definition) : null], ['skos:note', el?.note ? turtleString(el.note) : null],
     ...propPairs(el), ...(id ? groupPairs(id) : []), ...derivationPairs(el),
   ]
@@ -435,7 +439,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // written as one property): each role with metadata as an anonymous
   // individual, ffbm:role [ ffbm:roleNumber i ; ffbm:player P ; … ]
   const rolePairs = (f) => f.roles.map((r, i) => {
-    const pairs = [['rdfs:label', r.roleName ? turtleString(r.roleName) : null], ...docPairs(r)]
+    const pairs = [['rdfs:label', r.roleName ? turtleString(r.roleName) : null], ...docPairs(r, r.id, false)]
       .filter(p => p && p[1] != null && p[1] !== '' && !(Array.isArray(p[1]) && !p[1].length))
     if (!pairs.filter(p => p[0] !== 'rdfs:label').length) return null
     const player = iriOf.get(r.objectTypeId)
@@ -443,20 +447,26 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     return ['ffbm:role', `[ ${items.join(' ; ')} ]`]
   }).filter(Boolean)
   // the annotations of a constraint's axioms: its name too
-  const conAnn = (el, id = el?.id, name = el?.name) => [['rdfs:label', name ? turtleString(name) : null], ...docPairs(el, id)]
-    .filter(p => p && p[1] != null && p[1] !== '' && !(Array.isArray(p[1]) && !p[1].length))
+  // (ffbm:id on subtype links, and on a constraint's axioms when they carry
+  // its metadata, so an import can give it back; the shapes' ffbm:checks
+  // name the constraints)
+  const conAnn = (el, id = el?.id, name = el?.name, withId = false) => {
+    const pairs = [['rdfs:label', name ? turtleString(name) : null], ...docPairs(el, id, false)]
+      .filter(p => p && p[1] != null && p[1] !== '' && !(Array.isArray(p[1]) && !p[1].length))
+    return (withId || pairs.length) && id ? [['ffbm:id', turtleString(id)], ...pairs] : pairs
+  }
   const annText = (ann) => ann.map(([p, o]) => ` ; ${p} ${Array.isArray(o) ? o.join(', ') : o}`).join('')
   // name and description of a constraint, for its shapes
   const shMeta = (el, name = el?.name) => (name || el?.definition) ? { name: name || null, description: el?.definition || null } : null
   for (const o of ots) {
     if (o.kind !== 'entity') continue
-    block(sections.classes, iriOf.get(o.id), [['a', 'owl:Class'], ['rdfs:label', labelsOf(o)], ...docPairs(o)])
+    block(sections.classes, iriOf.get(o.id), [['a', 'owl:Class'], ['rdfs:label', labelsOf(o)], ...docPairs(o), ['ffbm:independent', o.isIndependent ? 'true' : null]])
     sh.vocabClass(iriOf.get(o.id))
   }
   for (const f of objectified.values()) {
     if (!info.has(f.id)) continue
     block(sections.classes, iriOf.get(f.id), [['a', 'owl:Class'], ['rdfs:label', labelsOf(f, 'objectifiedName')],
-      ['ffbm:reading', readingLiterals(f)], ...docPairs(f)], `objectified fact type, reified (one node per fact)`)
+      ['ffbm:reading', readingLiterals(f)], ...docPairs(f), ['ffbm:independent', f.isIndependent ? 'true' : null]], `objectified fact type, reified (one node per fact)`)
     sh.vocabClass(iriOf.get(f.id))
     if (f.objectifiedKind === 'value') listed('objectifiedValue', f.objectifiedName)
   }
@@ -472,6 +482,14 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   }
 
   // ── datatypes ─────────────────────────────────────────────────────────────
+  // FreeFBM's own datatype, so an import gives it back: ffbm:datatype
+  // "<profile>/<datatype>" and its parameters as JSON (ffbm:datatypeParams)
+  const datatypePairs = (o) => {
+    const a = o.datatypeAssignment
+    if (!a?.datatypeId) return []
+    const params = Object.keys(a.params ?? {}).length ? turtleString(JSON.stringify(a.params)) : null
+    return [['ffbm:datatype', turtleString(`${a.profileId ?? ''}/${a.datatypeId}`)], ['ffbm:datatypeParams', params]]
+  }
   const shDatatype = new Map()   // value type id → the XML Schema datatype the shapes check
   for (const o of ots) {
     if (o.kind !== 'value') continue
@@ -485,7 +503,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     }
     // a value range (alethic) restricts the datatype itself: V's values are exactly those in range
     const vr = !o.valueRangeDeontic && dt !== 'rdfs:Literal' ? rangeParts(o.valueRange, dt) : null
-    block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', vr ? owlRange(vr, dt) : dt], ...docPairs(o)],
+    block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', vr ? owlRange(vr, dt) : dt], ...datatypePairs(o), ...docPairs(o)],
       OUTSIDE_OWL[kind] ? `${OUTSIDE_OWL[kind]} is not in the OWL 2 datatype map: rdfs:Literal here, checked as ${OUTSIDE_OWL[kind]} by the shapes`
         : vr ? `value range of ${o.name}: the datatype is restricted to it` : null)
   }
@@ -497,7 +515,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const players = f.roles.map(r => r.objectTypeId)
       block(sections.properties, fi.p, [['a', fi.data ? 'owl:DatatypeProperty' : 'owl:ObjectProperty'],
         ['rdfs:label', turtleString(fi.label)],
-        ['ffbm:reading', readingLiterals(f)], ...docPairs(f),
+        ['ffbm:reading', readingLiterals(f)], ['ffbm:subjectRole', fi.subj ? String(fi.subj + 1) : null], ...docPairs(f),
         ['rdfs:domain', iriOf.get(players[fi.subj])], ['rdfs:range', iriOf.get(players[fi.obj])], ...rolePairs(f)])
       sh.subjects(fi.p, iriOf.get(players[fi.subj]), players[fi.subj])
       sh.vocabProp(fi.p)
@@ -509,7 +527,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
         block(sections.properties, fi.rho[i], [['a', data ? 'owl:DatatypeProperty' : 'owl:ObjectProperty'],
           ['a', 'owl:FunctionalProperty'],
           ['rdfs:label', turtleString(`role ${i + 1} (${r.roleName || nameOfPlayer(r.objectTypeId)}) of ${fi.cls.slice(1)}`)],
-          ['rdfs:domain', fi.cls], ['rdfs:range', iriOf.get(r.objectTypeId)], ...docPairs(r)])
+          ['ffbm:roleNumber', String(i + 1)],
+          ['rdfs:domain', fi.cls], ['rdfs:range', iriOf.get(r.objectTypeId)], ...docPairs(r, r.id, false)])
         ocAxiom(`${fi.cls} rdfs:subClassOf ${some({ p: fi.rho[i], data })} .`, `every ${fi.cls.slice(1)} node has role ${i + 1}`)
         sh.subjects(fi.rho[i], fi.cls, f.id)
         sh.vocabProp(fi.rho[i])
@@ -530,7 +549,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     const sup = st.superId
     if (!isClassId(sup) || (supersOf.get(st.subId) ?? []).includes(sup)) continue
     supersOf.set(st.subId, [...(supersOf.get(st.subId) ?? []), sup])
-    osAxiom(iriOf.get(st.subId), 'rdfs:subClassOf', iriOf.get(sup), `subtype link ${nameOfPlayer(st.subId)} ⊑ ${nameOfAny(st.superId)}`, [], conAnn(st, st.id, st.name))
+    osAxiom(iriOf.get(st.subId), 'rdfs:subClassOf', iriOf.get(sup), `subtype link ${nameOfPlayer(st.subId)} ⊑ ${nameOfAny(st.superId)}`, [],
+      // an objectified fact type's link that does not pass the identifier on (its key in O_s does not show it)
+      [...conAnn(st, st.id, st.name, true), ...(objectified.has(st.subId) && st.inheritsPreferredIdentifier === false ? [['ffbm:ownIdentifier', 'true']] : [])])
     sh.nodeClass(iriOf.get(st.subId), iriOf.get(sup), `subtype link: an instance states its supertype ${nameOfPlayer(sup)}`)
     if (st.inheritsPreferredIdentifier === false) listed('ownId', nameOfPlayer(st.subId))
   }
@@ -608,7 +629,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       if (!exprs) { listed('reifiedId', nameOfPlayer(e.id)); identified.add(e.id); continue }
       const pe = piElement(rm, cp)
       const [keyChecks, oneChecks] = piKeys(pe, rm, cp)
-      writeOsKey(cls, exprs, `preferred identifier of ${nameOfPlayer(e.id)}`, pe ? conAnn(pe) : [], pe ? shMeta(pe) : null, keyChecks)
+      writeOsKey(cls, exprs, `preferred identifier of ${nameOfPlayer(e.id)}`, pe ? conAnn(pe, pe.id, pe.name, !!pe.constraintType) : [], pe ? shMeta(pe) : null, keyChecks)
       exprs.forEach(x => implied(cls, x, `identifier of ${nameOfPlayer(e.id)}`, oneChecks))
       identified.add(e.id)
     } else if (cp) {
@@ -769,7 +790,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // ── metadata declarations: custom properties and groups ───────────────────
   const TYPE_RANGE = { number: 'xsd:decimal', boolean: 'xsd:boolean' }
   for (const d of propDefs) {
-    block(sections_meta, propIri.get(d.id), [['a', 'owl:AnnotationProperty'], ['rdfs:label', turtleString(d.name || 'Property')],
+    block(sections_meta, propIri.get(d.id), [['a', 'owl:AnnotationProperty'], ['rdfs:label', turtleString(d.name || 'Property')], ['ffbm:id', turtleString(d.id)],
       ['rdfs:comment', d.description ? turtleString(d.description) : null], ['ffbm:category', d.category ? turtleString(d.category) : null],
       ['ffbm:valueType', turtleString(d.type ?? 'string')],
       ['ffbm:choice', d.type === 'enum' && (d.options ?? []).length ? d.options.map(o => turtleString(o)) : null],
@@ -805,12 +826,13 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     '',
     `<${base.replace(/#$/, '')}> a owl:Ontology ;`,
     `    rdfs:label ${turtleString(modelName)} ;`,
+    `    ffbm:language ${turtleString(baseLang)} ;`,
     `    rdfs:comment ${turtleString('Exported from FreeFBM. Valid graphs are those that conform to the SHACL shapes exported with it.')} .`,
     '',
     'ffbm:part a owl:AnnotationProperty ;',
     `    rdfs:comment ${turtleString('"O_s" on an axiom of the structure: subclass links and identifying keys. Unannotated logical axioms are constraints (O_c).')} .`,
     'ffbm:reading a owl:AnnotationProperty ;',
-    `    rdfs:comment ${turtleString('A reading of the fact type the element stands for.')} .`,
+    `    rdfs:comment ${turtleString('A reading of the fact type the element stands for: its text with {i} for the player of role i (numbered from 0), as NORMA writes readings; {i:case} gives the case the slot takes.')} .`,
     'skos:note a owl:AnnotationProperty .',
     'ffbm:inGroup a owl:AnnotationProperty ;',
     `    rdfs:comment ${turtleString('The groups an element or constraint is in.')} .`,
@@ -825,6 +847,19 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     `    rdfs:comment ${turtleString('"full" on a fully derived type or fact type (a valid graph holds exactly what its rule derives), "semi" on a semi-derived one (at least that).')} .`,
     'ffbm:derivation a owl:AnnotationProperty ;',
     `    rdfs:comment ${turtleString('The derivation rule of a derived element, as a formula of FBM logic.')} .`,
+    'ffbm:language a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString('The language of the model, whose labels and readings are its own; the others are translations.')} .`,
+    'ffbm:id a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString('The FreeFBM id of the element, constraint or subtype link, which the shapes name in ffbm:checks.')} .`,
+    'ffbm:subjectRole a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString('The role (numbered from 1) whose player is the subject of a property, when it is not role 1.')} .`,
+    'ffbm:datatype a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString('The FreeFBM datatype of a value type, as profile/datatype.')} .`,
+    'ffbm:datatypeParams a owl:AnnotationProperty .',
+    'ffbm:ownIdentifier a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString("On a subtype link of an objectified fact type: the subtype keeps an identifier of its own (its facts), not its supertype's.")} .`,
+    'ffbm:independent a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString('An independent object type: its instances need play no role besides their identification.')} .`,
     'ffbm:default a owl:AnnotationProperty ;',
     `    rdfs:comment ${turtleString('The value of a custom property on an element that has none of its own.')} .`,
     '',
@@ -840,7 +875,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ...part('Metadata: custom properties and groups', sections_meta),
   ].join('\n').replace(/\n{3,}/g, '\n\n')
 
-  const shacl = sh.write({ modelName, date, ontology: `<${base.replace(/#$/, '')}>`, closedGraph })
+  const shacl = sh.write({ modelName, date, ontology: `<${base.replace(/#$/, '')}>`, closedGraph, formulaOf: formulaTextOf })
   if (closedGraph) report.push({ level: 'note', text: 'Closed graph: the shapes also refuse every triple outside the schema\'s vocabulary (any other property, a type that is not one of its classes) except labels and comments (rdfs:label, rdfs:comment), so the ontology is consistent with the whole graph.' })
   report.unshift({ level: 'note', text: `${ots.filter(o => o.kind === 'entity').length + objectified.size} entity types and objectified fact types, ${ots.filter(o => o.kind === 'value').length} value types and ${info.size} fact types written; ${ocCount} constraint axioms and ${sh.count() + (closedGraph ? 1 : 0)} shapes. Base IRI ${base}` })
   // the population as a data graph (option data: true for the state's own
@@ -867,9 +902,25 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     dataGraph = writePopulationGraph({ base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification }, pop)
     for (const t of dataGraph.notes) note(t)
   }
-  return { ttl, shacl, report, base, derive, constructed, data: dataGraph?.ttl ?? null, dataUsed: dataGraph?.used ?? null }
+  // how the graph names things, for reading a data graph back (readPopulationGraph)
+  const graphContext = { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification }
+  return { ttl, shacl, report, base, derive, constructed, data: dataGraph?.ttl ?? null, dataUsed: dataGraph?.used ?? null, graphContext }
 
   // ── the formalised constraints, shape names and messages ──────────────────
+  // A constraint's formula as text an import reads back (ffbm:formula):
+  // elements named by their IRIs, a link fact type by its fact type's with
+  // !il_<i> (formulaText.js)
+  function formulaTextOf(key) {
+    if (/:(uc|mand|pi):|:exactlyOne$|^disj:|^part:|:il(:|$)|:possible:/.test(key)) return null
+    const e = entryOf(key)
+    if (!e?.formula) return null
+    const home = (fid) => info.get(fid)?.p ?? info.get(fid)?.cls ?? null
+    const names = {
+      type: (id) => iriOf.get(id) ?? null,
+      fact: (fid) => { const m = /^(.*)_il_(\d+)$/.exec(fid); return m ? (home(m[1]) ? `${home(m[1])}!il_${m[2]}` : null) : home(fid) },
+    }
+    try { return formulaToText(e.formula, names) } catch { return null }
+  }
   function formalOf() {
     if (formalOf.done) return formalOf.value
     formalOf.done = true
@@ -1438,6 +1489,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const derivation = /:derivation(:\d+)?$/.test(e.key)
       const what = `${e.kind}${e.subject ? `: ${e.subject}` : ''}`
       if (!e.formula) { if (!/^Spans every role/.test(e.note ?? '')) listed('notChecked', `${what} (${(e.note ?? 'no formula').replace(/\.$/, '')})`); continue }
+      const con0 = constraints.find(c => c.id === owner)
       // a derivation rule ∀x̄ (D ↔ φ) as its two directions, each a shape of
       // its own: every derived fact is in the graph (φ → D), and every one
       // in the graph is derived (D → φ)
@@ -1446,6 +1498,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       try { written = parts.map(p => ({ ...p, queries: formulaShapes(p.formula, ctx) })) } catch (err) {
         if (!(err instanceof Unsupported)) throw err
         listed('notChecked', `${what} (${err.message})`)
+        // kept for an import: a deactivated shape with its formula
+        sh.unchecked({ key: e.key, name: shapeName(`${e.kind.replace(/,.*$/, '')} not checked`), why: `${what}: not checked (${err.message})`, meta: con0 ? shMeta(con0) : null })
         continue
       }
       const deontic = e.formula.t === 'obligatory'
@@ -1496,6 +1550,12 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     rd.roleOrder.forEach((ri, k) => { s += ` ${nameOf(f.roles[ri]?.objectTypeId)} ${rd.parts[k + 1] ?? ''}` })
     return s.replace(/\s+/g, ' ').trim()
   }
+  // a reading as NORMA writes one: the text with {i} for role i's player
+  function readingTemplate(rd) {
+    const bits = [rd.parts[0]]
+    rd.roleOrder.forEach((ri, k) => bits.push(`{${ri}${rd.cases?.[k] ? `:${rd.cases[k]}` : ''}}`, rd.parts[k + 1]))
+    return bits.map(b => String(b ?? '').trim()).filter(Boolean).join(' ')
+  }
   function readingLiterals(f) {
     const out = []
     const n = f.roles.length
@@ -1504,12 +1564,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       ...(f.readingParts ? [{ roleOrder: id, parts: f.readingParts }] : []),
       ...(f.alternativeReadings ?? []).filter(r => r?.parts && r?.roleOrder),
     ]
-    const liveName = (oid) => otById.get(oid)?.name ?? objectified.get(oid)?.objectifiedName ?? '?'
-    for (const rd of live) if (rd.parts.length === n + 1) out.push(turtleString(readingText(f, rd, liveName)) + langTag(viewLang))
+    for (const rd of live) if (rd.parts.length === n + 1) out.push(turtleString(readingTemplate(rd)) + langTag(viewLang))
     for (const [l, lex] of Object.entries(f.lexicon ?? {})) {
       if (l === viewLang) continue
-      const nm = (oid) => (otById.get(oid) ?? objectified.get(oid))?.lexicon?.[l]?.[otById.has(oid) ? 'name' : 'objectifiedName'] ?? liveName(oid)
-      for (const rd of lex?.readings ?? []) if (rd?.parts?.length === n + 1 && rd.roleOrder) out.push(turtleString(readingText(f, rd, nm)) + langTag(l))
+      for (const rd of lex?.readings ?? []) if (rd?.parts?.length === n + 1 && rd.roleOrder) out.push(turtleString(readingTemplate(rd)) + langTag(l))
     }
     return out.length ? out : null
   }
@@ -1538,6 +1596,7 @@ function shapesBuilder(base) {
   const classChecks = []           // { cls, sup, why, checks }: sh:class shapes of their own
   const generated = []             // { name, focus, queries, checks, message, deontic, meta }: shapes written from formulas
   const cores = []                 // { name, targets, body, checks, message, meta, why }: constraints in SHACL Core
+  const unchecked = []             // { key, name, why, meta }: constraints no shape checks
   let disjointRoots = null
   let closed = []                  // [{ root, props }]
   const vocab = { classes: new Set(), props: new Set() }   // the ontology's classes and properties
@@ -1621,6 +1680,8 @@ function shapesBuilder(base) {
     // a constraint that SHACL Core says exactly: a node shape of its own with
     // its targets and constraint components (body), naming the constraint
     core(g) { cores.push(g) },
+    // a constraint no shape checks: a deactivated shape that keeps its formula
+    unchecked(g) { unchecked.push(g) },
     // the keys of the constraints the shapes check so far
     checkedKeys() {
       const out = new Set()
@@ -1634,7 +1695,7 @@ function shapesBuilder(base) {
     },
     count() { return nodes.size + subjects.size + valueMand.length + classChecks.length + generated.length + cores.length + (disjointRoots ? 1 : 0) },
 
-    write({ modelName, date, ontology, closedGraph = false }) {
+    write({ modelName, date, ontology, closedGraph = false, formulaOf = () => null }) {
       const out = []
       const shape = (t) => `shape:${local(t)}`
       const fieldLines = (p) => [
@@ -1644,6 +1705,7 @@ function shapesBuilder(base) {
       const Q = '"""'
       // the entry keys (Constraints tab) of the constraints a shape checks
       const checksLine = (ks) => ks?.length ? `ffbm:checks ${ks.map(turtleString).join(', ')}` : null
+      // the formulas of the constraints a shape checks, for an import
       const qMeta = (m) => m ? [m.name && `rdfs:label ${turtleString(m.name)}`, m.description && `rdfs:comment ${turtleString(m.description)}`].filter(Boolean).map(x => `    ${x} ;\n`).join('') : ''
       const sparql = (q) => `sh:sparql [\n    a sh:SPARQLConstraint ;\n${qMeta(q.meta)}${q.checks?.length ? `    ${checksLine(q.checks)} ;\n` : ''}    sh:message ${turtleString(q.message)} ;\n    sh:select ${Q}\n    ${q.select.replace(/\\/g, '\\\\')}\n    ${Q}\n  ]`
       // sh:name and sh:description of a property shape, from the constraints it checks
@@ -1719,6 +1781,15 @@ function shapesBuilder(base) {
         out.push(`# ${g.why}`, `shape:${g.name} ${joinParts(parts)} .`, '')
       }
 
+      const kept = unchecked.map(g => ({ ...g, formula: formulaOf(g.key) })).filter(g => g.formula)
+      if (kept.length) out.push('# ── Constraints the shapes do not check ──────────────────────────────────', '',
+        '# Deactivated (sh:deactivated): each keeps its constraint\'s formula (ffbm:formula), so', '# that an import gives the constraint back.', '')
+      for (const g of kept) {
+        const parts = ['a sh:NodeShape', 'sh:targetNode shape:Graph', 'sh:deactivated true', ...qMeta(g.meta).split(' ;\n').map(x => x.trim()).filter(Boolean),
+          `ffbm:notChecked ${turtleString(g.key)}`, `ffbm:formula ${turtleString(g.formula)}`]
+        out.push(`# ${g.why}`, `shape:${g.name} ${joinParts(parts)} .`, '')
+      }
+
       // The closed-graph option: one SPARQL shape on a fixed focus node
       // (sh:targetNode needs no triple about it in the data graph) that
       // reports every triple outside the ontology's vocabulary. A graph that
@@ -1769,6 +1840,10 @@ function shapesBuilder(base) {
         `    rdfs:label ${turtleString(`${modelName} (shapes)`)} ;`,
         `    owl:imports ${ontology} .`,
         '',
+        'ffbm:formula a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString('The formula of FBM logic of the constraint a shape checks, as text a program reads back: elements named by their IRIs (src/logic/formulaText.js).')} .`,
+        'ffbm:notChecked a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString('On a deactivated shape: a constraint the shapes do not check, by its key.')} .`,
         'ffbm:checks a owl:AnnotationProperty ;',
         `    rdfs:comment ${turtleString('The constraints a shape checks, by their keys in FreeFBM (the Constraints tab), so that a validation result names its constraint.')} .`,
         '',
