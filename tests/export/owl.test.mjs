@@ -118,3 +118,20 @@ test('shapes: closed roots, counts, keys, datatypes, value-type mandatory roles'
   // the roots are disjoint
   assert.match(shacl, /^shape:DisjointRoots a sh:NodeShape ;\n  sh:targetClass :Person, :Company/m)
 })
+
+test('shapes: the closed-graph option', () => {
+  // off by default
+  assert.doesNotMatch(exportOwl(model(), { name: 'Test' }).shacl, /ClosedGraph/)
+  const { shacl, report } = exportOwl(model(), { name: 'Test', closedGraph: true })
+  const shape = shacl.match(/^shape:ClosedGraph a sh:NodeShape ;[\s\S]*?(\n\n|$(?![\s\S]))/m)?.[0] ?? ''
+  assert.match(shape, /sh:targetNode shape:Graph/)
+  const T = 'http://example.org/freefbm/test#'
+  // every property of the ontology and rdf:type are allowed
+  for (const p of ['hasPersonNr', 'personWorksForCompanyInYearPerson', 'codeMapsToCodeCode1']) assert.ok(shape.includes(`<${T}${p}>`), p)
+  assert.match(shape, /FILTER \(!\(\?p IN \(<http:\/\/www\.w3\.org\/1999\/02\/22-rdf-syntax-ns#type>/)
+  // types: the classes of the ontology, unaries and reified fact types included
+  for (const c of ['Person', 'Company', 'PersonSmokes', 'PersonWorksForCompanyInYear', 'CodeMapsToCode']) assert.ok(shape.includes(`<${T}${c}>`), c)
+  // a fully derived type is not in the vocabulary
+  assert.ok(!shape.includes(`<${T}Adult>`))
+  assert.ok(report.some(e => /^Closed graph/.test(e.text)))
+})

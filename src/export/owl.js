@@ -105,7 +105,7 @@ export function defaultOwlBase(name) {
 
 // ── the export ──────────────────────────────────────────────────────────────
 
-export function exportOwl(state, { schemaId = null, name = null, base = null } = {}) {
+export function exportOwl(state, { schemaId = null, name = null, base = null, closedGraph = false } = {}) {
   const report = []
   const note = (text) => report.push({ level: 'note', text })
   const warn = (text) => report.push({ level: 'warn', text })
@@ -280,14 +280,17 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
   for (const o of ots) {
     if (o.kind !== 'entity') continue
     block(sections.classes, iriOf.get(o.id), [['a', 'owl:Class'], ['rdfs:label', labelsOf(o)], ...docPairs(o)])
+    sh.vocabClass(iriOf.get(o.id))
   }
   for (const f of objectified.values()) {
     if (!info.has(f.id)) continue
     block(sections.classes, iriOf.get(f.id), [['a', 'owl:Class'], ['rdfs:label', labelsOf(f, 'objectifiedName')],
       ['ffbm:reading', readingLiterals(f)], ...docPairs(f)], `objectified fact type, reified (one node per fact)`)
+    sh.vocabClass(iriOf.get(f.id))
     if (f.objectifiedKind === 'value') listed('objectifiedValue', f.objectifiedName)
   }
   for (const fi of info.values()) {
+    if (fi.mode === 'unary' || (fi.mode === 'reified' && !fi.objectified)) sh.vocabClass(fi.cls)
     if (fi.mode === 'unary') {
       block(sections.classes, fi.cls, [['a', 'owl:Class'], ['rdfs:label', turtleString(readingText(fi.f, readingsOf(fi.f)[0], nameOfPlayer))],
         ['ffbm:reading', readingLiterals(fi.f)], ...docPairs(fi.f)], 'unary fact type')
@@ -324,6 +327,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
         ['ffbm:reading', readingLiterals(f)], ...docPairs(f),
         ['rdfs:domain', iriOf.get(players[fi.subj])], ['rdfs:range', iriOf.get(players[fi.obj])]])
       sh.subjects(fi.p, iriOf.get(players[fi.subj]), players[fi.subj])
+      sh.vocabProp(fi.p)
       sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, rangeOf(players[fi.obj]), `the values of ${fi.p.slice(1)}`)
       if (fi.data) sh.into(players[fi.obj], fi.p)
     } else if (fi.mode === 'reified') {
@@ -335,6 +339,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
           ['rdfs:domain', fi.cls], ['rdfs:range', iriOf.get(r.objectTypeId)]])
         ocAxiom(`${fi.cls} rdfs:subClassOf ${some({ p: fi.rho[i], data })} .`, `every ${fi.cls.slice(1)} node has role ${i + 1}`)
         sh.subjects(fi.rho[i], fi.cls, f.id)
+        sh.vocabProp(fi.rho[i])
         sh.prop(fi.cls, { p: fi.rho[i] }, { ...rangeOf(r.objectTypeId), minCount: 1, maxCount: 1 }, `role ${i + 1}: exactly one value`)
         if (data) sh.into(r.objectTypeId, fi.rho[i])
       })
@@ -599,8 +604,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null } =
     ...part('Constraints (O_c)', sections.constraints),
   ].join('\n').replace(/\n{3,}/g, '\n\n')
 
-  const shacl = sh.write({ modelName, date, ontology: `<${base.replace(/#$/, '')}>` })
-  report.unshift({ level: 'note', text: `${ots.filter(o => o.kind === 'entity').length + objectified.size} entity types and objectified fact types, ${ots.filter(o => o.kind === 'value').length} value types and ${info.size} fact types written; ${ocCount} constraint axioms and ${sh.count()} shapes. Base IRI ${base}` })
+  const shacl = sh.write({ modelName, date, ontology: `<${base.replace(/#$/, '')}>`, closedGraph })
+  if (closedGraph) report.push({ level: 'note', text: 'Closed graph: the shapes also refuse every triple outside the schema\'s vocabulary (any other property, a type that is not one of its classes), so a graph that conforms is exactly its part in the schema\'s vocabulary, and the ontology is consistent with the whole graph.' })
+  report.unshift({ level: 'note', text: `${ots.filter(o => o.kind === 'entity').length + objectified.size} entity types and objectified fact types, ${ots.filter(o => o.kind === 'value').length} value types and ${info.size} fact types written; ${ocCount} constraint axioms and ${sh.count() + (closedGraph ? 1 : 0)} shapes. Base IRI ${base}` })
   return { ttl, shacl, report, base }
 
   // ── readings ──────────────────────────────────────────────────────────────
@@ -660,6 +666,7 @@ function shapesBuilder(base) {
   const keys = new Set()
   let disjointRoots = null
   let closed = []                  // [{ root, props }]
+  const vocab = { classes: new Set(), props: new Set() }   // the ontology's classes and properties
 
   const node = (cls) => {
     if (!nodes.has(cls)) nodes.set(cls, { cls, classes: [], props: new Map(), sparql: [] })
@@ -713,6 +720,8 @@ function shapesBuilder(base) {
         select: `SELECT $this ?other WHERE {\n      ${lines.join('\n      ')}\n    }`,
       })
     },
+    vocabClass(c) { if (c) vocab.classes.add(c) },
+    vocabProp(p) { if (p) vocab.props.add(p) },
     rootsDisjoint(roots) { disjointRoots = roots },
     close(roots, rootsOf) {
       const props = new Map(roots.map(r => [r, new Set()]))
@@ -722,7 +731,7 @@ function shapesBuilder(base) {
     },
     count() { return nodes.size + subjects.size + valueMand.length + (disjointRoots ? 1 : 0) },
 
-    write({ modelName, date, ontology }) {
+    write({ modelName, date, ontology, closedGraph = false }) {
       const out = []
       const shape = (t) => `shape:${local(t)}`
       const fieldLines = (p) => [
@@ -776,6 +785,22 @@ function shapesBuilder(base) {
         })])} .`, '')
       }
 
+      // The closed-graph option: one SPARQL shape on a fixed focus node
+      // (sh:targetNode needs no triple about it in the data graph) that
+      // reports every triple outside the ontology's vocabulary. A graph that
+      // conforms is then G|_S itself (owl-export.tex, def:closedgraph).
+      if (closedGraph) {
+        const RDF_TYPE = '<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>'
+        const props = [RDF_TYPE, ...[...vocab.props].map(full)]
+        const classes = [...vocab.classes].map(full)
+        out.push('# ── Closed graph: no triple outside the schema\'s vocabulary ─────────────', '')
+        out.push('# The focus node shape:Graph stands for the data graph as a whole; it need not occur in it.')
+        out.push(`shape:ClosedGraph ${joinParts(['a sh:NodeShape', 'sh:targetNode shape:Graph', sparql({
+          message: 'A triple outside the schema\'s vocabulary: {?s} {?p} {?o}.',
+          select: `SELECT $this ?s ?p ?o ?value WHERE {\n      ?s ?p ?o .\n      BIND (?s AS ?value)\n      FILTER (!(?p IN (${props.join(', ')}))\n        || (?p = ${RDF_TYPE} && !(?o IN (${classes.length ? classes.join(', ') : '<urn:none>'}))))\n    }`,
+        })])} .`, '')
+      }
+
       const head = [
         `# ${modelName}: SHACL shapes written by FreeFBM, ${date}.`,
         '#',
@@ -786,6 +811,12 @@ function shapesBuilder(base) {
         '#   pyshacl -s model.shacl.ttl -i none data.ttl',
         '# The ontology (owl:imports below) says what the terms mean; validation does not',
         '# need it.',
+        ...(closedGraph ? [
+          '#',
+          '# Closed graph: shape:ClosedGraph also refuses every triple outside the schema\'s',
+          '# vocabulary (another property, or a type that is not one of its classes), so a graph',
+          '# that conforms holds nothing else, and the ontology is consistent with all of it.',
+        ] : []),
         '',
         `@prefix : <${ontNs}> .`,
         `@prefix shape: <${shapeNs}> .`,

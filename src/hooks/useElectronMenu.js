@@ -10,7 +10,6 @@ import { activeReadOnly } from '../relational/face'
 import { activeSchemaIdOf } from '../store/storeHelpers'
 import { sqlSettings } from '../relational/enforcement'
 import { exportNorma } from '../export/norma'
-import { exportOwl } from '../export/owl'
 import { runSchemaAction, schemaMenuState } from '../utils/schemaActions'
 import { runMappingAction, mappingMenuState } from '../utils/mappingActions'
 import { panelFontScaleFocused, stepPanelFontScale } from '../utils/panelFontScale'
@@ -122,8 +121,8 @@ export function useElectronMenu() {
     })
 
     // File › Export OWL ontology and SHACL shapes…: the active ORM2 schema as an OWL 2
-    // ontology and SHACL shapes (export/owl.js, docs/logic/owl-export.tex); what it
-    // left out is shown in the import log panel.
+    // ontology and SHACL shapes, through OwlExportDialog.jsx (the closed-graph
+    // option; export/owl.js, docs/logic/owl-export.tex).
     on('menu:exportOwl', async () => {
       const s = useOrmStore.getState()
       const schema = s.schemas.find(x => x.id === activeSchemaIdOf(s))
@@ -133,14 +132,7 @@ export function useElectronMenu() {
       }
       const base = (s.filePath ?? s.importedFrom ?? '').split(/[\\/]/).pop().replace(/\.(ffbm|orm2|json|orm)$/i, '')
       const name = (s.schemas.length > 1 ? schema?.name : base) || schema?.name || 'Model'
-      let result
-      try { result = exportOwl(s, { schemaId: schema?.id ?? null, name }) }
-      catch (err) { alert(`The export failed.${err?.message ? `\n${err.message}` : ''}`); return }
-      const saved = await api.saveOwl({ defaultPath: `${name.replace(/[^\p{L}\p{N}_ -]+/gu, '_')}.ttl`, content: result.ttl, shapes: result.shacl })
-      if (saved) {
-        const file = (x) => x.split(/[\\/]/).pop()
-        s.setImportLog({ kind: 'export', source: `${file(saved.path)} and ${file(saved.shapesPath)}`, entries: result.report })
-      }
+      useOrmStore.setState({ owlExportDialog: { schemaId: schema?.id ?? null, name } })
     })
 
     on('menu:exportSql', async () => {

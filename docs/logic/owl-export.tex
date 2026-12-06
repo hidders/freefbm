@@ -15,6 +15,7 @@
 \newtheorem{lemma}[theorem]{Lemma}
 \newtheorem{proposition}[theorem]{Proposition}
 \newtheorem{conjecture}[theorem]{Conjecture}
+\newtheorem{corollary}[theorem]{Corollary}
 
 \theoremstyle{definition}
 \newtheorem{definition}{Definition}
@@ -311,6 +312,49 @@ links rather than constraints (the unary classes). The export marks
 $\Os$ with an axiom annotation, and the import uses it.
 \end{remark}
 
+\subsection{Closed graphs}
+\label{sec:closedgraph}
+
+Validity looks only at $G|_S$: the shapes ignore the triples of other
+vocabularies, which is what RDF data usually needs (labels, provenance,
+metadata), and which Definition~\ref{def:equiv} forgets. The price is that
+Proposition~\ref{prop:models} gives the consistency of $\Ont(S) \cup
+G|_S$ only. A valid graph may hold $(\iri{:c1}, \iri{owl:sameAs},
+\iri{:c2})$ between two countries with different codes: the shapes ignore
+it, the population read from $G|_S$ is legal, and $\Ont(S) \cup G$ is
+inconsistent, as \prop{hasCode} is functional.
+
+\begin{definition}[Closed-valid graphs]\label{def:closedgraph}
+$G$ is \emph{closed-valid} for $S$ when it is valid and $G = G|_S$: the
+predicate of every triple is $\iri{rdf:type}$ or a property of
+$\Ont(S)$, and the object of every type triple is a class of $\Ont(S)$.
+\end{definition}
+
+\begin{corollary}\label{cor:closedgraph}
+If $G$ is closed-valid for $S$, then $\Ont(S) \cup G$ is consistent.
+\end{corollary}
+
+\begin{proof}
+$G = G|_S$, and Proposition~\ref{prop:models}.
+\end{proof}
+
+So for closed-valid graphs both readings agree: the graph conforms to the
+shapes, and the ontology derives no contradiction from all of it. The
+bijection of Conjecture~\ref{conj:bijection} is unchanged, since a valid
+graph and its restriction $G|_S$ are equivalent and the latter is
+closed-valid. Closed-valid graphs are what the correspondence is about
+when it is stated without $G|_S$: a closed-valid graph is exactly the
+canonical graph of a legal population, up to renaming.
+
+The export makes this concrete as an option, off by default (most users of
+an OWL export expect data that says more than the schema): the shapes
+graph then holds one more shape, \iri{shape:ClosedGraph}, a SPARQL
+constraint on a fixed focus node (\iri{sh:targetNode}, which needs no
+triple about that node in the data graph) whose query returns every triple
+of $G \setminus G|_S$. It closes the whole graph as \iri{sh:closed} closes
+the instances of one class, and as ShEx's \texttt{CLOSED} does for a
+shape: a local closure of the vocabulary, not an assumption about it.
+
 % ═════════════════════════════════════════════════════════════════════════════
 \section{The translation}
 \label{sec:translation}
@@ -519,6 +563,9 @@ mandatory role $r$ of a value type $V$ & $\iri{sh:targetObjectsOf}$ the
   \iri{sh:minCount}~1]$, $q$ the property of $r$ \\
 preferred identifier of $E$ over $q_1..q_m$ & the key, and on $E$ each
   $[\iri{sh:path}~q_j;\ \iri{sh:minCount}~1;\ \iri{sh:maxCount}~1]$ \\
+closed graph (option) & a SPARQL constraint on the focus node
+  \iri{shape:Graph}: no triple outside $G|_S$
+  (Definition~\ref{def:closedgraph}) \\
 \bottomrule
 \end{tabularx}
 \caption{The shapes graph $\Sh(S)$ for the vocabulary, uniqueness and
@@ -1039,7 +1086,8 @@ The plan, in the order of the workbench's other exports:
   \item \texttt{src/export/owl.js} (stage~1, done): $\Ont(S)$ in Turtle,
     with $\Os$ marked by an axiom annotation, and beside it $\Sh(S)$ as
     \texttt{<name>.shacl.ttl} for Table~\ref{tab:shapes}; File \textrightarrow{}
-    Export OWL ontology and SHACL shapes.
+    Export OWL ontology and SHACL shapes, whose dialog has the closed-graph
+    option of Section~\ref{sec:closedgraph}.
   \item The other rows of Table~\ref{tab:constraints} in both files, and
     the constraints OWL cannot express as SHACL-SPARQL, written from the
     constraint entries of \texttt{formalise} as \texttt{formulaSql.js}
@@ -1069,8 +1117,10 @@ The plan, in the order of the workbench's other exports:
     that are subtypes.
   \item Nodes that carry only types from outside the schema, or a type of
     the schema and one from outside: $\iri{rdf:type}$ is ignored by the
-    closed shapes, so both are valid. A shape that refuses type triples
-    to other classes is easy to add if wanted.
+    closed shapes, so both are valid, unless the closed-graph option
+    (Section~\ref{sec:closedgraph}) is on. Whether that option should allow
+    a list of annotation properties (\iri{rdfs:label},
+    \iri{rdfs:comment}, Dublin Core) is open.
   \item Validators differ in the inference they apply by default (pySHACL
     none, others RDFS); Definition~\ref{def:valid} asks for none, and the
     shapes file says so in a comment.
