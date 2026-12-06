@@ -29,7 +29,7 @@ function model() {
     { id: 'f_mentors', arity: 2, roles: [role('P'), role('P')], readingParts: ['', 'mentors', ''], uniqueness: [{ id: 'u5', roles: [0, 1] }] },
     { id: 'f_cc', arity: 2, roles: [role('C'), role('CC')], readingParts: ['', 'has', ''], uniqueness: [{ id: 'u6', roles: [1] }], preferredUniqueness: [[1]] },
     { id: 'f_att', arity: 2, roles: [role('P', { mandatory: true, mandatoryDeontic: true }), role('C')], readingParts: ['', 'attends', ''],
-      uniqueness: [{ id: 'u7', roles: [0, 1] }], internalFrequency: [{ id: 'if1', roles: [0], range: [{ type: 'upper', upper: '3' }] }] },
+      uniqueness: [{ id: 'u7', roles: [0, 1] }], internalFrequency: [{ id: 'if1', roles: [0], range: [{ type: 'upper', upper: '3' }], deontic: true }] },
   ]
   const constraints = [
     { id: 'c_or', constraintType: 'inclusiveOr', sequences: [[{ kind: 'role', factId: 'f_em', roleIndex: 0 }], [{ kind: 'role', factId: 'f_ph', roleIndex: 0 }]] },
@@ -47,18 +47,12 @@ const shapeOf = (shacl, key) => {
 
 test('constraints without a Core shape get a SPARQL shape from their formula', () => {
   const { shacl, report } = exportOwl(model(), { name: 'Test' })
-  // inclusive-or, on the instances of its player
-  const or = shapeOf(shacl, 'c_or')
-  assert.match(or, /sh:targetClass :Person/)
-  assert.match(or, /EXISTS \{ \$this <http:\/\/example\.org\/freefbm\/test#hasEmail> \?v\d+ \. \} \|\| EXISTS \{ \$this <http:\/\/example\.org\/freefbm\/test#hasPhone>/)
-  // value range: on the graph, over the values at the roles of Age
-  const vr = shapeOf(shacl, 'Age:vr')
-  assert.match(vr, /sh:targetNode shape:Graph/)
-  assert.match(vr, /COALESCE\(\?v\d+ >= 0, false\) && COALESCE\(\?v\d+ <= 150, false\)/)
+  // inclusive-or and a value range: SHACL Core (below); here SPARQL
   // acyclic ring: a property path
   assert.match(shapeOf(shacl, 'c_ring:acyclic'), /\$this \(<http:\/\/example\.org\/freefbm\/test#mentorsPerson>\)\+ \$this/)
-  // frequency: counted per person with GROUP BY
+  // a deontic frequency: counted per person with GROUP BY, a warning
   const fr = shapeOf(shacl, 'f_att:freq:if1')
+  assert.match(fr, /sh:severity sh:Warning/)
   assert.match(fr, /COUNT\(DISTINCT \?k\d+\)/)
   assert.match(fr, /GROUP BY \$this \?v\d+/)
   assert.match(fr, /FILTER \(!\(\?c\d+ <= 3\)\)/)
@@ -67,6 +61,59 @@ test('constraints without a Core shape get a SPARQL shape from their formula', (
   assert.match(dm, /sh:severity sh:Warning/)
   assert.ok(report.some(r => /Deontic constraints are SHACL warnings/.test(r.text)))
   assert.ok(!report.some(r => /later stage/.test(r.text)), 'nothing is left for a later stage')
+})
+
+test('constraints that OWL and SHACL Core say exactly', () => {
+  const m = model()
+  // more: Person has Age (role range 18..), an exclusion and a subset between
+  // single roles, an equality of the role pairs of two binaries in opposite
+  // orders, a frequency 2..4, rings
+  m.objectTypes.push(ot('S', 'Student'), ot('T', 'Teacher'))
+  m.subtypes = [{ id: 'st1', subId: 'S', superId: 'P' }, { id: 'st2', subId: 'T', superId: 'P' }]
+  m.facts.push(
+    { id: 'f_teaches', arity: 2, roles: [role('P'), role('C')], readingParts: ['', 'teaches', ''], uniqueness: [{ id: 'u8', roles: [0, 1] }],
+      internalFrequency: [{ id: 'if2', roles: [0], range: [{ type: 'range', lower: '2', upper: '4' }] }] },
+    { id: 'f_taughtBy', arity: 2, roles: [role('C'), role('P')], readingParts: ['', 'is taught by', ''], uniqueness: [{ id: 'u9', roles: [0, 1] }] },
+    { id: 'f_knows', arity: 2, roles: [role('P'), role('P')], readingParts: ['', 'knows', ''], uniqueness: [{ id: 'u10', roles: [0, 1] }] },
+  )
+  m.facts.find(f => f.id === 'f_age').roles[1].valueRange = [{ type: 'lower', lower: '18' }]
+  const r = (factId, roleIndex) => ({ kind: 'role', factId, roleIndex })
+  m.constraints.push(
+    { id: 'c_excl', constraintType: 'exclusion', sequences: [[r('f_teaches', 0)], [r('f_att', 0)]] },
+    { id: 'c_sub', constraintType: 'subset', sequences: [[r('f_teaches', 0)], [r('f_em', 0)]] },
+    { id: 'c_eq', constraintType: 'equality', sequences: [[r('f_teaches', 0), r('f_teaches', 1)], [r('f_taughtBy', 1), r('f_taughtBy', 0)]] },
+    { id: 'c_xor', constraintType: 'exclusiveOr', sequences: [[{ kind: 'subtype', subtypeId: 'st1' }], [{ kind: 'subtype', subtypeId: 'st2' }]] },
+    { id: 'c_knows', constraintType: 'ring', ringTypes: ['irreflexive', 'symmetric', 'transitive'], sequences: [[r('f_knows', 0), r('f_knows', 1)]] },
+  )
+  const { ttl, shacl, report } = exportOwl(withInferredState(m), { name: 'Test' })
+  // OWL (O_c)
+  assert.match(ttl, /:Age a rdfs:Datatype ;[^.]*owl:equivalentClass \[ a rdfs:Datatype ; owl:onDatatype xsd:integer ; owl:withRestrictions \( \[ xsd:minInclusive "0"\^\^xsd:integer \] \[ xsd:maxInclusive "150"\^\^xsd:integer \] \) \]/)
+  assert.match(ttl, /:Person rdfs:subClassOf \[ a owl:Restriction ; owl:onProperty :hasAge ; owl:allValuesFrom \[ a rdfs:Datatype ; owl:onDatatype xsd:integer ; owl:withRestrictions \( \[ xsd:minInclusive "18"\^\^xsd:integer \] \) \] \]/)
+  assert.match(ttl, /:Person rdfs:subClassOf \[ a owl:Class ; owl:unionOf \( \[ a owl:Restriction ; owl:onProperty :hasEmail ; owl:someValuesFrom rdfs:Literal \] \[ a owl:Restriction ; owl:onProperty :hasPhone/)
+  assert.match(ttl, /\[ a owl:Restriction ; owl:onProperty :teachesCourse ; owl:someValuesFrom owl:Thing \] owl:disjointWith \[ a owl:Restriction ; owl:onProperty :attendsCourse/)
+  assert.match(ttl, /\[ a owl:Restriction ; owl:onProperty :teachesCourse ; owl:someValuesFrom owl:Thing \] rdfs:subClassOf \[ a owl:Restriction ; owl:onProperty :hasEmail/)
+  assert.match(ttl, /:teachesCourse owl:equivalentProperty \[ owl:inverseOf :isTaughtByPerson \] \./)
+  assert.match(ttl, /:Person rdfs:subClassOf \[ a owl:Class ; owl:unionOf \( :Student :Teacher \) \] \./)
+  assert.match(ttl, /:Student owl:disjointWith :Teacher \./)
+  assert.match(ttl, /owl:minCardinality "2"\^\^xsd:nonNegativeInteger/)
+  assert.match(ttl, /:Person rdfs:subClassOf \[ a owl:Restriction ; owl:onProperty :teachesCourse ; owl:maxCardinality "4"/)
+  assert.match(ttl, /:knowsPerson a owl:IrreflexiveProperty \./)
+  assert.match(ttl, /:knowsPerson a owl:SymmetricProperty \./)
+  // transitive with irreflexive: not simple, so the shapes only
+  assert.doesNotMatch(ttl, /owl:TransitiveProperty/)
+  assert.ok(report.some(x => /Transitive ring constraints/.test(x.text)))
+  // SHACL Core in place of SPARQL
+  assert.match(shapeOf(shacl, 'c_or'), /sh:or \( \[ sh:property \[ sh:path :hasEmail ; sh:minCount 1/)
+  assert.match(shapeOf(shacl, 'Age:vr'), /sh:targetObjectsOf :hasAge ;\n  sh:minInclusive "0"\^\^xsd:integer ; sh:maxInclusive "150"\^\^xsd:integer/)
+  assert.match(shapeOf(shacl, 'f_age:vr:1'), /sh:minInclusive "18"\^\^xsd:integer/)
+  assert.match(shapeOf(shacl, 'c_excl'), /sh:targetSubjectsOf :teachesCourse ;\n  sh:property \[ sh:path :attendsCourse ; sh:maxCount 0/)
+  assert.match(shapeOf(shacl, 'c_sub'), /sh:property \[ sh:path :hasEmail ; sh:minCount 1/)
+  assert.match(shapeOf(shacl, 'c_eq'), /sh:path \[ sh:inversePath :isTaughtByPerson \] ; sh:equals :teachesCourse/)
+  assert.match(shapeOf(shacl, 'c_xor'), /sh:xone \( \[ sh:class :Student \] \[ sh:class :Teacher \] \)/)
+  assert.match(shapeOf(shacl, 'f_teaches:freq:if2'), /sh:or \( \[ sh:property \[ sh:path :teachesCourse ; sh:maxCount 0 \] \] \[ sh:property \[ sh:path :teachesCourse ; sh:minCount 2 ; sh:maxCount 4 \] \] \)/)
+  // rings stay SPARQL
+  assert.match(shapeOf(shacl, 'c_knows:irreflexive'), /sh:select/)
+  for (const k of ['c_or', 'Age:vr', 'c_excl', 'c_eq']) assert.doesNotMatch(shapeOf(shacl, k), /sh:select/)
 })
 
 test('the message is the sentence when the caller verbalises', () => {
