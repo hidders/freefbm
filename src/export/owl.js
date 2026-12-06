@@ -70,6 +70,8 @@ import { valueKindName } from '../utils/datatypeValues.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
 import { writePopulationGraph } from './owlData.js'
 import { canonicalizePopulationData } from '../utils/populationValidation.js'
+import { formalise } from '../logic/constraintFormulas.js'
+import { formulaShapes, Unsupported } from './formulaSparql.js'
 
 export const FFBM_NS = 'https://freefbm.org/ns/owl#'
 
@@ -108,7 +110,7 @@ export function defaultOwlBase(name) {
 
 // ── the export ──────────────────────────────────────────────────────────────
 
-export function exportOwl(state, { schemaId = null, name = null, base = null, closedGraph = false, data = null } = {}) {
+export function exportOwl(state, { schemaId = null, name = null, base = null, closedGraph = false, data = null, sentence = null } = {}) {
   const report = []
   const note = (text) => report.push({ level: 'note', text })
   const warn = (text) => report.push({ level: 'warn', text })
@@ -390,7 +392,6 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     }
     block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', dt], ...docPairs(o)],
       OUTSIDE_OWL[kind] ? `${OUTSIDE_OWL[kind]} is not in the OWL 2 datatype map: rdfs:Literal here, checked as ${OUTSIDE_OWL[kind]} by the shapes` : null)
-    if (o.valueRange?.length) listed('valueRange', o.name)
   }
 
   // ── properties ────────────────────────────────────────────────────────────
@@ -556,7 +557,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     const f = fi.f
     for (const u of f.uniqueness ?? []) {
       const roles = [...u.roles].sort((a, b) => a - b)
-      if (isDeonticUniqueness(f, u.roles)) { listed('deontic', `uniqueness on ${factLabel(f)}`); continue }
+      if (isDeonticUniqueness(f, u.roles)) continue   // a warning, written from its formula below
       const what = `uniqueness on ${factLabel(f)}`
       const ann = conAnn(u), meta = shMeta(u), checks = [ucKey(f.id, u)]
       if (fi.mode === 'unary') continue
@@ -580,17 +581,16 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
         writeOcKey(fi.cls, roles.map(i => ({ p: fi.rho[i], data: !isClassId(f.roles[i].objectTypeId) })), what, ann, meta, checks)
       }
     }
-    if ((f.internalFrequency ?? []).length) listed('frequency', factLabel(f))
-    if (f.roles.some(r => r.valueRange?.length)) listed('roleRange', factLabel(f))
   }
 
+  const skipKeys = new Set()   // entry keys noted otherwise, which no shape is written for
   // ── mandatory roles ───────────────────────────────────────────────────────
   for (const fi of info.values()) {
     const f = fi.f
     f.roles.forEach((r, i) => {
       if (!r.mandatory) return
-      if (isDeonticMandatory(r)) { listed('deontic', `mandatory role of ${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`); return }
-      if (r.liftedFrom) { listed('liftedMandatory', `${nameOfAny(r.liftedFrom)} in ${factLabel(f)}`); return }
+      if (isDeonticMandatory(r)) return   // a warning, written from its formula below
+      if (r.liftedFrom) { listed('liftedMandatory', `${nameOfAny(r.liftedFrom)} in ${factLabel(f)}`); skipKeys.add(`${f.id}:mand:${i}`); return }
       const what = `mandatory role of ${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`
       const checks = [`${f.id}:mand:${i}`]
       if (!isClassId(r.objectTypeId)) {
@@ -608,11 +608,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   }
 
   // ── external constraints ──────────────────────────────────────────────────
-  const later = {}
   for (const c of constraints) {
-    if (c.constraintType !== 'uniqueness') { later[c.constraintType ?? 'other'] = (later[c.constraintType ?? 'other'] ?? 0) + 1; continue }
+    if (c.constraintType !== 'uniqueness') continue
     if (c.isPreferredIdentifier) continue   // written with the identifiers
-    if (c.deontic) { listed('deontic', `external uniqueness${c.name ? ` ${c.name}` : ''}`); continue }
+    if (c.deontic) continue                 // a warning, written from its formula below
     // over the far roles of binaries from one entity type: HasKey (O_c)
     const seq = (c.sequences ?? [])[0] ?? []
     const parts = []
@@ -629,15 +628,12 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       parts.push(along(fi, from))
     }
     if (c.targetObjectTypeId && owner && c.targetObjectTypeId !== owner) ok = false
-    if (!ok) { listed('externalUniqueness', c.name || c.normaName || c.id); continue }
+    if (!ok) continue   // written from its formula below
     writeOcKey(iriOf.get(owner), parts, `external uniqueness over the roles of ${nameOfPlayer(owner)}: an alternate reference scheme`, conAnn(c), shMeta(c), [c.id])
   }
-  const laterKinds = Object.entries(later)
-  if (laterKinds.length) note(`Left for a later stage: ${laterKinds.map(([k, n]) => `${n} ${k} constraint${n > 1 ? 's' : ''}`).join(', ')}.`)
-  const cards = [...ots, ...objectified.values()].filter(t => t.cardinalityRange?.length)
-  if (cards.length) note(`Left for a later stage: the cardinality ranges of ${cards.map(t => t.name ?? t.objectifiedName).join(', ')}.`)
-  const dependent = ots.filter(o => o.kind === 'entity' && !o.isIndependent).length
-  if (dependent) note('Implicit participation (an instance of a type that is not independent plays some role) is left for a later stage.')
+
+  // ── every other constraint: SHACL-SPARQL from its formula ─────────────────
+  formulaConstraints()
 
   // ── grouped remarks ───────────────────────────────────────────────────────
   const TEMPLATES = [
@@ -654,13 +650,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ['noDatatype', 'note', (l) => `Value types without a datatype, written as rdfs:Literal: ${l}.`],
     ['otherDatatype', 'note', (l) => `Datatypes without an OWL counterpart, written as rdfs:Literal: ${l}.`],
     ['valueMandatory', 'note', (l) => `Mandatory roles of value types are in the shapes only (values are not subjects in OWL): ${l}.`],
-    ['externalUniqueness', 'warn', (l) => `External uniqueness constraints that are not over the roles of binaries from one entity type are residual constraints, not exported yet: ${l}.`],
     ['valueUnary', 'warn', (l) => `Unaries played by value types are left out: ${l}.`],
     ['objectifiedValue', 'note', (l) => `Objectified as value types, written as classes of reified facts like the others: ${l}.`],
-    ['valueRange', 'note', (l) => `Left for a later stage, the value ranges of ${l}.`],
-    ['roleRange', 'note', (l) => `Left for a later stage, the role value ranges of ${l}.`],
-    ['frequency', 'note', (l) => `Left for a later stage, the frequency constraints on ${l}.`],
-    ['deontic', 'note', (l) => `Deontic constraints are not part of validity; left for a later stage (SHACL warnings): ${l}.`],
+    ['deontic', 'note', (l) => `Deontic constraints are SHACL warnings (sh:severity sh:Warning), not part of validity: ${l}.`],
+    ['notChecked', 'warn', (l) => `Not checked by the shapes: ${l}.`],
   ]
   for (const [key, level, text] of TEMPLATES) {
     const items = lists.get(key)
@@ -750,7 +743,78 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     dataGraph = writePopulationGraph({ base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification }, pop)
     for (const t of dataGraph.notes) note(t)
   }
-  return { ttl, shacl, report, base, data: dataGraph?.ttl ?? null }
+  return { ttl, shacl, report, base, data: dataGraph?.ttl ?? null, dataUsed: dataGraph?.used ?? null }
+
+  // ── constraints written from their formulas ───────────────────────────────
+  // Every constraint of the schema that the shapes above do not check yet
+  // (formalise's entries and the implicit participation of types that are
+  // not independent) gets a SHACL-SPARQL shape from its formula. Subtype
+  // links, the roots' disjointness and the link fact types of reified fact
+  // types are structure, checked above without a constraint key; derivation
+  // rules are stage 4.
+  function formulaConstraints() {
+    const XSD = 'http://www.w3.org/2001/XMLSchema#'
+    const fullIri = (t) => t.startsWith(':') ? `<${base}${t.slice(1)}>` : t.startsWith('xsd:') ? `<${XSD}${t.slice(4)}>` : t
+    const valueProps = new Map()
+    for (const fi of info.values()) {
+      if (fi.mode === 'property' && fi.data) { const v = fi.f.roles[fi.obj].objectTypeId; valueProps.set(v, [...(valueProps.get(v) ?? []), fi.p]) }
+      if (fi.mode === 'reified') fi.f.roles.forEach((r, i) => { if (isValueId(r.objectTypeId)) valueProps.set(r.objectTypeId, [...(valueProps.get(r.objectTypeId) ?? []), fi.rho[i]]) })
+    }
+    const supers = new Map()
+    for (const st of allSubtypes) supers.set(st.subId, [...(supers.get(st.subId) ?? []), st.superId])
+    const below = (a, b, seen = new Set()) => {
+      if (a == null) return false
+      if (a === b) return true
+      if (seen.has(a)) return false
+      seen.add(a)
+      return (supers.get(a) ?? []).some(x => below(x, b, seen))
+    }
+    const ctx = {
+      full: fullIri,
+      classOf: (id) => (otById.get(id)?.kind === 'entity' || (objectified.has(id) && info.has(id))) ? iriOf.get(id) : null,
+      valueProps: (id) => isValueId(id) ? (valueProps.get(id) ?? []) : null,
+      datatype: (id) => shDatatype.get(id) ?? null,
+      fact: (id) => { const fi = info.get(id); return fi ? { ...fi, players: fi.f.roles.map(r => r.objectTypeId) } : null },
+      below,
+    }
+    const cleared = { ...state, selectedId: null, multiSelectedIds: [], selectedMandatoryDot: null, selectedUniqueness: null,
+      selectedInternalFrequency: null, selectedValueRange: null, selectedCardinalityRange: null }
+    let formal
+    try { formal = formalise(cleared, { wholeSchema: true }) } catch (e) { warn(`The constraints could not be formalised (${e.message}); only the shapes above are written.`); return }
+    const inSchema = new Set([...allOts, ...allFacts, ...constraints, ...allSubtypes].map(x => x.id))
+    const subtypeIds = new Set(allSubtypes.map(st => st.id))
+    const checked = sh.checkedKeys()
+    const names = new Map()
+    for (const e of [...formal.entries, ...(formal.implicit?.participation ?? [])]) {
+      const owner = e.elementId ?? String(e.key).split(':')[0]
+      if (!inSchema.has(owner) || subtypeIds.has(owner)) continue
+      if (checked.has(e.key) || skipKeys.has(e.key)) continue
+      if (/^disj:|:il(:|$)|:possible:|:derivation(:|$)/.test(e.key)) continue
+      const what = `${e.kind}${e.subject ? `: ${e.subject}` : ''}`
+      if (!e.formula) { if (!/^Spans every role/.test(e.note ?? '')) listed('notChecked', `${what} (${(e.note ?? 'no formula').replace(/\.$/, '')})`); continue }
+      let queries
+      try { queries = formulaShapes(e.formula, ctx) } catch (err) {
+        if (!(err instanceof Unsupported)) throw err
+        listed('notChecked', `${what} (${err.message})`)
+        continue
+      }
+      const deontic = e.formula.t === 'obligatory'
+      if (deontic) listed('deontic', what)
+      const stem = pascalName(String(e.kind).replace(/\(.*?\)/g, ' ')) || 'Constraint'
+      const k = (names.get(stem) ?? 0) + 1
+      names.set(stem, k)
+      const con = constraints.find(c => c.id === owner)
+      // the message: the constraint's sentence, when the caller can verbalise
+      let said = null
+      if (sentence) { try { said = sentence(e.formula, formal.ctx) || null } catch { said = null } }
+      const focus = [...new Set(queries.map(q => q.focus))]
+      // one shape per focus, so that each query runs on its own targets
+      for (const fo of focus) {
+        sh.formulaShape({ name: `${stem}${k}${focus.length > 1 ? `_${focus.indexOf(fo) + 1}` : ''}`, focus: fo, queries: queries.filter(q => q.focus === fo),
+          checks: [e.key], deontic, meta: con ? shMeta(con) : null, why: what, message: said ?? `${what}${deontic ? ' (deontic)' : ''}` })
+      }
+    }
+  }
 
   // ── readings ──────────────────────────────────────────────────────────────
   function readingsOf(f) {
@@ -808,6 +872,7 @@ function shapesBuilder(base) {
   const valueMand = []             // { vt, vtIri, q, what }
   const keys = new Map()            // key text → its SPARQL constraint
   const classChecks = []           // { cls, sup, why, checks }: sh:class shapes of their own
+  const generated = []             // { name, focus, queries, checks, message, deontic, meta }: shapes written from formulas
   let disjointRoots = null
   let closed = []                  // [{ root, props }]
   const vocab = { classes: new Set(), props: new Set() }   // the ontology's classes and properties
@@ -884,7 +949,21 @@ function shapesBuilder(base) {
       closed = roots.map(r => ({ root: r, props: [...props.get(r)] }))
       for (const r of roots) node(r)
     },
-    count() { return nodes.size + subjects.size + valueMand.length + classChecks.length + (disjointRoots ? 1 : 0) },
+    // a constraint written from its formula (formulaSparql.js): a node shape
+    // of its own, on the class of its first variable or on shape:Graph, with
+    // one SPARQL constraint per conjunct; a deontic one is a warning
+    formulaShape(g) { generated.push(g) },
+    // the keys of the constraints the shapes check so far
+    checkedKeys() {
+      const out = new Set()
+      const addAll = (ks) => { for (const k of ks ?? []) out.add(k) }
+      for (const n of nodes.values()) { for (const p of n.props.values()) addAll(p.checks); for (const q of n.sparql) addAll(q.checks) }
+      for (const c of classChecks) addAll(c.checks)
+      for (const m of valueMand) addAll(m.checks)
+      for (const g of generated) addAll(g.checks)
+      return out
+    },
+    count() { return nodes.size + subjects.size + valueMand.length + classChecks.length + generated.length + (disjointRoots ? 1 : 0) },
 
     write({ modelName, date, ontology, closedGraph = false }) {
       const out = []
@@ -897,7 +976,7 @@ function shapesBuilder(base) {
       // the entry keys (Constraints tab) of the constraints a shape checks
       const checksLine = (ks) => ks?.length ? `ffbm:checks ${ks.map(turtleString).join(', ')}` : null
       const qMeta = (m) => m ? [m.name && `rdfs:label ${turtleString(m.name)}`, m.description && `rdfs:comment ${turtleString(m.description)}`].filter(Boolean).map(x => `    ${x} ;\n`).join('') : ''
-      const sparql = (q) => `sh:sparql [\n    a sh:SPARQLConstraint ;\n${qMeta(q.meta)}${q.checks?.length ? `    ${checksLine(q.checks)} ;\n` : ''}    sh:message ${turtleString(q.message)} ;\n    sh:select ${Q}\n    ${q.select}\n    ${Q}\n  ]`
+      const sparql = (q) => `sh:sparql [\n    a sh:SPARQLConstraint ;\n${qMeta(q.meta)}${q.checks?.length ? `    ${checksLine(q.checks)} ;\n` : ''}    sh:message ${turtleString(q.message)} ;\n    sh:select ${Q}\n    ${q.select.replace(/\\/g, '\\\\')}\n    ${Q}\n  ]`
       // sh:name and sh:description of a property shape, from the constraints it checks
       const propMeta = (p) => {
         const ms = p.meta ?? []
@@ -953,6 +1032,16 @@ function shapesBuilder(base) {
           message: 'A node is an instance of two root types.',
           select: `SELECT $this ?r WHERE {\n      $this a ?r, ?s .\n      FILTER (?r != ?s && ?r IN (${inList}) && ?s IN (${inList}))\n    }`,
         })])} .`, '')
+      }
+
+      if (generated.length) out.push('# ── Constraints written from their formulas (SHACL-SPARQL) ─────────────', '',
+        '# Each query returns the violations of one constraint, or of one conjunct of its formula.',
+        '# A shape on shape:Graph is checked once, on the data graph as a whole.', '')
+      for (const g of generated) {
+        const parts = ['a sh:NodeShape', g.focus ? `sh:targetClass ${g.focus}` : 'sh:targetNode shape:Graph']
+        if (g.deontic) parts.push('sh:severity sh:Warning')
+        for (const q of g.queries) parts.push(sparql({ meta: g.meta, checks: g.checks, message: g.message, select: q.select }))
+        out.push(`# ${g.why}`, `shape:${g.name} ${joinParts(parts)} .`, '')
       }
 
       // The closed-graph option: one SPARQL shape on a fixed focus node

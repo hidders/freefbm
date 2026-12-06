@@ -5,7 +5,8 @@
 // the export's own decisions (which fact type is a property, a class or a
 // reified node, the IRIs of classes and properties) and a population (the
 // store's populations, factPopulations, subtypeMappings and
-// nestedEntityMappings), and returns { ttl, notes }.
+// nestedEntityMappings), and returns { ttl, notes, triples, used }: used
+// gives, per value type, the values the graph holds.
 //
 // The graph is the one a valid graph is read from: every instance states all
 // its types (rdf:type of each type whose population holds it), so it conforms
@@ -89,10 +90,13 @@ export function writePopulationGraph(ctx, data) {
   }
   // a role's value: a node for an entity role, a literal for a value role
   const usedValues = new Set()
+  const used = new Map()   // value type id → the values (as stored) the graph holds
   const valueAt = (playerId, origPlayerId, cell) => {
     if (isClassId(playerId)) return nodeOf(origPlayerId ?? playerId, cell)
     const l = literal(playerId, cell)
     usedValues.add(l)
+    if (!used.has(playerId)) used.set(playerId, new Set())
+    used.get(playerId).add(String(cell))
     return l
   }
 
@@ -171,5 +175,5 @@ export function writePopulationGraph(ctx, data) {
   ]
   const short = (t) => t.replace(new RegExp(`<${dataNs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([A-Za-z_][A-Za-z0-9_%.-]*?)>`, 'g'),
     (m, l) => /^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$/.test(l) && !l.includes('%') ? `data:${l}` : m)
-  return { ttl: [...head, ...out.map(short)].join('\n') + '\n', notes, triples: triples.size }
+  return { ttl: [...head, ...out.map(short)].join('\n') + '\n', notes, triples: triples.size, used }
 }
