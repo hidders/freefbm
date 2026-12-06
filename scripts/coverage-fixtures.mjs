@@ -114,6 +114,32 @@ export const VARIANTS = [
     },
   },
   {
+    // Constraints that OWL axioms and SHACL Core shapes say exactly (the OWL
+    // export's Table tab:constraints): set comparisons between single roles
+    // of one player and between the role pairs of two binaries with the same
+    // players (in either order), exclusion of subtypes, a frequency of one
+    // role with a lower bound, and role value ranges with open bounds.
+    name: 'exact constraints',
+    apply(file) {
+      const s = sch(file)
+      const fact = (id) => s.factTypes.find(f => f.id === id)
+      s.externalConstraints.push(
+        constraint('c_pairSubset', 'subset', [[role('f_coordinates', 0), role('f_coordinates', 1)], [role('f_qualified', 0), role('f_qualified', 1)]]),
+        constraint('c_pairEq', 'equality', [[role('f_coordinates', 0), role('f_coordinates', 1)], [role('f_qualified', 0), role('f_qualified', 1)]]),
+        constraint('c_pairExclRev', 'exclusion', [[role('f_coordinates', 1), role('f_coordinates', 0)], [role('f_qualified', 1), role('f_qualified', 0)]]),
+        constraint('c_pairExclInv', 'exclusion', [[role('f_prereq', 0), role('f_prereq', 1)], [role('f_prereq', 1), role('f_prereq', 0)]]),
+        constraint('c_roleSubset', 'subset', [[role('f_coordinates', 0)], [role('f_qualified', 0)]]),
+        constraint('c_roleExcl', 'exclusion', [[role('f_hasOffice', 0)], [role('f_coordinates', 0)], [role('f_qualified', 0)]]),
+        constraint('c_roleEqFar', 'equality', [[role('f_coordinates', 1)], [role('f_qualified', 1)]]),
+        constraint('c_subExcl', 'exclusion', [[{ kind: 'subtype', subtypeId: 'st_Professor' }], [{ kind: 'subtype', subtypeId: 'st_Lecturer' }]]),
+      )
+      fact('f_qualified').internalFrequency = [{ id: 'if_qual', roles: [0], range: [{ type: 'range', lower: '2', upper: '3' }] }]
+      fact('f_prereq').internalFrequency = [{ id: 'if_pre', roles: [1], range: [{ type: 'lower', lower: '2' }] }]
+      fact('f_hasCredits').roles[1].valueRange = [{ type: 'range', lower: '15', lowerOpen: true, upper: '30' }, { type: 'single', value: '15' }]
+      return file
+    },
+  },
+  {
     name: 'no queries',
     // Older and imported files: external constraints over roles of several
     // fact types without the query the editor makes.
