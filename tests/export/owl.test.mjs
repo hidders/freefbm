@@ -101,7 +101,7 @@ test('shapes: closed roots, counts, keys, datatypes, value-type mandatory roles'
   // the root Person is closed over the properties of its hierarchy
   const person = shacl.match(/^shape:Person a sh:NodeShape ;[\s\S]*?\n\n/m)?.[0] ?? ''
   assert.match(person, /sh:targetClass :Person/)
-  assert.match(person, /sh:closed true ;\n  sh:ignoredProperties \( rdf:type \)/)
+  assert.match(person, /sh:closed true ;\n  sh:ignoredProperties \( rdf:type rdfs:label rdfs:comment \)/)
   // preferred identifier: exactly one value, datatype, and a key query
   assert.match(person, /sh:property \[ sh:path :hasPersonNr ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 \]/)
   assert.match(person, /\?other a <http:\/\/example\.org\/freefbm\/test#Person> \.[\s\S]*?hasPersonNr/)
@@ -117,4 +117,70 @@ test('shapes: closed roots, counts, keys, datatypes, value-type mandatory roles'
   assert.match(shacl, /^shape:PersonNameMandatory\d+ a sh:NodeShape ;\n  sh:targetObjectsOf [^\n]*\n  sh:property \[ sh:path \[ sh:inversePath :hasPersonName \] ; sh:minCount 1 \] \./m)
   // the roots are disjoint
   assert.match(shacl, /^shape:DisjointRoots a sh:NodeShape ;\n  sh:targetClass :Person, :Company/m)
+})
+
+test('shapes: the closed-graph option', () => {
+  // off by default
+  assert.doesNotMatch(exportOwl(model(), { name: 'Test' }).shacl, /ClosedGraph/)
+  const { shacl, report } = exportOwl(model(), { name: 'Test', closedGraph: true })
+  const shape = shacl.match(/^shape:ClosedGraph a sh:NodeShape ;[\s\S]*?(\n\n|$(?![\s\S]))/m)?.[0] ?? ''
+  assert.match(shape, /sh:targetNode shape:Graph/)
+  const T = 'http://example.org/freefbm/test#'
+  // every property of the ontology and rdf:type are allowed
+  for (const p of ['hasPersonNr', 'personWorksForCompanyInYearPerson', 'codeMapsToCodeCode1']) assert.ok(shape.includes(`<${T}${p}>`), p)
+  assert.match(shape, /FILTER \(!\(\?p IN \(<http:\/\/www\.w3\.org\/1999\/02\/22-rdf-syntax-ns#type>, <http:\/\/www\.w3\.org\/2000\/01\/rdf-schema#label>, <http:\/\/www\.w3\.org\/2000\/01\/rdf-schema#comment>/)
+  // types: the classes of the ontology, unaries and reified fact types included
+  for (const c of ['Person', 'Company', 'PersonSmokes', 'PersonWorksForCompanyInYear', 'CodeMapsToCode']) assert.ok(shape.includes(`<${T}${c}>`), c)
+  // a fully derived type is not in the vocabulary
+  assert.ok(!shape.includes(`<${T}Adult>`))
+  assert.ok(report.some(e => /^Closed graph/.test(e.text)))
+})
+
+test('metadata: definitions, notes, custom properties, groups, constraint names', () => {
+  const m = model()
+  const P = m.objectTypes[0]
+  P.definition = 'A human being.'
+  P.properties = { pd1: 'Customer data', pd2: '3.5', pd3: 'true', pd4: '2026-01-02' }
+  const cname = m.facts.find(f => f.id === 'f_cname')
+  Object.assign(cname.uniqueness[0], { name: 'UC_CompanyName', definition: 'Names are unique.' })
+  const works = m.facts.find(f => f.id === 'f_works')
+  Object.assign(works.roles[1], { note: 'The employer.', mandatory: true, mandatoryId: 'mc1', mandatoryName: 'MC_Employer' })
+  Object.assign(m.constraints[0], { name: 'AlternateKey', note: 'Name and birth date.', properties: { pd1: 'Key' } })
+  m.propertyDefinitions = [
+    { id: 'pd1', name: 'Domain area', category: 'Docs', description: 'Where it belongs', type: 'string', options: [], default: 'General' },
+    { id: 'pd2', name: 'Weight', type: 'number', options: [], default: '' },
+    { id: 'pd3', name: 'Reviewed', type: 'boolean', options: [], default: 'false' },
+    { id: 'pd4', name: 'Since', type: 'date', options: [], default: '' },
+  ]
+  m.groups = [{ id: 'g1', name: 'People stuff', definition: 'All about people', note: '', colors: { fill: '#fff' }, members: ['P', 'f_name', 'xu', 'mc1'] }]
+  const { ttl, shacl } = exportOwl(m, { name: 'Test' })
+  // custom properties: annotation properties with their type, default and description
+  assert.match(ttl, /^:domainArea a owl:AnnotationProperty ;\n    rdfs:label "Domain area" ;\n    rdfs:comment "Where it belongs" ;\n    ffbm:category "Docs" ;\n    ffbm:valueType "string" ;\n    ffbm:default "General" \./m)
+  assert.match(ttl, /^:reviewed a owl:AnnotationProperty ;[\s\S]*?rdfs:range xsd:boolean \./m)
+  // values on an element, typed; dates as plain text (xsd:date is outside the OWL 2 datatype map)
+  const person = ttl.match(/^:Person a owl:Class ;[\s\S]*?\.\n/m)?.[0] ?? ''
+  assert.match(person, /rdfs:comment "A human being\." ;/)
+  assert.match(person, /:domainArea "Customer data" ;\n    :weight "3\.5"\^\^xsd:decimal ;\n    :reviewed "true"\^\^xsd:boolean ;\n    :since "2026-01-02" ;\n    ffbm:inGroup :groupPeopleStuff \./)
+  // a group: name and definition; colours left out
+  assert.match(ttl, /^:groupPeopleStuff rdfs:label "People stuff" ;\n    rdfs:comment "All about people" \./m)
+  assert.doesNotMatch(ttl, /#fff/)
+  // a role of a reified fact type: its property carries the note
+  assert.match(ttl, /skos:note "The employer\." \./)
+  // constraints: annotations of their axioms (O_s and O_c)
+  assert.match(ttl, /owl:annotatedSource :Company ; owl:annotatedProperty owl:hasKey ; owl:annotatedTarget _:k\d+ ; ffbm:part "O_s" ; rdfs:label "UC_CompanyName" ; rdfs:comment "Names are unique\." \./)
+  assert.match(ttl, /owl:annotatedSource :Company ; owl:annotatedProperty rdfs:subClassOf ; owl:annotatedTarget (_:k\d+) ; rdfs:label "MC_Employer" ; ffbm:inGroup :groupPeopleStuff \./)
+  assert.match(ttl, /owl:annotatedSource :Person ; owl:annotatedProperty owl:hasKey ; owl:annotatedTarget _:k\d+ ; rdfs:label "AlternateKey" ; skos:note "Name and birth date\." ; :domainArea "Key" ; ffbm:inGroup :groupPeopleStuff \./)
+  // the labelled restriction the annotation names
+  const target = ttl.match(/rdfs:subClassOf ; owl:annotatedTarget (_:k\d+) ; rdfs:label "MC_Employer"/)[1]
+  assert.match(ttl, new RegExp(`^${target} a owl:Restriction ; owl:onProperty \\[ owl:inverseOf :personWorksForCompanyInYearCompany \\] ; owl:someValuesFrom :PersonWorksForCompanyInYear \\.\\n:Company rdfs:subClassOf ${target} \\.`, 'm'))
+  // shapes: names and descriptions
+  assert.match(shacl, /sh:inversePath :personWorksForCompanyInYearCompany \] ; sh:minCount 1 ; sh:name "MC_Employer" \]/)
+  assert.match(shacl, /a sh:SPARQLConstraint ;\n    rdfs:label "AlternateKey" ;/)
+})
+
+test('metadata: roles of binaries written as one property', () => {
+  const m = model()
+  m.facts.find(f => f.id === 'f_email').roles[1].note = 'At most one owner.'
+  const { ttl } = exportOwl(m, { name: 'Test' })
+  assert.match(ttl, /ffbm:role \[ ffbm:roleNumber 2 ; ffbm:player :Email ; skos:note "At most one owner\." \]/)
 })

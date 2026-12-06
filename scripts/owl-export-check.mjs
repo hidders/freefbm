@@ -3,7 +3,8 @@
 // that it is in the OWL 2 DL profile and that HermiT finds every class
 // satisfiable; with --pyshacl, checks each shapes graph against SHACL's own
 // shapes (pyshacl -m) on an empty data graph.
-//   node scripts/owl-export-check.mjs [--out DIR] [--robot robot.jar] [--pyshacl] [--print] [file.ffbm|file.orm …]
+// With --closed-graph, writes the shapes with the closed-graph option.
+//   node scripts/owl-export-check.mjs [--out DIR] [--robot robot.jar] [--pyshacl] [--closed-graph] [--print] [file.ffbm|file.orm …]
 // Without files it exports the sample. ROBOT: https://robot.obolibrary.org
 // (java -jar robot.jar); its jar is not part of the repository.
 import { createServer } from 'vite'
@@ -21,6 +22,7 @@ const out = opt('--out') ?? path.join(os.tmpdir(), 'owl-export')
 const robot = opt('--robot')
 const print = flag('--print')
 const pyshacl = flag('--pyshacl')
+const closedGraph = flag('--closed-graph')
 const files = args.length ? args : [path.join(root, 'src/data/sample.ffbm')]
 fs.mkdirSync(out, { recursive: true })
 
@@ -57,7 +59,7 @@ for (const file of files) {
   } else useOrmStore.getState().loadModel(JSON.parse(text), null)
   const s = useOrmStore.getState()
   for (const schema of s.schemas.filter(x => x.profile !== 'relational')) {
-    const { ttl, shacl, report } = exportOwl(s, { schemaId: schema.id, name: schema.name })
+    const { ttl, shacl, report } = exportOwl(s, { schemaId: schema.id, name: schema.name, closedGraph })
     const target = path.join(out, `${path.basename(file).replace(/\.[^.]+$/, '')}-${schema.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.ttl`)
     const shapes = target.replace(/\.ttl$/, '.shacl.ttl')
     fs.writeFileSync(target, ttl)
