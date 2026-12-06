@@ -101,7 +101,7 @@ test('shapes: closed roots, counts, keys, datatypes, value-type mandatory roles'
   // the root Person is closed over the properties of its hierarchy
   const person = shacl.match(/^shape:Person a sh:NodeShape ;[\s\S]*?\n\n/m)?.[0] ?? ''
   assert.match(person, /sh:targetClass :Person/)
-  assert.match(person, /sh:closed true ;\n  sh:ignoredProperties \( rdf:type \)/)
+  assert.match(person, /sh:closed true ;\n  sh:ignoredProperties \( rdf:type rdfs:label rdfs:comment \)/)
   // preferred identifier: exactly one value, datatype, and a key query
   assert.match(person, /sh:property \[ sh:path :hasPersonNr ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 \]/)
   assert.match(person, /\?other a <http:\/\/example\.org\/freefbm\/test#Person> \.[\s\S]*?hasPersonNr/)
@@ -128,7 +128,7 @@ test('shapes: the closed-graph option', () => {
   const T = 'http://example.org/freefbm/test#'
   // every property of the ontology and rdf:type are allowed
   for (const p of ['hasPersonNr', 'personWorksForCompanyInYearPerson', 'codeMapsToCodeCode1']) assert.ok(shape.includes(`<${T}${p}>`), p)
-  assert.match(shape, /FILTER \(!\(\?p IN \(<http:\/\/www\.w3\.org\/1999\/02\/22-rdf-syntax-ns#type>/)
+  assert.match(shape, /FILTER \(!\(\?p IN \(<http:\/\/www\.w3\.org\/1999\/02\/22-rdf-syntax-ns#type>, <http:\/\/www\.w3\.org\/2000\/01\/rdf-schema#label>, <http:\/\/www\.w3\.org\/2000\/01\/rdf-schema#comment>/)
   // types: the classes of the ontology, unaries and reified fact types included
   for (const c of ['Person', 'Company', 'PersonSmokes', 'PersonWorksForCompanyInYear', 'CodeMapsToCode']) assert.ok(shape.includes(`<${T}${c}>`), c)
   // a fully derived type is not in the vocabulary

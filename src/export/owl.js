@@ -47,7 +47,8 @@
 // cannot say them).
 //
 // Shapes (Table "The shapes graph" of the note): a node shape per class
-// (targetClass), closed on the root classes (sh:closed, rdf:type ignored)
+// (targetClass), closed on the root classes (sh:closed; rdf:type, rdfs:label
+// and rdfs:comment ignored)
 // over the properties of the root's hierarchy; sh:class for subtype links
 // and unaries; subjects of each property in its domain (targetSubjectsOf),
 // values in its range (sh:class, sh:datatype); sh:minCount 1 for mandatory
@@ -605,7 +606,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   ].join('\n').replace(/\n{3,}/g, '\n\n')
 
   const shacl = sh.write({ modelName, date, ontology: `<${base.replace(/#$/, '')}>`, closedGraph })
-  if (closedGraph) report.push({ level: 'note', text: 'Closed graph: the shapes also refuse every triple outside the schema\'s vocabulary (any other property, a type that is not one of its classes), so a graph that conforms is exactly its part in the schema\'s vocabulary, and the ontology is consistent with the whole graph.' })
+  if (closedGraph) report.push({ level: 'note', text: 'Closed graph: the shapes also refuse every triple outside the schema\'s vocabulary (any other property, a type that is not one of its classes) except labels and comments (rdfs:label, rdfs:comment), so the ontology is consistent with the whole graph.' })
   report.unshift({ level: 'note', text: `${ots.filter(o => o.kind === 'entity').length + objectified.size} entity types and objectified fact types, ${ots.filter(o => o.kind === 'value').length} value types and ${info.size} fact types written; ${ocCount} constraint axioms and ${sh.count() + (closedGraph ? 1 : 0)} shapes. Base IRI ${base}` })
   return { ttl, shacl, report, base }
 
@@ -750,8 +751,8 @@ function shapesBuilder(base) {
         const props = [...n.props.values()]
         const cl = closedOf.get(n.cls)
         if (cl) {
-          parts.push('sh:closed true', 'sh:ignoredProperties ( rdf:type )')
-          comments.push("closed: an instance has only the properties of its root type's hierarchy")
+          parts.push('sh:closed true', 'sh:ignoredProperties ( rdf:type rdfs:label rdfs:comment )')
+          comments.push("closed: an instance has only the properties of its root type's hierarchy, and labels and comments")
           for (const p of cl) if (!n.props.has(p)) props.push({ path: p, why: [], bare: true })
         }
         for (const p of props) {
@@ -791,7 +792,10 @@ function shapesBuilder(base) {
       // conforms is then G|_S itself (owl-export.tex, def:closedgraph).
       if (closedGraph) {
         const RDF_TYPE = '<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>'
-        const props = [RDF_TYPE, ...[...vocab.props].map(full)]
+        // labels and comments are allowed anywhere: annotations, which the
+        // OWL 2 Direct Semantics ignores
+        const ANNOTATIONS = ['<http://www.w3.org/2000/01/rdf-schema#label>', '<http://www.w3.org/2000/01/rdf-schema#comment>']
+        const props = [RDF_TYPE, ...ANNOTATIONS, ...[...vocab.props].map(full)]
         const classes = [...vocab.classes].map(full)
         out.push('# ── Closed graph: no triple outside the schema\'s vocabulary ─────────────', '')
         out.push('# The focus node shape:Graph stands for the data graph as a whole; it need not occur in it.')
@@ -814,8 +818,9 @@ function shapesBuilder(base) {
         ...(closedGraph ? [
           '#',
           '# Closed graph: shape:ClosedGraph also refuses every triple outside the schema\'s',
-          '# vocabulary (another property, or a type that is not one of its classes), so a graph',
-          '# that conforms holds nothing else, and the ontology is consistent with all of it.',
+          '# vocabulary (another property, or a type that is not one of its classes); labels and',
+          '# comments (rdfs:label, rdfs:comment) are allowed anywhere. A graph that conforms holds',
+          '# nothing else, and the ontology is consistent with all of it.',
         ] : []),
         '',
         `@prefix : <${ontNs}> .`,

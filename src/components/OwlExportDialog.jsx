@@ -61,9 +61,10 @@ function Dialog({ schemaId, name }) {
             <span>
               <span style={{ fontWeight: 600 }}>Closed graph</span>
               <span style={{ display: 'block', color: 'var(--ink-2)', lineHeight: 1.45, marginTop: 2 }}>
-                The shapes also refuse every triple outside the schema's vocabulary: other properties (labels,
-                owl:sameAs, metadata) and types that are not classes of the schema. A graph that conforms then says
-                exactly a population of the schema, and the ontology is consistent with the whole graph. Leave it off
+                The shapes also refuse every triple outside the schema's vocabulary: other properties (owl:sameAs,
+                provenance, metadata) and types that are not classes of the schema. Labels and comments
+                (rdfs:label, rdfs:comment) stay allowed. A graph that conforms then says exactly a population of
+                the schema, and the ontology is consistent with the whole graph. Leave it off
                 when the data may say more than the schema, as is usual for RDF.
               </span>
             </span>
