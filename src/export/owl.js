@@ -81,6 +81,7 @@ const DATATYPE = {
   float: 'xsd:double', boolean: 'xsd:boolean', yesNo: 'xsd:boolean', datetime: 'xsd:dateTime',
   language: 'xsd:language', binary: 'xsd:hexBinary', hexBinary: 'xsd:hexBinary', base64Binary: 'xsd:base64Binary',
 }
+const DATATYPE_OWL = new Set(Object.values(DATATYPE))
 // Sorts whose XML Schema datatype is not in the OWL 2 datatype map.
 const OUTSIDE_OWL = {
   date: 'xsd:date', time: 'xsd:time', gYear: 'xsd:gYear', gYearMonth: 'xsd:gYearMonth', gMonth: 'xsd:gMonth',
@@ -297,6 +298,90 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // the property expression from role `from` of a binary written as a property
   const along = (fi, from) => fi.subj === from ? { p: fi.p, inv: false, data: fi.data } : { p: fi.p, inv: true, data: false }
 
+  // Properties that OWL 2 DL wants simple (cardinalities, functionality,
+  // irreflexivity, asymmetry, disjointness, ObjectHasSelf): a transitive ring
+  // constraint on one of them, or on a subproperty of one, stays in the shapes.
+  const needsSimple = new Set()
+  const superProps = new Map()   // property → the properties it is a subproperty of (or equivalent to)
+  const subProp = (a, b) => { if (!superProps.has(a)) superProps.set(a, new Set()); superProps.get(a).add(b) }
+
+  // a class expression: an IRI, or { body } (a blank node with these triples)
+  const inlineOf = (x) => typeof x === 'string' ? x : `[ ${x.body} ]`
+  // an O_c axiom (s p o) whose subject and object may be class expressions,
+  // with the constraint's annotations (the blank nodes are then labelled)
+  const ocExpr = (s, p, o, comment, ann = []) => {
+    const text = `${inlineOf(s)} ${p} ${inlineOf(o)} .`
+    if (!ann.length || ocSeen.has(text)) return ocAxiom(text, comment)
+    ocSeen.add(text); ocCount++
+    const pre = []
+    const name = (x) => { if (typeof x === 'string') return x; const b = blank(); pre.push(`${b} ${x.body} .`); return b }
+    const sn = name(s), on = name(o)
+    if (comment) sections.constraints.push(`# ${comment}`)
+    sections.constraints.push(...pre, `${sn} ${p} ${on} .`,
+      `[] a owl:Axiom ; owl:annotatedSource ${sn} ; owl:annotatedProperty ${p} ; owl:annotatedTarget ${on}${annText(ann)} .`, '')
+  }
+  // an axiom written with a main blank node (AllDisjointClasses, …): its annotations go on that node
+  const ocNode = (body, comment, ann = []) => ocAxiom(`[] ${body}${annText(ann)} .`, comment)
+  const someBody = (e, filler) => `a owl:Restriction ; owl:onProperty ${expr(e)} ; owl:someValuesFrom ${filler ?? (e.data ? 'rdfs:Literal' : 'owl:Thing')}`
+
+  // ── value ranges as data ranges ───────────────────────────────────────────
+  // A range is exact in OWL and in SHACL Core for numbers (bounds and values
+  // compared as numbers) and for lists of strings; others (dates, strings
+  // with bounds, truth values) stay SHACL-SPARQL from their formula.
+  const NUM_DT = { 'xsd:integer': /^[+-]?\d+$/, 'xsd:decimal': /^[+-]?(\d+(\.\d*)?|\.\d+)$/,
+    'xsd:double': /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/ }
+  const open = (v) => v === '' || v == null
+  // [{ one: v } | { lo, loOpen, hi, hiOpen }] or null
+  const rangeParts = (range, dt) => {
+    if (!range?.length || !dt) return null
+    const num = NUM_DT[dt]
+    if (!num && dt !== 'xsd:string') return null
+    const ok = (v) => num.test(String(v).trim())
+    const out = []
+    for (const r of range) {
+      if (r.type === 'single') {
+        if (num && !ok(r.value)) return null
+        out.push({ one: num ? String(r.value).trim() : String(r.value) })
+        continue
+      }
+      if (!num) return null
+      const lo = r.type === 'upper' || open(r.lower) ? null : String(r.lower).trim()
+      const hi = r.type === 'lower' || open(r.upper) ? null : String(r.upper).trim()
+      if ((lo != null && !ok(lo)) || (hi != null && !ok(hi)) || (lo == null && hi == null)) return null
+      out.push({ lo, loOpen: !!r.lowerOpen, hi, hiOpen: !!r.upperOpen })
+    }
+    return out
+  }
+  const typedLit = (v, dt) => dt === 'xsd:string' ? turtleString(v) : `${turtleString(v)}^^${dt}`
+  // OWL: a data range over dt
+  const owlRange = (parts, dt) => {
+    const ones = parts.filter(x => x.one != null).map(x => typedLit(x.one, dt))
+    const items = []
+    if (ones.length) items.push(`[ a rdfs:Datatype ; owl:oneOf ( ${ones.join(' ')} ) ]`)
+    for (const x of parts.filter(y => y.one == null)) {
+      const facets = []
+      if (x.lo != null) facets.push(`[ ${x.loOpen ? 'xsd:minExclusive' : 'xsd:minInclusive'} ${typedLit(x.lo, dt)} ]`)
+      if (x.hi != null) facets.push(`[ ${x.hiOpen ? 'xsd:maxExclusive' : 'xsd:maxInclusive'} ${typedLit(x.hi, dt)} ]`)
+      items.push(`[ a rdfs:Datatype ; owl:onDatatype ${dt} ; owl:withRestrictions ( ${facets.join(' ')} ) ]`)
+    }
+    return items.length === 1 ? items[0] : `[ a rdfs:Datatype ; owl:unionOf ( ${items.join(' ')} ) ]`
+  }
+  // SHACL Core: node constraints on a value
+  const shRange = (parts, dt) => {
+    const items = []
+    const strings = parts.filter(x => x.one != null && dt === 'xsd:string')
+    if (strings.length) items.push(`sh:in ( ${strings.map(x => typedLit(x.one, dt)).join(' ')} )`)
+    for (const x of parts) {
+      if (x.one != null && dt === 'xsd:string') continue
+      if (x.one != null) { items.push(`sh:minInclusive ${typedLit(x.one, dt)} ; sh:maxInclusive ${typedLit(x.one, dt)}`); continue }
+      const c = []
+      if (x.lo != null) c.push(`${x.loOpen ? 'sh:minExclusive' : 'sh:minInclusive'} ${typedLit(x.lo, dt)}`)
+      if (x.hi != null) c.push(`${x.hiOpen ? 'sh:maxExclusive' : 'sh:maxInclusive'} ${typedLit(x.hi, dt)}`)
+      items.push(c.join(' ; '))
+    }
+    return items.length === 1 ? [items[0]] : [`sh:or ( ${items.map(i => `[ ${i} ]`).join(' ')} )`]
+  }
+
   // ── the shapes graph ──────────────────────────────────────────────────────
   const sh = shapesBuilder(base)
   // the range of a role as a shape: { class } or { datatype } or { nodeKind }
@@ -390,8 +475,11 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       dt = 'rdfs:Literal'
       listed(kind ? 'otherDatatype' : 'noDatatype', kind ? `${o.name} (${o.datatypeAssignment?.datatypeId})` : o.name)
     }
-    block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', dt], ...docPairs(o)],
-      OUTSIDE_OWL[kind] ? `${OUTSIDE_OWL[kind]} is not in the OWL 2 datatype map: rdfs:Literal here, checked as ${OUTSIDE_OWL[kind]} by the shapes` : null)
+    // a value range (alethic) restricts the datatype itself: V's values are exactly those in range
+    const vr = !o.valueRangeDeontic && dt !== 'rdfs:Literal' ? rangeParts(o.valueRange, dt) : null
+    block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', vr ? owlRange(vr, dt) : dt], ...docPairs(o)],
+      OUTSIDE_OWL[kind] ? `${OUTSIDE_OWL[kind]} is not in the OWL 2 datatype map: rdfs:Literal here, checked as ${OUTSIDE_OWL[kind]} by the shapes`
+        : vr ? `value range of ${o.name}: the datatype is restricted to it` : null)
   }
 
   // ── properties ────────────────────────────────────────────────────────────
@@ -457,6 +545,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   }
   // functional and mandatory on E, which a preferred identifier implies
   const implied = (cls, e, what, checks = []) => {
+    needsSimple.add(e.p)
     ocAx(e.p, 'rdf:type', e.inv ? 'owl:InverseFunctionalProperty' : 'owl:FunctionalProperty', `${what}: one value per instance`)
     ocAx(cls, 'rdfs:subClassOf', some(e), `${what}: every instance has a value`)
     sh.prop(cls, e, { minCount: 1, maxCount: 1, checks }, `${what}: exactly one value`)
@@ -566,9 +655,11 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
         const r = roles[0]
         const players = f.roles.map(x => x.objectTypeId)
         if (r === fi.subj) {
+          needsSimple.add(fi.p)
           ocAx(fi.p, 'rdf:type', 'owl:FunctionalProperty', `${what}: each ${nameOfPlayer(players[fi.subj])} has at most one`, ann)
           sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, { maxCount: 1, checks }, what, meta)
         } else if (!fi.data) {
+          needsSimple.add(fi.p)
           ocAx(fi.p, 'rdf:type', 'owl:InverseFunctionalProperty', `${what}: each ${nameOfPlayer(players[fi.obj])} for at most one`, ann)
           sh.prop(iriOf.get(players[fi.obj]), { p: fi.p, inv: true }, { maxCount: 1, checks }, what, meta)
         }
@@ -632,6 +723,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     writeOcKey(iriOf.get(owner), parts, `external uniqueness over the roles of ${nameOfPlayer(owner)}: an alternate reference scheme`, conAnn(c), shMeta(c), [c.id])
   }
 
+  // ── constraints that OWL and SHACL Core say exactly ───────────────────────
+  exactConstraints()
+
   // ── every other constraint: SHACL-SPARQL from its formula ─────────────────
   formulaConstraints()
 
@@ -653,6 +747,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ['valueUnary', 'warn', (l) => `Unaries played by value types are left out: ${l}.`],
     ['objectifiedValue', 'note', (l) => `Objectified as value types, written as classes of reified facts like the others: ${l}.`],
     ['deontic', 'note', (l) => `Deontic constraints are SHACL warnings (sh:severity sh:Warning), not part of validity: ${l}.`],
+    ['transitiveShapes', 'note', (l) => `Transitive ring constraints on properties that OWL 2 DL wants simple (a cardinality, functionality, disjointness or another ring property on them) are in the shapes only: ${l}.`],
     ['notChecked', 'warn', (l) => `Not checked by the shapes: ${l}.`],
   ]
   for (const [key, level, text] of TEMPLATES) {
@@ -745,6 +840,291 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   }
   return { ttl, shacl, report, base, data: dataGraph?.ttl ?? null, dataUsed: dataGraph?.used ?? null }
 
+  // ── the formalised constraints, shape names and messages ──────────────────
+  function formalOf() {
+    if (formalOf.done) return formalOf.value
+    formalOf.done = true
+    const cleared = { ...state, selectedId: null, multiSelectedIds: [], selectedMandatoryDot: null, selectedUniqueness: null,
+      selectedInternalFrequency: null, selectedValueRange: null, selectedCardinalityRange: null }
+    try { formalOf.value = formalise(cleared, { wholeSchema: true }) } catch (e) {
+      warn(`The constraints could not be formalised (${e.message}); only the shapes above are written.`)
+      formalOf.value = null
+    }
+    return formalOf.value
+  }
+  function shapeName(kind) {
+    shapeName.used ??= new Map()
+    const stem = pascalName(String(kind).replace(/\(.*?\)/g, ' ')) || 'Constraint'
+    const k = (shapeName.used.get(stem) ?? 0) + 1
+    shapeName.used.set(stem, k)
+    return `${stem}${k}`
+  }
+  // a constraint's sentence, when the caller can verbalise
+  function said_(e) {
+    if (!sentence || !e?.formula) return null
+    try { return sentence(e.formula, formalOf().ctx) || null } catch { return null }
+  }
+  function entryOf(key) {
+    const f = formalOf()
+    if (!f) return null
+    entryOf.map ??= new Map([...f.entries, ...(f.implicit?.participation ?? [])].map(e => [e.key, e]))
+    return entryOf.map.get(key) ?? null
+  }
+
+  // ── constraints that OWL and SHACL Core say exactly ───────────────────────
+  // Table tab:constraints of the note: or-constraints, set comparisons and
+  // exclusion between single roles of one player (or subtype links of one
+  // supertype) and between the role pairs of binaries written as properties,
+  // frequencies of one role, value ranges of numbers and lists of strings,
+  // and ring constraints that OWL has as property characteristics. Each gets
+  // its OWL axioms in O_c (alethic ones only) and, where SHACL Core says it
+  // exactly, a Core shape that checks it (ffbm:checks), in place of the
+  // SPARQL one; the others keep their SPARQL shape.
+  function exactConstraints() {
+    const transitive = []   // { p, ann, what }: written at the end, if p stays simple-free
+    const coreShape = (key, kind, g, el = null) => {
+      const e = entryOf(key)
+      if (!e?.formula) return
+      sh.core({ name: shapeName(e.kind ?? kind), checks: [key], meta: el ? shMeta(el) : null, why: `${e.kind}${e.subject ? `: ${e.subject}` : ''}`,
+        message: said_(e) ?? `${e.kind}${e.subject ? `: ${e.subject}` : ''}`, ...g })
+    }
+    const chk = (key) => ` ; ffbm:checks ${turtleString(key)}`
+
+    // a role (sequence member) as something its player does, or null
+    const roleOf = (m) => {
+      if (m?.kind !== 'role') return null
+      const fi = info.get(m.factId)
+      const r = fi?.f.roles[m.roleIndex]
+      if (!r || r.liftedFrom || !isClassId(r.objectTypeId)) return null
+      const player = r.objectTypeId
+      if (fi.mode === 'unary') return { player, cx: fi.cls, cls: fi.cls, target: `sh:targetClass ${fi.cls}` }
+      const e = fi.mode === 'property' ? along(fi, m.roleIndex) : { p: fi.rho[m.roleIndex], inv: true, data: false }
+      const filler = fi.mode === 'reified' ? fi.cls : undefined
+      const path = e.inv ? `[ sh:inversePath ${e.p} ]` : e.p
+      return { player, e, cx: { body: someBody(e, filler) }, path, target: e.inv ? `sh:targetObjectsOf ${e.p}` : `sh:targetSubjectsOf ${e.p}` }
+    }
+    // a subtype link as a member: being an instance of the subtype
+    const subtypeOf = (m) => {
+      if (m?.kind !== 'subtype') return null
+      const st = allSubtypes.find(x => x.id === m.subtypeId)
+      if (!st || !(supersOf.get(st.subId) ?? []).includes(st.superId)) return null
+      const cls = classIri(st.subId)
+      return cls ? { player: st.superId, cx: cls, cls, target: `sh:targetClass ${cls}` } : null
+    }
+    const memberOf = (m) => roleOf(m) ?? subtypeOf(m)
+    // SHACL Core: the focus plays the member, or does not
+    const has = (x, key) => x.path ? `sh:property [ sh:path ${x.path} ; sh:minCount 1${chk(key)} ]` : `sh:class ${x.cls}`
+    const hasNot = (x, key) => x.path ? `sh:property [ sh:path ${x.path} ; sh:maxCount 0${chk(key)} ]` : `sh:not [ sh:class ${x.cls} ]`
+
+    // A sequence's query is the plain one: one fact atom of the members' fact
+    // type (and atoms of its players), or the subtype link alone.
+    const plain = (c, i) => {
+      const seq = c.sequences?.[i] ?? []
+      const q = c.queries?.[i]
+      if (!q) return true
+      if (q.body) return false
+      const atoms = q.atoms ?? []
+      const roles = seq.filter(m => m.kind === 'role'), links = seq.filter(m => m.kind === 'subtype')
+      if (atoms.some(a => !['fact', 'objectType', 'subtype'].includes(a.kind))) return false
+      const facts = atoms.filter(a => a.kind === 'fact'), subs = atoms.filter(a => a.kind === 'subtype')
+      if (roles.length) {
+        if (links.length || subs.length || facts.length !== 1 || roles.some(m => m.factId !== facts[0].originalId)) return false
+        const f = allFacts.find(x => x.id === facts[0].originalId)
+        const players = new Set((f?.roles ?? []).map(r => r.objectTypeId))
+        return atoms.every(a => a.kind !== 'objectType' || players.has(a.originalId))
+      }
+      if (links.length !== 1 || facts.length || subs.length !== 1 || subs[0].originalId !== links[0].subtypeId) return false
+      const st = allSubtypes.find(x => x.id === links[0].subtypeId)
+      return atoms.every(a => a.kind !== 'objectType' || a.originalId === st?.subId || a.originalId === st?.superId)
+    }
+
+    // ── external constraints ────────────────────────────────────────────────
+    for (const c of constraints) {
+      const kind = c.constraintType
+      if (!['inclusiveOr', 'exclusiveOr', 'exclusion', 'equality', 'subset', 'ring'].includes(kind)) continue
+      if (c.untranslatedJoin) continue
+      const seqs = c.sequences ?? []
+      if (!seqs.length || seqs.some((_, i) => !plain(c, i))) continue
+      const ann = conAnn(c)
+      const owl = !c.deontic
+      const what = `${kind}${c.name ? ` ${c.name}` : ''}`
+
+      if (kind === 'ring') { ring(c, seqs[0], ann); continue }
+      if (!entryOf(c.id)?.formula) continue   // no formula yet (a sequence without a query)
+
+      // single members of one player
+      if (seqs.every(sq => sq.length === 1)) {
+        const xs = seqs.map(sq => memberOf(sq[0]))
+        if (xs.some(x => !x)) continue
+        const A = xs[0].player
+        if (xs.some(x => x.player !== A)) continue
+        if ((kind === 'inclusiveOr' || kind === 'exclusiveOr') && c.targetObjectTypeId && c.targetObjectTypeId !== A) continue
+        const Acls = classIri(A)
+        if (!Acls) continue
+        if (kind === 'inclusiveOr' || kind === 'exclusiveOr') {
+          if (owl) {
+            ocExpr(Acls, 'rdfs:subClassOf', xs.length === 1 ? xs[0].cx : { body: `a owl:Class ; owl:unionOf ( ${xs.map(x => inlineOf(x.cx)).join(' ')} )` },
+              `${kind === 'inclusiveOr' ? 'inclusive-or' : 'exclusive-or'} on ${nameOfPlayer(A)}: every instance is in one of these`, ann)
+            if (kind === 'exclusiveOr') disjoint(xs.map(x => x.cx), `exclusive-or on ${nameOfPlayer(A)}: no instance is in two of these`, ann)
+          }
+          if (!c.deontic) coreShape(c.id, kind, { targets: [`sh:targetClass ${Acls}`],
+            body: [`${kind === 'inclusiveOr' ? 'sh:or' : 'sh:xone'} ( ${xs.map(x => `[ ${has(x, c.id)} ]`).join(' ')} )`] }, c)
+        } else if (kind === 'exclusion') {
+          if (owl) disjoint(xs.map(x => x.cx), `exclusion: no ${nameOfPlayer(A)} plays two of these`, ann)
+          if (!c.deontic) xs.slice(0, -1).forEach((x, i) => coreShape(c.id, kind, { targets: [x.target],
+            body: xs.slice(i + 1).map(y => hasNot(y, c.id)) }, c))
+        } else if (kind === 'equality') {
+          if (owl) for (let i = 1; i < xs.length; i++) ocExpr(xs[i - 1].cx, 'owl:equivalentClass', xs[i].cx, `equality: the players of these roles are the same`, ann)
+          if (!c.deontic) xs.forEach((x, i) => coreShape(c.id, kind, { targets: [x.target], body: xs.filter((_, j) => j !== i).map(y => has(y, c.id)) }, c))
+        } else if (kind === 'subset' && xs.length === 2) {
+          if (owl) ocExpr(xs[0].cx, 'rdfs:subClassOf', xs[1].cx, 'subset: a player of the first role plays the second', ann)
+          if (!c.deontic) coreShape(c.id, kind, { targets: [xs[0].target], body: [has(xs[1], c.id)] }, c)
+        }
+        continue
+      }
+
+      // role pairs of binaries written as properties, with the same players
+      if (seqs.every(sq => sq.length === 2)) {
+        const es = seqs.map(sq => {
+          if (sq.some(m => m.kind !== 'role') || sq[0].factId !== sq[1].factId || sq[0].roleIndex === sq[1].roleIndex) return null
+          const fi = info.get(sq[0].factId)
+          if (fi?.mode !== 'property' || fi.f.roles.some(r => r.liftedFrom)) return null
+          const e = along(fi, sq[0].roleIndex)
+          if (e.inv && fi.data) return null
+          return { e, from: fi.f.roles[sq[0].roleIndex].objectTypeId, to: fi.f.roles[sq[1].roleIndex].objectTypeId, data: fi.data }
+        })
+        if (es.some(x => !x) || es.some(x => x.from !== es[0].from || x.to !== es[0].to || x.data !== es[0].data)) continue
+        const data = es[0].data
+        if (data && es.some(x => x.e.inv)) continue
+        const P = (x) => expr(x.e)
+        if (owl) {
+          if (kind === 'subset' && es.length === 2) { ocExpr(P(es[0]), 'rdfs:subPropertyOf', P(es[1]), 'subset: every pair of the first is one of the second', ann); subProp(es[0].e.p, es[1].e.p) }
+          else if (kind === 'equality') es.slice(1).forEach((x, i) => { ocExpr(P(es[i]), 'owl:equivalentProperty', P(x), 'equality: the same pairs', ann); subProp(es[i].e.p, x.e.p); subProp(x.e.p, es[i].e.p) })
+          else if (kind === 'exclusion') {
+            for (const x of es) needsSimple.add(x.e.p)
+            if (es.length === 2) ocExpr(P(es[0]), 'owl:propertyDisjointWith', P(es[1]), 'exclusion: no pair in both', ann)
+            else ocNode(`a owl:AllDisjointProperties ; owl:members ( ${es.map(P).join(' ')} )`, 'exclusion: no pair in two of these', ann)
+          }
+        }
+        if (!c.deontic && (kind === 'equality' || kind === 'exclusion')) {
+          // sh:equals / sh:disjoint compare the values of a path with those of a property
+          for (let i = 0; i < es.length; i++) for (let j = i + 1; j < es.length; j++) {
+            let a = es[i].e, b = es[j].e
+            if (a.inv && b.inv) { a = { ...a, inv: false }; b = { ...b, inv: false } }
+            if (b.inv) [a, b] = [b, a]
+            const path = a.inv ? `[ sh:inversePath ${a.p} ]` : a.p
+            coreShape(c.id, kind, { targets: [a.inv ? `sh:targetObjectsOf ${a.p}` : `sh:targetSubjectsOf ${a.p}`, `sh:targetSubjectsOf ${b.p}`],
+              body: [`sh:property [ sh:path ${path} ; ${kind === 'equality' ? 'sh:equals' : 'sh:disjoint'} ${b.p}${chk(c.id)} ]`] }, c)
+          }
+        }
+      }
+    }
+
+    // ── ring constraints as property characteristics (OWL only) ─────────────
+    function ring(c, seq, ann) {
+      if (c.deontic || seq.length !== 2 || seq.some(m => m.kind !== 'role') || seq[0].factId !== seq[1].factId || seq[0].roleIndex === seq[1].roleIndex) return
+      const fi = info.get(seq[0].factId)
+      if (fi?.mode !== 'property' || fi.data || fi.f.roles.some(r => r.liftedFrom)) return
+      const e = along(fi, seq[0].roleIndex)
+      for (const rt of c.ringTypes ?? []) {
+        if (!entryOf(`${c.id}:${rt}`)?.formula) continue
+        const what = `ring constraint (${rt}) on ${factLabel(fi.f)}`
+        if (rt === 'irreflexive') { needsSimple.add(fi.p); ocAx(fi.p, 'rdf:type', 'owl:IrreflexiveProperty', what, ann) }
+        else if (rt === 'asymmetric') { needsSimple.add(fi.p); ocAx(fi.p, 'rdf:type', 'owl:AsymmetricProperty', what, ann) }
+        else if (rt === 'symmetric') ocAx(fi.p, 'rdf:type', 'owl:SymmetricProperty', what, ann)
+        else if (rt === 'transitive') transitive.push({ p: fi.p, ann, what })
+        else if (rt === 'reflexive') {
+          needsSimple.add(fi.p)
+          ocExpr({ body: someBody(e) }, 'rdfs:subClassOf', { body: `a owl:Restriction ; owl:onProperty ${fi.p} ; owl:hasSelf true` }, `${what}: whoever plays the first role is related to itself`, ann)
+        }
+      }
+    }
+
+    // pairwise disjoint class expressions
+    function disjoint(cxs, comment, ann) {
+      if (cxs.length === 2) ocExpr(cxs[0], 'owl:disjointWith', cxs[1], comment, ann)
+      else if (cxs.length > 2) ocNode(`a owl:AllDisjointClasses ; owl:members ( ${cxs.map(inlineOf).join(' ')} )`, comment, ann)
+    }
+
+    // ── frequencies of one role ─────────────────────────────────────────────
+    for (const fi of info.values()) {
+      if (fi.mode === 'unary') continue
+      for (const fr of fi.f.internalFrequency ?? []) {
+        if ((fr.roles ?? []).length !== 1 || (fr.range ?? []).length !== 1) continue
+        const i = fr.roles[0]
+        const x = roleOf({ kind: 'role', factId: fi.f.id, roleIndex: i })
+        if (!x) continue
+        const r = fr.range[0]
+        const int = (v) => /^\d+$/.test(String(v ?? '').trim()) ? Number(String(v).trim()) : null
+        let lo = 1, hi = null
+        if (r.type === 'single') lo = hi = int(r.value)
+        else {
+          if (r.type !== 'upper' && !open(r.lower)) lo = int(r.lower)
+          if (r.type !== 'lower' && !open(r.upper)) hi = int(r.upper)
+          if (r.lowerOpen && lo != null) lo++
+          if (r.upperOpen && hi != null) hi--
+        }
+        if (lo == null || (r.type === 'single' && hi == null) || (hi != null && hi < Math.max(lo, 1))) continue
+        lo = Math.max(lo, 1)
+        if (lo === 1 && hi == null) continue
+        const key = `${fi.f.id}:freq:${fr.id}`
+        if (!entryOf(key)?.formula) continue
+        const A = classIri(x.player)
+        const what = `frequency ${lo}${hi == null ? '+' : hi === lo ? '' : `..${hi}`} on ${factLabel(fi.f)}`
+        const ann = conAnn(fr)
+        if (!fr.deontic) {
+          needsSimple.add(x.e.p)
+          const card = (k, n) => ({ body: `a owl:Restriction ; owl:onProperty ${expr(x.e)} ; ${k} "${n}"^^xsd:nonNegativeInteger` })
+          if (lo > 1) ocExpr(x.cx, 'rdfs:subClassOf', card('owl:minCardinality', lo), `${what}: a player plays it at least ${lo} times`, ann)
+          if (hi != null) ocExpr(A, 'rdfs:subClassOf', card('owl:maxCardinality', hi), `${what}: at most ${hi} times`, ann)
+          const counts = `sh:path ${x.path}${lo > 1 ? ` ; sh:minCount ${lo}` : ''}${hi != null ? ` ; sh:maxCount ${hi}` : ''}`
+          coreShape(key, 'Frequency', { targets: [`sh:targetClass ${A}`],
+            body: [lo > 1 ? `sh:or ( [ sh:property [ sh:path ${x.path} ; sh:maxCount 0 ] ] [ sh:property [ ${counts} ] ] )` : `sh:property [ ${counts}${chk(key)} ]`] }, fr)
+        }
+      }
+    }
+
+    // ── value ranges ────────────────────────────────────────────────────────
+    const valueProps = new Map()   // value type id → the properties into it
+    for (const fi of info.values()) {
+      if (fi.mode === 'property' && fi.data) { const v = fi.f.roles[fi.obj].objectTypeId; valueProps.set(v, [...(valueProps.get(v) ?? []), fi.p]) }
+      if (fi.mode === 'reified') fi.f.roles.forEach((r, i) => { if (isValueId(r.objectTypeId)) valueProps.set(r.objectTypeId, [...(valueProps.get(r.objectTypeId) ?? []), fi.rho[i]]) })
+    }
+    for (const o of ots) {
+      if (o.kind !== 'value' || o.valueRangeDeontic || !o.valueRange?.length) continue
+      const parts = rangeParts(o.valueRange, shDatatype.get(o.id))
+      const props = valueProps.get(o.id) ?? []
+      if (!parts || !props.length) continue
+      coreShape(`${o.id}:vr`, 'Value range', { targets: [`sh:targetObjectsOf ${props.join(', ')}`], body: shRange(parts, shDatatype.get(o.id)) }, o)
+    }
+    for (const fi of info.values()) {
+      fi.f.roles.forEach((r, i) => {
+        if (r.valueRangeDeontic || !r.valueRange?.length || !isValueId(r.objectTypeId)) return
+        const dt = shDatatype.get(r.objectTypeId)
+        const parts = rangeParts(r.valueRange, dt)
+        if (!parts || !entryOf(`${fi.f.id}:vr:${i}`)?.formula) return
+        let subject, p
+        if (fi.mode === 'property' && fi.data && i === fi.obj) { subject = classIri(fi.f.roles[fi.subj].objectTypeId); p = fi.p }
+        else if (fi.mode === 'reified') { subject = fi.cls; p = fi.rho[i] }
+        else return
+        if (DATATYPE_OWL.has(dt)) ocExpr(subject, 'rdfs:subClassOf', { body: `a owl:Restriction ; owl:onProperty ${p} ; owl:allValuesFrom ${owlRange(parts, dt)}` },
+          `value range of role ${i + 1} of ${factLabel(fi.f)}`, conAnn({}, null, r.valueRangeName))
+        coreShape(`${fi.f.id}:vr:${i}`, 'Value range', { targets: [`sh:targetObjectsOf ${p}`], body: shRange(parts, dt) })
+      })
+    }
+
+    // ── transitive rings: only on properties that may stay non-simple ───────
+    const reaches = (p, seen = new Set()) => {
+      if (needsSimple.has(p)) return true
+      seen.add(p)
+      return [...(superProps.get(p) ?? [])].some(q => !seen.has(q) && reaches(q, seen))
+    }
+    for (const t of transitive) {
+      if (reaches(t.p)) { listed('transitiveShapes', t.what); continue }
+      ocAx(t.p, 'rdf:type', 'owl:TransitiveProperty', t.what, t.ann)
+    }
+  }
+
   // ── constraints written from their formulas ───────────────────────────────
   // Every constraint of the schema that the shapes above do not check yet
   // (formalise's entries and the implicit participation of types that are
@@ -777,14 +1157,11 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       fact: (id) => { const fi = info.get(id); return fi ? { ...fi, players: fi.f.roles.map(r => r.objectTypeId) } : null },
       below,
     }
-    const cleared = { ...state, selectedId: null, multiSelectedIds: [], selectedMandatoryDot: null, selectedUniqueness: null,
-      selectedInternalFrequency: null, selectedValueRange: null, selectedCardinalityRange: null }
-    let formal
-    try { formal = formalise(cleared, { wholeSchema: true }) } catch (e) { warn(`The constraints could not be formalised (${e.message}); only the shapes above are written.`); return }
+    const formal = formalOf()
+    if (!formal) return
     const inSchema = new Set([...allOts, ...allFacts, ...constraints, ...allSubtypes].map(x => x.id))
     const subtypeIds = new Set(allSubtypes.map(st => st.id))
     const checked = sh.checkedKeys()
-    const names = new Map()
     for (const e of [...formal.entries, ...(formal.implicit?.participation ?? [])]) {
       const owner = e.elementId ?? String(e.key).split(':')[0]
       if (!inSchema.has(owner) || subtypeIds.has(owner)) continue
@@ -800,17 +1177,14 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       }
       const deontic = e.formula.t === 'obligatory'
       if (deontic) listed('deontic', what)
-      const stem = pascalName(String(e.kind).replace(/\(.*?\)/g, ' ')) || 'Constraint'
-      const k = (names.get(stem) ?? 0) + 1
-      names.set(stem, k)
+      const stem = shapeName(e.kind)
       const con = constraints.find(c => c.id === owner)
       // the message: the constraint's sentence, when the caller can verbalise
-      let said = null
-      if (sentence) { try { said = sentence(e.formula, formal.ctx) || null } catch { said = null } }
+      const said = said_(e)
       const focus = [...new Set(queries.map(q => q.focus))]
       // one shape per focus, so that each query runs on its own targets
       for (const fo of focus) {
-        sh.formulaShape({ name: `${stem}${k}${focus.length > 1 ? `_${focus.indexOf(fo) + 1}` : ''}`, focus: fo, queries: queries.filter(q => q.focus === fo),
+        sh.formulaShape({ name: `${stem}${focus.length > 1 ? `_${focus.indexOf(fo) + 1}` : ''}`, focus: fo, queries: queries.filter(q => q.focus === fo),
           checks: [e.key], deontic, meta: con ? shMeta(con) : null, why: what, message: said ?? `${what}${deontic ? ' (deontic)' : ''}` })
       }
     }
@@ -873,6 +1247,7 @@ function shapesBuilder(base) {
   const keys = new Map()            // key text → its SPARQL constraint
   const classChecks = []           // { cls, sup, why, checks }: sh:class shapes of their own
   const generated = []             // { name, focus, queries, checks, message, deontic, meta }: shapes written from formulas
+  const cores = []                 // { name, targets, body, checks, message, meta, why }: constraints in SHACL Core
   let disjointRoots = null
   let closed = []                  // [{ root, props }]
   const vocab = { classes: new Set(), props: new Set() }   // the ontology's classes and properties
@@ -953,6 +1328,9 @@ function shapesBuilder(base) {
     // of its own, on the class of its first variable or on shape:Graph, with
     // one SPARQL constraint per conjunct; a deontic one is a warning
     formulaShape(g) { generated.push(g) },
+    // a constraint that SHACL Core says exactly: a node shape of its own with
+    // its targets and constraint components (body), naming the constraint
+    core(g) { cores.push(g) },
     // the keys of the constraints the shapes check so far
     checkedKeys() {
       const out = new Set()
@@ -961,9 +1339,10 @@ function shapesBuilder(base) {
       for (const c of classChecks) addAll(c.checks)
       for (const m of valueMand) addAll(m.checks)
       for (const g of generated) addAll(g.checks)
+      for (const g of cores) addAll(g.checks)
       return out
     },
-    count() { return nodes.size + subjects.size + valueMand.length + classChecks.length + generated.length + (disjointRoots ? 1 : 0) },
+    count() { return nodes.size + subjects.size + valueMand.length + classChecks.length + generated.length + cores.length + (disjointRoots ? 1 : 0) },
 
     write({ modelName, date, ontology, closedGraph = false }) {
       const out = []
@@ -1032,6 +1411,12 @@ function shapesBuilder(base) {
           message: 'A node is an instance of two root types.',
           select: `SELECT $this ?r WHERE {\n      $this a ?r, ?s .\n      FILTER (?r != ?s && ?r IN (${inList}) && ?s IN (${inList}))\n    }`,
         })])} .`, '')
+      }
+
+      if (cores.length) out.push('# ── Constraints in SHACL Core ────────────────────────────────────────────', '')
+      for (const g of cores) {
+        const parts = ['a sh:NodeShape', ...g.targets, ...g.body, `sh:message ${turtleString(g.message)}`, ...qMeta(g.meta).split(' ;\n').map(x => x.trim()).filter(Boolean), checksLine(g.checks)]
+        out.push(`# ${g.why}`, `shape:${g.name} ${joinParts(parts)} .`, '')
       }
 
       if (generated.length) out.push('# ── Constraints written from their formulas (SHACL-SPARQL) ─────────────', '',

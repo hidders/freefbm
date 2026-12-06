@@ -455,8 +455,15 @@ exactly, all in $\Oc$. A constraint is \emph{exact} when, for every graph
 $G$ that conforms to the typing shapes (domains, ranges, subtype links,
 keys), $\IG$ satisfies the axioms iff the population read from $G$
 (Section~\ref{sec:correspondence}) satisfies the constraint's formula in
-\texttt{fbm-logic.tex}, Section~10. Each row has its shape in
-Table~\ref{tab:shapes}, or will have one in a later stage of the export. For a role $r$ of a binary $f$ write
+\texttt{fbm-logic.tex}, Section~10. The export writes a row's axioms for an
+alethic constraint (deontic ones are warnings in the shapes only) whose
+sequences have the plain query (one fact atom of the members' fact type, or
+the subtype link alone, so no join path), whose single roles or subtype links
+have one player, whose role pairs are those of binaries written as
+properties, whose frequency is one range on one role, and whose value range
+is over numbers or a list of strings; other constraints of these kinds are
+checked by the shapes only (Section~\ref{sec:sparql}). The rows' shapes are
+in Tables~\ref{tab:shapes} and~\ref{tab:core}. For a role $r$ of a binary $f$ write
 $\exists r$ for $\exists p_f$ when $r$ is the role $p_f$ goes from, and
 $\exists p_f^{-}$ (with $\ax{ObjectInverseOf}$) when it is the other,
 which needs $p_f$ to be an object property; for a role $i$ of a reified
@@ -475,7 +482,8 @@ inclusive-or over $r_1..r_k$ of $A$ & $\ax{SubClassOf}(A\
   \ax{ObjectUnionOf}(\exists r_1 .. \exists r_k))$ \\
 exclusive-or & the above and $\ax{DisjointClasses}(\exists r_1 .. \exists r_k)$ \\
 implicit participation of a non-independent $E$ & inclusive-or over the
-  non-identifying roles $E$ (or a supertype) plays \\
+  non-identifying roles $E$ (or a supertype) plays (not written yet: a shape
+  only) \\
 uniqueness on the role that $p_f$ goes from & $\ax{FunctionalObjectProperty}(p_f)$
   or $\ax{FunctionalDataProperty}(p_f)$ \\
 uniqueness on the other role of a binary & $\ax{InverseFunctionalObjectProperty}(p_f)$;
@@ -485,8 +493,8 @@ uniqueness over roles $K$ of a reified $f$ & $\ax{HasKey}(R_f\ (\rho_{f,i})_{i \
 spanning uniqueness & nothing (set semantics) \\
 external uniqueness over the far roles of binaries $p_1..p_k$ from one $E$
   & $\ax{HasKey}(E\ (p_i)_{\text{obj}}\ (p_i)_{\text{data}})$ \\
-frequency $n..m$ on one role $r$ & $\ax{SubClassOf}(\exists r\
-  \ax{ObjectMinCardinality}(n\ q))$ and $\ax{SubClassOf}(\exists r\
+frequency $n..m$ on one role $r$ of $A$ & $\ax{SubClassOf}(\exists r\
+  \ax{ObjectMinCardinality}(n\ q))$ and $\ax{SubClassOf}(A\
   \ax{ObjectMaxCardinality}(m\ q))$, $q$ the property of $r$ (its inverse
   for the far role; $\ax{ObjectInverseOf}(\rho_{f,i})$, qualified by $R_f$,
   for a reified role; the data versions for a data property) \\
@@ -523,8 +531,10 @@ non-simple property\unverified\ (the restrictions of
 \cite[Section~11]{owl2syntax}, not rechecked here). A transitive ring
 constraint together with any of these on the same fact type would make
 $\Ont(S)$ an OWL~2 Full ontology. The export then leaves the transitive
-constraint out of $\Oc$ and writes it in the shapes only. Since validity
-is defined by the shapes, this changes nothing.
+constraint out of $\Oc$ and writes it in the shapes only, also when the
+property is a subproperty (or an equivalent property) of one that must be
+simple, and says so in the report. Since validity is defined by the shapes,
+this changes nothing.
 
 \subsection{The shapes graph}
 \label{sec:shapes}
@@ -592,6 +602,66 @@ OWL axioms read in a closed world: OWL cannot say it, as values are never
 subjects, but under (F3) the population of $V$ is the set of values at
 roles $V$ plays, which $\iri{sh:targetObjectsOf}$ reaches.
 
+\subsection{Constraints in SHACL Core}
+\label{sec:core}
+
+Where SHACL Core says a constraint of Table~\ref{tab:constraints} exactly,
+under the same conditions, its shape is a node shape of its own in Core
+(Table~\ref{tab:core}) instead of a SPARQL one; it names the constraint with
+$\iri{ffbm:checks}$, and so do its property shapes. Write $q_r$ for the path
+from the player through a role $r$ ($p_f$, $[\iri{sh:inversePath}~p_f]$, or
+$[\iri{sh:inversePath}~\rho_{f,i}]$ for a reified role),
+$\mathit{has}(r)$ for $[\iri{sh:path}~q_r;\ \iri{sh:minCount}~1]$
+($\iri{sh:class}~U_f$ for a unary, $\iri{sh:class}~S$ for a subtype link to
+$S$) and $\mathit{targets}(r)$ for the nodes that play $r$
+($\iri{sh:targetSubjectsOf}~p_f$, $\iri{sh:targetObjectsOf}$ for the other
+role or a reified role, $\iri{sh:targetClass}$ for a unary or a subtype).
+
+\begin{table}[ht]
+\footnotesize\renewcommand{\arraystretch}{1.12}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.3\textwidth} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Constraint} & \textbf{Shape in $\Sh(S)$} \\
+\midrule
+inclusive-or (exclusive-or) over $r_1..r_k$ of $A$ & on $A$:
+  $\iri{sh:or}$ ($\iri{sh:xone}$) of the $\mathit{has}(r_i)$ \\
+exclusion between single roles & for $i < k$, on $\mathit{targets}(r_i)$:
+  $\mathit{has}(r_j)$ negated for $j > i$ ($\iri{sh:maxCount}~0$, or
+  $\iri{sh:not}~[\iri{sh:class}~\ldots]$) \\
+equality, subset between single roles & on $\mathit{targets}(r_i)$:
+  $\mathit{has}(r_j)$ for the others (for subset, $r_2$ on the players of
+  $r_1$) \\
+equality, exclusion between role pairs $e_1, e_2$ & on the nodes with
+  values of either: $[\iri{sh:path}~e_1;\ \iri{sh:equals}~e_2]$
+  ($\iri{sh:disjoint}$), turned so that $e_2$ is a property (two inverses
+  are the properties themselves) \\
+frequency $n..m$ on $r$ of $A$ & on $A$: $[\iri{sh:path}~q_r;\
+  \iri{sh:maxCount}~m]$, and for $n > 1$ $\iri{sh:or}$ of
+  $[\iri{sh:path}~q_r;\ \iri{sh:maxCount}~0]$ and
+  $[\iri{sh:path}~q_r;\ \iri{sh:minCount}~n;\ \iri{sh:maxCount}~m]$ \\
+value range of $V$ (of a role $r$) & on $\iri{sh:targetObjectsOf}$ the
+  properties into $V$ (the property of $r$): $\iri{sh:minInclusive}$,
+  $\iri{sh:maxExclusive}$, \ldots{} per interval, a value as an interval
+  of one point, a list of strings as $\iri{sh:in}$; several as
+  $\iri{sh:or}$ \\
+\bottomrule
+\end{tabularx}
+\caption{Constraints in SHACL Core.}
+\label{tab:core}
+\end{table}
+
+These are exact on graphs that meet the structure of Lemma~(b): $\graphOf$
+writes one triple (or one reified node) per fact, so a count of values at
+$q_r$ is a count of facts, and $\iri{sh:equals}$ and $\iri{sh:disjoint}$
+compare the sets of pairs a node takes part in. Numbers are compared as
+numbers ($\iri{sh:minInclusive}$ uses SPARQL's order), so a value is one
+point and not a term, as $\iri{sh:in}$ would compare it ($15$ and $15.0$
+are one decimal); strings are compared as terms, which for
+$\iri{xsd:string}$ is equality of values. Ranges over other datatypes
+(dates, strings with bounds, truth values) and the rings, subset between
+role pairs and implicit participation, which Core cannot say, keep their
+SPARQL shapes.
+
 \subsection{Constraints OWL cannot express}
 
 What Table~\ref{tab:constraints} does not cover is in the shapes graph
@@ -641,9 +711,9 @@ Every constraint that no OWL axiom and SHACL Core shape of
 Tables~\ref{tab:constraints} and~\ref{tab:shapes} checks is written from
 its \FBM\ formula, the entry of the Constraints tab, as a SHACL-SPARQL shape
 (\texttt{src/export/formulaSparql.js}). This covers Table~\ref{tab:residual}
-and also the constraints of Table~\ref{tab:constraints} whose OWL axiom and
-Core shape are not written yet (value ranges, internal frequency,
-or-constraints, set comparisons, rings), the implicit participation of a type
+and also the constraints of Table~\ref{tab:constraints} without a Core shape
+(Section~\ref{sec:core}: rings, subset between role pairs, and those that do
+not meet its conditions), the implicit participation of a type
 that is not independent, and deontic constraints, whose shapes have
 $\iri{sh:severity}\ \iri{sh:Warning}$. A shape names its constraint with
 $\iri{ffbm:checks}$; its message is the constraint's sentence in the language
@@ -1283,9 +1353,9 @@ The plan, in the order of the workbench's other exports:
     option of Section~\ref{sec:closedgraph}.
   \item Every other constraint as SHACL-SPARQL from its formula, deontic
     ones as shapes of severity $\iri{sh:Warning}$ (stage~3, done;
-    Section~\ref{sec:sparql}); still to come, the OWL axioms and SHACL Core
+    Section~\ref{sec:sparql}), and the OWL axioms and SHACL Core
     shapes of the other rows of Table~\ref{tab:constraints} where they say
-    the constraint exactly.
+    the constraint exactly (stage~3, done; Section~\ref{sec:core}).
   \item The population as the canonical graph $\graphOf(\pop)$ (stage~2,
     done; Section~\ref{sec:checking}).
   \item An RDF import that reads a graph against an exported schema:

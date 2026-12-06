@@ -101,10 +101,13 @@ function withGraph(state, schema, s) {
 }
 
 // ── which constraint keys a result may be about ─────────────────────────────
+// (a constraint's id, without a colon, or a frequency: the SHACL Core shapes
+// of external constraints and frequencies, each a node shape of its own)
+const own = (k) => /^[^:]+$/.test(k) || /:freq:/.test(k)
 const COMPONENT_KEYS = {
-  MinCountConstraintComponent: (k) => /:(mand|pi):|:exactlyOne$/.test(k),
-  MaxCountConstraintComponent: (k) => /:(uc|pi):|:exactlyOne$/.test(k),
-  ClassConstraintComponent: (k) => /:mand:/.test(k),
+  MinCountConstraintComponent: (k) => /:(mand|pi):|:exactlyOne$/.test(k) || own(k),
+  MaxCountConstraintComponent: (k) => /:(uc|pi):|:exactlyOne$/.test(k) || own(k),
+  ClassConstraintComponent: (k) => /:mand:/.test(k) || own(k),
 }
 const candidatesOf = (r) => {
   const comp = (r.component ?? '').replace(/^.*#/, '')
