@@ -77,11 +77,12 @@ for (const { file, text } of sources) {
   } else useOrmStore.getState().loadModel(JSON.parse(text), null)
   const s = useOrmStore.getState()
   for (const schema of s.schemas.filter(x => x.profile !== 'relational')) {
-    const { ttl, shacl, report, data } = exportOwl(s, { schemaId: schema.id, name: schema.name, closedGraph, data: withData, sentence })
+    const { ttl, shacl, report, data, derive } = exportOwl(s, { schemaId: schema.id, name: schema.name, closedGraph, data: withData, sentence })
     const target = path.join(out, `${path.basename(file).replace(/\.[^.]+$/, '')}-${schema.name.replace(/[^\p{L}\p{N}_-]+/gu, '_')}.ttl`)
     const shapes = target.replace(/\.ttl$/, '.shacl.ttl')
     fs.writeFileSync(target, ttl)
     fs.writeFileSync(shapes, shacl)
+    if (derive) fs.writeFileSync(target.replace(/\.ttl$/, '.derive.rq'), derive)
     const dataFile = withData ? target.replace(/\.ttl$/, '.data.ttl') : null
     if (dataFile) fs.writeFileSync(dataFile, data)
     if (pyshacl) {

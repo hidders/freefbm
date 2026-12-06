@@ -15,7 +15,12 @@
 // are literals, written where a fact or an identifier uses them: condition F3
 // of the design note), and formulas are evaluated as FreeFBM's formula checks
 // do (on the copy in which subtypes with an identifier of their own inherit
-// their supertype's). The constraints the shapes check are those of stage 1
+// their supertype's). Derived elements are materialised (a valid graph holds
+// their facts) and read as stored, so that mutations change derived facts
+// too and each rule's formula is a constraint like the others; and the
+// .derive.rq queries, run on the stored population's graph without derived
+// facts, must give the graph with them (scripts/lib/construct_check.py,
+// rdflib). The constraints the shapes check are those of stage 1
 // (OWL and Core) and those written from their formulas (formulaSparql.js).
 // Mutations and their repair are those of population-coverage-check.mjs
 // (scripts/lib/populationMutations.mjs). Needs pySHACL (pip install pyshacl).
@@ -69,7 +74,7 @@ const load = (p) => server.ssrLoadModule(p)
 const { useOrmStore } = await load('/src/store/ormStore.js')
 const { exportOwl } = await load('/src/export/owl.js')
 const { computePopulationIssues, canonicalizePopulationData } = await load('/src/utils/populationValidation.js')
-const { makePopulationEvaluator } = await load('/src/logic/derivedPopulation.js')
+const { makePopulationEvaluator, withDerivedPopulations } = await load('/src/logic/derivedPopulation.js')
 const { withInheritedIdentifiers } = await load('/src/mapping/inheritedIdentifiers.js')
 // Formulas are evaluated as FreeFBM's formula checks do: when a subtype has an
 // identifier of its own, on the copy in which it inherits its supertype's
@@ -79,6 +84,9 @@ const evaluatorOf = (s) => makePopulationEvaluator((s.subtypes ?? []).some(x => 
   ? withInheritedIdentifiers(s, [...new Set((s.objectTypes ?? []).map(o => o.schemaId))]).state : s)
 const { formalise } = await load('/src/logic/constraintFormulas.js')
 const { formulaToRule } = await load('/src/logic/formulaToRule.js')
+const { checkFormulaConstraint } = await load('/src/logic/formulaConstraint.js')
+const { upgradeRule } = await load('/src/logic/derivationRule.js')
+const { makeContext } = await load('/src/logic/constraintFormulas.js')
 const { valueKindOf, VALUE_KINDS } = await load('/src/utils/datatypeValues.js')
 const { identifyingFactIds, findRefMode } = await load('/src/utils/refMode.js')
 const { VARIANTS } = await load('/scripts/coverage-fixtures.mjs')
@@ -92,12 +100,29 @@ const clone = (x) => JSON.parse(JSON.stringify(x ?? {}))
 // γ(P), and the population value-reduced to the values the graph holds
 // (condition F3 of the design note: values are literals, written where a
 // fact or an identifier uses them).
-function withGraph(state, schema, s) {
+function withGraph(state, stored, schema, s) {
   const canon = canonicalizePopulationData({ ...s })
   const r = exportOwl({ ...state, ...canon }, { schemaId: schema.id, name: schema.name, data: canon })
   const populations = { ...canon.populations }
   for (const o of state.objectTypes) if (o.kind === 'value' && populations[o.id]) populations[o.id] = populations[o.id].filter(v => r.dataUsed?.get(o.id)?.has(String(v)))
-  return { s: { ...state, ...canon, populations }, data: r.data }
+  return { s: { ...stored, ...canon, populations }, data: r.data }
+}
+
+// ── derived elements, materialised ──────────────────────────────────────────
+// A valid graph holds the facts of derived elements (stage 4 of the export):
+// the schema is read with every derived element stored, its population the
+// one its rule gives on the stored population (semi-derived ones as stored,
+// which already hold their rules' facts), so that mutations change derived
+// facts too, and each rule's formula, ∀x̄ (D ↔ φ), is then a constraint that
+// the shapes check like any other.
+function materialised(state) {
+  const derived = (x) => x.derivation === 'derived' || x.derivation === 'semiDerived'
+  if (![...state.objectTypes, ...state.facts].some(derived)) return state
+  const pops = withDerivedPopulations({ ...state, ...canonicalizePopulationData(state) })
+  const strip = (x) => derived(x) ? { ...x, derivation: undefined, derivationRule: undefined } : x
+  return { ...state, populations: pops.populations, factPopulations: pops.factPopulations, subtypeMappings: pops.subtypeMappings ?? state.subtypeMappings,
+    nestedEntityMappings: pops.nestedEntityMappings ?? state.nestedEntityMappings,
+    objectTypes: state.objectTypes.map(strip), facts: state.facts.map(strip) }
 }
 
 // ── which constraint keys a result may be about ─────────────────────────────
@@ -119,6 +144,7 @@ function checkCase(name, state, schema) {
   const base = exportOwl(state, { schemaId: schema.id, name: schema.name })
   const exportedKeys = new Set()
   for (const m of base.shacl.matchAll(/ffbm:checks ((?:"[^"]*"(?:, )?)+)/g)) for (const k of m[1].matchAll(/"([^"]*)"/g)) exportedKeys.add(k[1])
+  const stored = materialised(state)
   const ctx = formalise(state, { wholeSchema: true })
   const all = [...ctx.entries, ...(ctx.implicit?.participation ?? [])]
   const entries = []
@@ -131,15 +157,30 @@ function checkCase(name, state, schema) {
     try { rule = formulaToRule(e.formula.t === 'obligatory' ? e.formula.arg : e.formula) } catch { continue }
     entries.push({ ...e, rule })
   }
+  // the sorts of a formula's data terms (as a formula constraint's check
+  // gives them), which the evaluator needs for arithmetic
+  const fctx = makeContext(stored)
+  const typings = new Map()
+  const typingOf = (e) => {
+    if (!typings.has(e.key)) {
+      const typing = { sorts: new Map(), params: new Map() }
+      try { checkFormulaConstraint({ id: 'owl-coverage', constraintType: 'formula', rule: e.rule }, stored, fctx, typing) } catch {}
+      e.rule = upgradeRule(e.rule)
+      typings.set(e.key, typing)
+    }
+    return typings.get(e.key)
+  }
   const tally = new Map(entries.map(e => [e.key, { entry: e, caught: 0, held: 0, missed: 0, falseAlarm: 0, undecided: 0 }]))
   const structural = new Map()
 
-  // populations: the stored one and mutated ones, value-reduced
+  // populations: the stored one and mutated ones, value-reduced, with the
+  // derived elements materialised
+  mutator.forState(stored)
   const pops = []
-  pops.push({ label: 'the stored population', s: { ...state, ...popsOf(state) } })
+  pops.push({ label: 'the stored population', s: { ...stored, ...popsOf(stored) } })
   let skipped = 0
   for (let n = 0; n < runs; n++) {
-    const s = { ...state, ...popsOf(state) }
+    const s = { ...stored, ...popsOf(stored) }
     const log = []
     const steps = 1 + Math.floor(mutator.rand() * 4)
     for (let k = 0; k < steps; k++) mutator.mutate(s, log)
@@ -154,13 +195,29 @@ function checkCase(name, state, schema) {
   fs.writeFileSync(path.join(dir, 'model.ttl'), base.ttl)
   fs.writeFileSync(shapesFile, base.shacl)
   const dataFiles = pops.map((p, i) => {
-    const g = withGraph(state, schema, p.s)
+    const g = withGraph(state, stored, schema, p.s)
     p.s = g.s
     const data = g.data
     const f = path.join(dir, `pop${i}.data.ttl`)
     fs.writeFileSync(f, data)
     return f
   })
+  // the CONSTRUCT queries: run on the stored population's graph without its
+  // derived elements, they give the graph with them
+  let constructBad = null
+  if (base.derive) {
+    const deriveFile = path.join(dir, 'model.derive.rq')
+    fs.writeFileSync(deriveFile, base.derive)
+    const derivedIds = new Set(base.constructed.filter(id => [...state.objectTypes, ...state.facts].find(x => x.id === id)?.derivation === 'derived'))
+    const canon = canonicalizePopulationData({ ...pops[0].s })
+    const without = { ...canon,
+      populations: Object.fromEntries(Object.entries(canon.populations ?? {}).filter(([k]) => !derivedIds.has(k))),
+      factPopulations: Object.fromEntries(Object.entries(canon.factPopulations ?? {}).filter(([k]) => !derivedIds.has(k))) }
+    const baseFile = path.join(dir, 'base.data.ttl')
+    fs.writeFileSync(baseFile, exportOwl({ ...state, ...without }, { schemaId: schema.id, name: schema.name, data: without }).data)
+    try { execFileSync('python3', [path.join(root, 'scripts/lib/construct_check.py'), deriveFile, baseFile, dataFiles[0]], { encoding: 'utf8', stdio: 'pipe' }) }
+    catch (err) { constructBad = String(err.stdout ?? '') + String(err.stderr ?? '') }
+  }
   const outText = execFileSync('python3', [path.join(root, 'scripts/lib/shacl_validate.py'), shapesFile, ...dataFiles], { maxBuffer: 1 << 28, encoding: 'utf8' })
   const reports = outText.trim().split('\n').map(l => JSON.parse(l))
 
@@ -169,7 +226,7 @@ function checkCase(name, state, schema) {
     const ev = evaluatorOf(s)
     const truth = new Map()
     for (const e of entries) {
-      try { const r = ev.closedFormula(e.rule); truth.set(e.key, r.error ? null : r.holds) } catch { truth.set(e.key, null) }
+      try { const typing = typingOf(e); const r = ev.closedFormula(e.rule, typing); truth.set(e.key, r.error ? null : r.holds) } catch { truth.set(e.key, null) }
     }
     const flagged = new Set()
     for (const r of rep.results) {
@@ -209,6 +266,8 @@ function checkCase(name, state, schema) {
     if (verbose || (!t.caught && !t.missed)) console.log(`  ${t.caught ? 'ok' : 'never broken'}${' '.repeat(t.caught ? 11 : 1)}${what}: ${t.caught} caught, ${t.held} held${t.undecided ? `, ${t.undecided} undecided` : ''}`)
   }
   for (const [k, v] of structural) { bad++; console.log(`  structural   ${k}: ${v.n}× (e.g. after: ${v.example})`) }
+  if (constructBad) { bad++; console.log(`  construct    the .derive.rq queries do not give the derived facts:\n${constructBad.trim().replace(/^/gm, '               ')}`) }
+  else if (base.derive) console.log('  construct    the .derive.rq queries give the derived facts of the stored population')
   const kinds = new Map()
   for (const e of notExported) kinds.set(e.kind, (kinds.get(e.kind) ?? 0) + 1)
   if (kinds.size) console.log(`  not exported ${[...kinds].map(([k, n]) => `${n} ${k}`).join(', ')}`)
@@ -232,7 +291,6 @@ let bad = 0
 for (const [name, content] of cases) {
   useOrmStore.getState().loadModel(content, null)
   const state = { ...useOrmStore.getState() }
-  mutator.forState(state)
   for (const schema of state.schemas.filter(x => x.profile !== 'relational')) {
     const label = state.schemas.length > 1 ? `${name} › ${schema.name}` : name
     try { bad += checkCase(label, state, schema) } catch (err) { bad++; console.log(`\n${label}: ${err.stack}`) }

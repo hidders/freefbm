@@ -83,11 +83,13 @@ test('identifiers, uniqueness and mandatory roles', () => {
 test('report: derived types, value-type mandatory roles, dates', () => {
   const { ttl, report } = exportOwl(model(), { name: 'Test' })
   const lines = report.map(r => r.text).join('\n')
-  assert.match(lines, /Fully derived, left out[^\n]*Adult/)
-  // the role Adult plays goes to Person, and its mandatory role is residual
-  assert.match(ttl, /^:isAMemberOfClub a owl:ObjectProperty ;[\s\S]*?rdfs:domain :Person ;/m)
-  assert.doesNotMatch(ttl, /onProperty :isAMemberOfClub ; owl:someValuesFrom/)
-  assert.match(lines, /Mandatory roles of fully derived types[^\n]*Adult/)
+  // a fully derived type is a class like any other, marked as derived; its
+  // role and mandatory role are written as for a stored type
+  assert.match(ttl, /^:Adult a owl:Class ;[\s\S]*?ffbm:derived "full" \./m)
+  assert.match(ttl, /^:isAMemberOfClub a owl:ObjectProperty ;[\s\S]*?rdfs:domain :Adult ;/m)
+  assert.match(ttl, /^:Adult rdfs:subClassOf \[ a owl:Restriction ; owl:onProperty :isAMemberOfClub ; owl:someValuesFrom owl:Thing \] \./m)
+  // without a rule there is nothing to check it against
+  assert.match(lines, /Not checked by the shapes: Derivation rule[^\n]*Adult[^\n]*No formula yet/)
   assert.match(lines, /Mandatory roles of value types are in the shapes only[^\n]*PersonName/)
   // dates: rdfs:Literal in the ontology (OWL 2 DL), xsd:date in the shapes
   assert.match(lines, /outside the OWL 2 datatype map[^\n]*Date \(xsd:date\)/)
@@ -131,8 +133,8 @@ test('shapes: the closed-graph option', () => {
   assert.match(shape, /FILTER \(!\(\?p IN \(<http:\/\/www\.w3\.org\/1999\/02\/22-rdf-syntax-ns#type>, <http:\/\/www\.w3\.org\/2000\/01\/rdf-schema#label>, <http:\/\/www\.w3\.org\/2000\/01\/rdf-schema#comment>/)
   // types: the classes of the ontology, unaries and reified fact types included
   for (const c of ['Person', 'Company', 'PersonSmokes', 'PersonWorksForCompanyInYear', 'CodeMapsToCode']) assert.ok(shape.includes(`<${T}${c}>`), c)
-  // a fully derived type is not in the vocabulary
-  assert.ok(!shape.includes(`<${T}Adult>`))
+  // a fully derived type is in the vocabulary too
+  assert.ok(shape.includes(`<${T}Adult>`))
   assert.ok(report.some(e => /^Closed graph/.test(e.text)))
 })
 
@@ -198,7 +200,7 @@ test('population: one node per object, all its types, identifying facts from cel
   assert.match(data, /^@prefix data: <http:\/\/example\.org\/freefbm\/test\/data#> \./m)
   // a subtype instance is the supertype's node, stating both types
   assert.match(data, /^data:Person_2 a :Person \.$/m)
-  assert.doesNotMatch(data, /Adult/)
+  assert.match(data, /^data:Person_2 a :Adult \.$/m)
   // identifying facts come from the cells
   assert.match(data, /^data:Person_1 :hasPersonNr "1"\^\^xsd:integer \.$/m)
   assert.match(data, /^data:Company_Acme :hasCompanyName "Acme" \.$/m)
@@ -206,7 +208,7 @@ test('population: one node per object, all its types, identifying facts from cel
   assert.match(data, /^data:Person_2 :hasPersonName "Bob" \.$/m)
   assert.match(data, /^data:Person_2 a :PersonSmokes \.$/m)
   assert.match(data, /^data:Person_1 :wasBornOnDate "2000-01-31"\^\^xsd:date \.$/m)
-  // a role of a fully derived type, lifted to Person
+  // a role of a fully derived type
   assert.match(data, /^data:Person_2 :isAMemberOfClub data:Club_Chess \.$/m)
   // reified facts: one node per fact
   assert.match(data, /^data:PersonWorksForCompanyInYear_1\.Acme\.2026 a :PersonWorksForCompanyInYear \.$/m)

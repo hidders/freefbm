@@ -104,7 +104,7 @@ export function writePopulationGraph(ctx, data) {
   const writeFact = (fi, tuple, nestedIx = null) => {
     const f = fi.f
     if (tuple.length !== f.roles.length || tuple.some(c => c == null)) return
-    const at = (i) => valueAt(f.roles[i].objectTypeId, f.roles[i].liftedFrom ?? (f.orig ?? f).roles[i].objectTypeId, tuple[i])
+    const at = (i) => valueAt(f.roles[i].objectTypeId, f.roles[i].objectTypeId, tuple[i])
     if (fi.mode === 'unary') add(at(0), 'a', fi.cls)
     else if (fi.mode === 'property') add(at(fi.subj), fi.p, at(fi.obj))
     else if (fi.mode === 'reified') {
