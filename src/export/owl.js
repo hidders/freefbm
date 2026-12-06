@@ -567,9 +567,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     osAxiom(cls, 'owl:hasKey', head, comment, pre, ann)
   }
   const writeOcKey = (cls, exprs, comment, ann = [], meta = null, checks = null) => {
-    if (keyed.has(keyText(cls, exprs))) { sh.key(cls, exprs, comment, meta, checks, true); return }
+    if (keyed.has(keyText(cls, exprs))) { sh.key(cls, exprs, comment, meta, checks); return }
     ocAx(cls, 'owl:hasKey', list(exprs.map(expr)), comment, ann, (pre) => labelledList(exprs.map(expr), pre))
-    sh.key(cls, exprs, comment, meta, checks, true)
+    sh.key(cls, exprs, comment, meta, checks)
   }
   // functional and mandatory on E, which a preferred identifier implies
   const implied = (cls, e, what, checks = []) => {
@@ -1642,12 +1642,11 @@ function shapesBuilder(base) {
     },
     valueMandatory(vt, vtIri, q, what, checks = null) { valueMand.push({ vt, vtIri, q, what, checks }) },
     // no two distinct instances of cls share a value of every property of the key
-    key(cls, exprs, why, meta = null, checks = null, withFormula = false) {
+    key(cls, exprs, why, meta = null, checks = null) {
       const text = `${cls}|${exprs.map(pathOf).join(' ')}`
       if (keys.has(text)) {
         const q = keys.get(text)
         if (checks?.length) q.checks = [...new Set([...(q.checks ?? []), ...checks])]
-        if (withFormula) q.formulaOf = [...(q.formulaOf ?? []), ...(checks ?? [])]
         return
       }
       const lines = [`?other a ${full(cls)} .`, 'FILTER (?other != $this)']
@@ -1658,7 +1657,7 @@ function shapesBuilder(base) {
       })
       const names = exprs.map(e => local(e.p) + (e.inv ? ' (inverse)' : '')).join(', ')
       const q = {
-        why, meta, checks: checks?.length ? [...checks] : null, formulaOf: withFormula ? [...(checks ?? [])] : null,
+        why, meta, checks: checks?.length ? [...checks] : null,
         message: `Another ${local(cls)} has the same ${names}.`,
         select: `SELECT $this ?other WHERE {\n      ${lines.join('\n      ')}\n    }`,
       }
@@ -1707,9 +1706,8 @@ function shapesBuilder(base) {
       // the entry keys (Constraints tab) of the constraints a shape checks
       const checksLine = (ks) => ks?.length ? `ffbm:checks ${ks.map(turtleString).join(', ')}` : null
       // the formulas of the constraints a shape checks, for an import
-      const formulaLines = (ks) => (ks ?? []).map(formulaOf).filter(Boolean).map(t => `ffbm:formula ${turtleString(t)}`)
       const qMeta = (m) => m ? [m.name && `rdfs:label ${turtleString(m.name)}`, m.description && `rdfs:comment ${turtleString(m.description)}`].filter(Boolean).map(x => `    ${x} ;\n`).join('') : ''
-      const sparql = (q) => `sh:sparql [\n    a sh:SPARQLConstraint ;\n${qMeta(q.meta)}${q.checks?.length ? `    ${checksLine(q.checks)} ;\n` : ''}${formulaLines(q.formulaOf).map(l => `    ${l} ;\n`).join('')}    sh:message ${turtleString(q.message)} ;\n    sh:select ${Q}\n    ${q.select.replace(/\\/g, '\\\\')}\n    ${Q}\n  ]`
+      const sparql = (q) => `sh:sparql [\n    a sh:SPARQLConstraint ;\n${qMeta(q.meta)}${q.checks?.length ? `    ${checksLine(q.checks)} ;\n` : ''}    sh:message ${turtleString(q.message)} ;\n    sh:select ${Q}\n    ${q.select.replace(/\\/g, '\\\\')}\n    ${Q}\n  ]`
       // sh:name and sh:description of a property shape, from the constraints it checks
       const propMeta = (p) => {
         const ms = p.meta ?? []
@@ -1769,7 +1767,7 @@ function shapesBuilder(base) {
 
       if (cores.length) out.push('# ── Constraints in SHACL Core ────────────────────────────────────────────', '')
       for (const g of cores) {
-        const parts = ['a sh:NodeShape', ...g.targets, ...g.body, `sh:message ${turtleString(g.message)}`, ...qMeta(g.meta).split(' ;\n').map(x => x.trim()).filter(Boolean), checksLine(g.checks), ...formulaLines(g.checks)]
+        const parts = ['a sh:NodeShape', ...g.targets, ...g.body, `sh:message ${turtleString(g.message)}`, ...qMeta(g.meta).split(' ;\n').map(x => x.trim()).filter(Boolean), checksLine(g.checks)]
         out.push(`# ${g.why}`, `shape:${g.name} ${joinParts(parts)} .`, '')
       }
 
@@ -1779,7 +1777,6 @@ function shapesBuilder(base) {
       for (const g of generated) {
         const parts = ['a sh:NodeShape', g.focus ? `sh:targetClass ${g.focus}` : 'sh:targetNode shape:Graph']
         if (g.deontic) parts.push('sh:severity sh:Warning')
-        parts.push(...formulaLines(g.checks))
         for (const q of g.queries) parts.push(sparql({ meta: g.meta, checks: g.checks, message: g.message, select: q.select }))
         out.push(`# ${g.why}`, `shape:${g.name} ${joinParts(parts)} .`, '')
       }

@@ -15,6 +15,7 @@ import { Parser } from 'n3'
 import { parseFormulaText } from '../logic/formulaText.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
 import { asGraphical } from '../mapping/recognise.js'
+import { sparqlFormula, coreFormula, tidyCounts, canon, Unreadable } from './shapeFormulas.js'
 import { exportOwl } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
 
@@ -419,14 +420,132 @@ export function importOwl({ ontology, shapes = null, data = null }) {
     if (deonticShape(q.subject)) e.deontic = true
   }
   const unread = []
-  const fromFormula = new Map()   // key → { text, deontic, shape }
+  const resolve = (tok, want) => {
+    if (!tok.startsWith(':') || !ns) return null
+    const m = /^(.*)!il_(\d+)$/.exec(tok.slice(1))
+    const iri = ns + (m ? m[1] : tok.slice(1))
+    if (m) { const f = factOfHome.get(iri); return f ? { kind: 'fact', id: `${f.id}_il_${m[2]}` } : null }
+    const t = otOfIri.get(iri), f = factOfHome.get(iri)
+    if (want === 'fact' && f) return { kind: 'fact', id: f.id }
+    if (t) return { kind: 'type', id: t.id }
+    return f ? { kind: 'fact', id: f.id } : null
+  }
+  // each constraint's formula, read from the shapes that check it: SPARQL
+  // queries (shapeFormulas.js sparqlFormula), the export's SHACL Core forms
+  // (coreFormula), or, for a deactivated shape of a constraint no shape can
+  // check, the formula text it keeps (ffbm:formula)
+  const vocab = shapeVocab()
+  const fromFormula = new Map()   // key → { formula, deontic, shape }
+  const hintUsed = new Set()      // OWL axioms pairHint has given to a constraint
+  const sparqlOf = new Map(), coresOf = new Map()
+  const push = (m, k, x) => { if (!m.has(k)) m.set(k, []); m.get(k).push(x) }
+  for (const q of shp.quads) {
+    if (q.predicate.value !== `${FFBM}checks`) continue
+    const k = q.object.value, s = q.subject
+    if (IMPLICIT_KEY.test(k) || /:(uc|mand|pi):[\d,]+$/.test(k)) continue
+    if (g.has(s, TYPE, `${SH}SPARQLConstraint`)) push(sparqlOf, k, s)
+    else if (g.has(s, TYPE, `${SH}NodeShape`) && !g.objects(s, `${SH}sparql`).length) push(coresOf, k, s)
+  }
+  const focusOf = (owner) => {
+    const c = owner && g.object(owner, `${SH}targetClass`)
+    return c ? vocab.cls(c.value)?.typeId ?? null : null
+  }
+  // a value range of a value type that has no values: its variable's type
+  const emptyOf = (k) => { const m = /^(.+):vr$/.exec(k); return m && otById.get(m[1])?.kind === 'value' ? m[1] : null }
+  for (const [k, nodes] of sparqlOf) {
+    const owner = g.subjects(`${SH}sparql`, nodes[0])[0]
+    try {
+      const fs = []
+      for (const n of nodes) {
+        const select = str(n, `${SH}select`) ?? ''
+        if (/^\s*SELECT \$this \?other\b/.test(select)) { fs.length = 0; break }   // a key: read from its HasKey axiom
+        const o = g.subjects(`${SH}sparql`, n)[0]
+        fs.push(tidyCounts(sparqlFormula(select, { focus: focusOf(o), vocab, empty: emptyOf(k) })))
+      }
+      if (!fs.length) continue
+      const formula = combineParts(fs, k)
+      fromFormula.set(k, { formula, deontic: deonticShape(owner ?? nodes[0]) || nodes.some(n => g.has(n, `${SH}severity`, `${SH}Warning`)), shape: owner ?? nodes[0] })
+    } catch (e) {
+      if (!(e instanceof Unreadable)) throw e
+      warn(`The shape that checks ${k} could not be read (${e.message}).`)
+    }
+  }
+  for (const [k, shapesK] of coresOf) {
+    if (fromFormula.has(k)) continue
+    const formula = coreFormula(shapesK, g, vocab, pairHint(k, shapesK))
+    if (formula) fromFormula.set(k, { formula: tidyCounts(formula), deontic: shapesK.some(deonticShape), shape: shapesK[0] })
+  }
   for (const q of shp.quads) {
     if (q.predicate.value !== `${FFBM}formula`) continue
-    const keys = [...g.objects(q.subject, `${FFBM}checks`), ...g.objects(q.subject, `${FFBM}notChecked`),
-      ...g.objects(q.subject, `${SH}sparql`).flatMap(n => g.objects(n, `${FFBM}checks`))].map(o => o.value)
-    for (const k of keys) if (!fromFormula.has(k)) fromFormula.set(k, { text: q.object.value, deontic: deonticShape(q.subject), shape: q.subject })
+    for (const k of g.objects(q.subject, `${FFBM}notChecked`).map(o => o.value)) {
+      if (fromFormula.has(k)) continue
+      try { fromFormula.set(k, { formula: parseFormulaText(q.object.value, resolve), deontic: deonticShape(q.subject), shape: q.subject }) }
+      catch (e) { warn(`The formula of ${k} could not be read (${e.message}).`) }
+    }
   }
   for (const k of fromFormula.keys()) if (!checked.has(k)) checked.set(k, { deontic: false, shapes: [] })
+
+  // the properties of a constraint between role pairs, as its OWL axiom names
+  // them (SHACL's sh:equals and sh:disjoint lose the order and direction)
+  function pairHint(k, shapesK) {
+    const expr = (t) => t?.termType === 'NamedNode' ? { p: t.value, inv: false } : t && g.object(t, `${OWL}inverseOf`) ? { p: g.object(t, `${OWL}inverseOf`).value, inv: true } : null
+    // the properties the shapes compare
+    const props = new Set()
+    for (const s of shapesK) for (const pn of g.objects(s, `${SH}property`)) {
+      for (const pr of [`${SH}equals`, `${SH}disjoint`]) { const o = g.object(pn, pr); if (o) props.add(o.value) }
+      const path = g.object(pn, `${SH}path`)
+      const e = path && (path.termType === 'NamedNode' ? path : g.object(path, `${SH}inversePath`))
+      if (e) props.add(e.value)
+    }
+    if (props.size < 1) return null
+    const fits = (es) => es.every(Boolean) && es.every(e => props.has(e.p)) && [...props].every(p => es.some(e => e.p === p))
+    // the first axiom another constraint has not taken: two constraints may
+    // say the same in either direction, and the axioms come in their order
+    for (const q of g.quads) {
+      if (hintUsed.has(q)) continue
+      const pr = q.predicate.value
+      let es = null
+      if (pr === `${OWL}propertyDisjointWith` || pr === `${OWL}equivalentProperty`) es = [expr(q.subject), expr(q.object)]
+      else if (pr === `${OWL}members` && g.has(q.subject, TYPE, `${OWL}AllDisjointProperties`)) es = g.list(q.object).map(expr)
+      if (es && fits(es) && es.length >= props.size) { hintUsed.add(q); return es }
+    }
+    return null
+  }
+
+  // the vocabulary the shapes are read with
+  function shapeVocab() {
+    const fid = new Map(facts.map(f => [f.id, f]))
+    const rho = new Map()
+    for (const f of facts) (f.rolePropIris ?? []).forEach((p, i) => rho.set(p, { factId: f.id, i }))
+    const into = new Map()   // value type → properties whose objects are its values
+    const add = (v, p) => { if (v && otById.get(v)?.kind === 'value') { if (!into.has(v)) into.set(v, []); into.get(v).push(p) } }
+    for (const f of facts) {
+      if (f.property) add(f.roles[1 - f.subjectRole]?.objectTypeId, f.property)
+      ;(f.rolePropIris ?? []).forEach((p, i) => add(f.roles[i]?.objectTypeId, p))
+    }
+    const sups = (t) => subtypes.filter(st => st.subId === t).map(st => st.superId)
+    const below = (a, b) => { const seen = new Set(); const go = (t) => t === b || (!seen.has(t) && (seen.add(t), sups(t).some(go))); return a != null && go(a) }
+    return {
+      cls(iri) {
+        const f = factOfHome.get(iri)
+        if (f && f.roles.length === 1 && !f.rolePropIris) return { unary: f.id }
+        if (f?.objectified) return { typeId: f.id }
+        const t = otOfIri.get(iri)
+        return t ? { typeId: t.id } : null
+      },
+      prop(iri) { const f = factOfHome.get(iri); return f?.property ? { factId: f.id, subj: f.subjectRole, obj: 1 - f.subjectRole } : null },
+      rho: (iri) => rho.get(iri) ?? null,
+      players: (id) => fid.get(id)?.roles.map(r => r.objectTypeId) ?? [],
+      valueTypeOf(iris) {
+        for (const [v, ps] of into) if (ps.length === iris.length && iris.every(p => ps.includes(p))) return v
+        if (iris.length === 1) for (const [v, ps] of into) if (ps.includes(iris[0])) return v
+        return null
+      },
+      valuePropsOf: (v) => into.get(v) ?? [],
+      superOf: sups,
+      below,
+    }
+  }
   for (const [k, { deontic }] of checked) {
     let m
     if ((m = /^(.+):uc:([\d,]+)$/.exec(k)) && factById.has(m[1])) {
@@ -441,16 +560,6 @@ export function importOwl({ ontology, shapes = null, data = null }) {
       if (!f.preferredUniqueness.some(u => u.join(',') === roles.join(','))) f.preferredUniqueness.push(roles)
       if (!f.uniqueness.some(u => u.roles.join(',') === roles.join(','))) f.uniqueness.push({ id: `${f.id}_uc${roles.map(r => r + 1).join('')}`, roles })
     } else if (!fromFormula.has(k) && !IMPLICIT_KEY.test(k) && !constraints.some(c => c.id === k)) unread.push(k)
-  }
-  const resolve = (tok, want) => {
-    if (!tok.startsWith(':') || !ns) return null
-    const m = /^(.*)!il_(\d+)$/.exec(tok.slice(1))
-    const iri = ns + (m ? m[1] : tok.slice(1))
-    if (m) { const f = factOfHome.get(iri); return f ? { kind: 'fact', id: `${f.id}_il_${m[2]}` } : null }
-    const t = otOfIri.get(iri), f = factOfHome.get(iri)
-    if (want === 'fact' && f) return { kind: 'fact', id: f.id }
-    if (t) return { kind: 'type', id: t.id }
-    return f ? { kind: 'fact', id: f.id } : null
   }
   const rebuilt = rebuildConstraints({ fromFormula, allKeys: new Set(checked.keys()), resolve, facts, objectTypes, subtypes, constraints, warn, metaOf: (k, shape) => constraintMeta(k, shape) })
   unread.push(...rebuilt.unread)
@@ -613,10 +722,9 @@ function rebuildConstraints({ fromFormula, allKeys = new Set(), resolve, facts, 
   const typeById = new Map([...objectTypes.map(o => [o.id, o]), ...facts.filter(f => f.objectified).map(f => [f.id, f])])
   const conById = new Map(constraints.map(c => [c.id, c]))
   const rings = new Map()   // constraint id → { types, formula, deontic, shape }
-  for (const [key, { text, deontic: shapeDeontic, shape }] of fromFormula) {
+  for (const [key, { formula: given, deontic: shapeDeontic, shape }] of fromFormula) {
     if (IMPLICIT_KEY.test(key)) continue
-    let formula
-    try { formula = parseFormulaText(text, resolve) } catch (e) { warn(`The formula of ${key} could not be read (${e.message}).`); unread.push(key); continue }
+    let formula = given
     let deontic = shapeDeontic
     if (formula.t === 'obligatory') { deontic = true; formula = formula.arg }
     let m
@@ -675,7 +783,7 @@ function derivationRules({ fromFormula, resolve, objectTypes, facts, subtypes, w
   const read = (key) => {
     const e = fromFormula.get(key)
     if (!e) return null
-    let f = parseFormulaText(e.text, resolve)
+    let f = e.formula
     if (f.t === 'obligatory') f = f.arg
     return f
   }
@@ -720,7 +828,9 @@ function derivationRules({ fromFormula, resolve, objectTypes, facts, subtypes, w
         }
       } else if (f1 && !f2 && semi) {
         // ∀x̄z̄ (φ → F(x̄)), or ∀x̄z̄ (φ → ∃ȳ (F(x̄ȳ) ∧ ȳ ≈ t̄)) with computed roles
-        const { vs, body } = foralls(f1)
+        let { vs, body } = foralls(f1)
+        // ∀x̄ (∃z̄ φ → …), as the shape reads, is the rule's ∀x̄z̄ (φ → …)
+        if (body.t === 'implies' && body.left.t === 'exists') { vs = [...vs, ...body.left.vars]; body = { ...body, left: body.left.body } }
         const top = body.t !== 'implies'
         const head = top ? body : body.right
         const { body: inner } = exists(head)
@@ -756,6 +866,41 @@ function derivationRules({ fromFormula, resolve, objectTypes, facts, subtypes, w
     } catch (e) { warn(`The derivation rule of ${fact.id} could not be read (${e.message}).`); giveUp(fact) }
   }
   return failed
+}
+
+// the formulas of one constraint's queries as one formula: ∀x̄ (A → B) and
+// ∀x̄ (B → A) are ∀x̄ (A ↔ B) (a derivation rule's two shapes; the element's
+// own atom on the left), others their conjunction
+function combineParts(fs, key) {
+  if (fs.length === 1) return fs[0]
+  if (fs.length === 2 && fs.every(f => f.t === 'forall' && f.body.t === 'implies') && fs[0].vars.length === fs[1].vars.length) {
+    const [a, b] = fs
+    const perms = (xs) => xs.length <= 1 ? [xs] : xs.flatMap((x, i) => perms([...xs.slice(0, i), ...xs.slice(i + 1)]).map(p => [x, ...p]))
+    for (const p of perms(b.vars)) {
+      if (p.some((v, i) => v.typeId !== a.vars[i].typeId)) continue
+      const m = new Map(p.map((v, i) => [v, a.vars[i]]))
+      const ren = (f) => Array.isArray(f) ? f.map(ren) : f && typeof f === 'object' ? (m.has(f) ? m.get(f) : !f.t && 'typeId' in f ? f : Object.fromEntries(Object.entries(f).map(([k, v]) => [k, ren(v)]))) : f
+      const bl = ren(b.body.left), br = ren(b.body.right)
+      // compared without type atoms T(x) of a variable of type T (the focus
+      // class's pattern, read as the variable's type), which hold anyway
+      const bare = (f) => {
+        if (Array.isArray(f)) return f.map(bare)
+        if (!f || typeof f !== 'object' || (!f.t && 'typeId' in f)) return f
+        if (f.t === 'and') { const xs = f.args.map(bare).filter(x => !(x.t === 'type' && x.arg?.typeId === x.typeId)); return xs.length === 1 ? xs[0] : { ...f, args: xs } }
+        return Object.fromEntries(Object.entries(f).map(([k, v]) => [k, bare(v)]))
+      }
+      const same = (x, y) => canon({ x: bare(x), vars: a.vars }) === canon({ x: bare(y), vars: a.vars })
+      if (!same(a.body.left, br) || !same(a.body.right, bl)) continue
+      const id = key.replace(/:derivation(:\d+)?$/, '')
+      // the element's own atom: F(x̄), T(x), or ∃e ident(e, ā) of a type derived through its reference values
+      const own = (f) => (f.t === 'fact' && f.factId === id) || (f.t === 'type' && f.typeId === id) || (f.t === 'exists' && f.vars.some(v => v.typeId === id))
+      const size = (f) => JSON.stringify(f).length
+      const richer = (x, y) => size(y) > size(x) ? y : x
+      const [l, r] = own(a.body.right) && !own(a.body.left) ? [richer(a.body.right, bl), richer(a.body.left, br)] : [richer(a.body.left, br), richer(a.body.right, bl)]
+      return { t: 'forall', vars: a.vars, body: { t: 'iff', left: l, right: r } }
+    }
+  }
+  return { t: 'and', args: fs }
 }
 
 const conj = (n) => n.t === 'and' ? n.args.flatMap(conj) : [n]
@@ -846,7 +991,9 @@ function ringRoles(formula) {
   let vs
   if (tcNode) vs = tcNode.vars.slice(0, 2)
   else { vs = []; let n = formula; while ((n.t === 'forall' || n.t === 'exists') && vs.length < 2) { vs.push(...n.vars); n = n.body } vs = vs.slice(0, 2) }
-  const at = vs.map(v => atom.args.indexOf(v))
+  let at = vs.map(v => atom.args.indexOf(v))
+  // the first variable's role, then the other one (∀x (∃y R(x, y) → …))
+  if (atom.args.length === 2 && at[0] >= 0 && !(at[1] >= 0 && at[1] !== at[0])) at = [at[0], 1 - at[0]]
   if (at.some(i => i < 0) || at[0] === at[1]) return null
   return at.map(i => ({ kind: 'role', factId: atom.factId, roleIndex: i }))
 }

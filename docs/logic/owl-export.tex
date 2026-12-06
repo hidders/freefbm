@@ -1344,23 +1344,57 @@ tools ignore:
     $\iri{ffbm:independent}$, $\iri{ffbm:ownIdentifier}$ on a subtype link
     that does not pass on the identifier, and $\iri{ffbm:language}$ on the
     ontology;
-  \item on every shape that checks a constraint, $\iri{ffbm:formula}$: the
-    constraint's \FBM\ formula in a text syntax whose names are the IRIs of
-    the ontology (\texttt{src/logic/formulaText.js}; Jan, 2026-12-06), so a
-    constraint written only in SPARQL comes back exactly.
+  \item on a deactivated shape (a constraint the shapes cannot check:
+    an aggregate, a closure over tuples or another step), $\iri{ffbm:formula}$:
+    the constraint's \FBM\ formula in a text syntax whose names are the IRIs
+    of the ontology (\texttt{src/logic/formulaText.js}).
 \end{itemize}
-The import reads the vocabulary back by Tables~\ref{tab:vocab}
-and~\ref{tab:constraints}, and each constraint from its formula: the
-formula is recognised as a graphical constraint where it has one's shape
-(\texttt{asGraphical}, with the shape's name telling an external frequency
-of at most one from a uniqueness constraint), and is otherwise a formula
-constraint; formulas of implicit entries (participation, the roots'
+A shape that checks a constraint carries no formula text (Jan, 2026-12-06):
+the import reads the constraint from the shape itself, so that shapes
+written by other tools in the same forms are read as well
+(\texttt{src/import/shapeFormulas.js}). A SHACL-SPARQL query is parsed
+(sparqljs) and read as the inverse of Section~\ref{sec:sparql}: the
+query \texttt{SELECT \$this WHERE \{ A FILTER (!B) \}} is
+$\forall\bar x\,(\exists\bar y\,A \to B)$, with $\bar x$ the variables
+of $A$ that $B$ uses or the focus, a query without a condition
+$\forall\bar x\,\neg A$, the \texttt{GROUP BY} form a count;
+\texttt{EXISTS} is $\exists$, \texttt{NOT EXISTS \{ A FILTER (!B) \}} is
+$\forall$, $n$ copies of a pattern whose variables differ pairwise a count
+$\exists^{\geq n}$ (with $\neg\exists^{\geq n+1}$ folded into
+$\exists^{\leq n}$), a property path \texttt{p+} or \texttt{p*} a closure,
+\texttt{COALESCE(a op b, false)} a value comparison. A variable has the type
+of the most specific player of the roles it plays; a pattern
+\texttt{?x a C} types it only when it plays no role, or plays one of
+$C$ in a condition further on, and is otherwise a type atom. A node that is
+only the subject of the role properties of one reified fact type is one
+fact atom of it; other uses of role properties are link fact types. A
+value type without values is bound by \texttt{FILTER (false)}, whose type
+the shape's key gives. The two shapes of a fully derived element (missing
+and extra facts) are put together as $\forall\bar x\,(L \leftrightarrow R)$.
+SHACL Core shapes are read by their forms (Table~\ref{tab:constraints}):
+\texttt{sh:or} and \texttt{sh:xone} as or-constraints,
+\texttt{sh:maxCount 0} and \texttt{sh:not} as exclusion,
+\texttt{sh:minCount 1} and \texttt{sh:class} as subset (both ways
+equality), \texttt{sh:equals} and \texttt{sh:disjoint} as equality and
+exclusion between role pairs, in the order and direction of the OWL axiom
+over the same properties, and frequencies and value ranges by their
+counts and bounds.
+
+The formula is then recognised as a graphical constraint where it has one's
+shape (\texttt{asGraphical}, with the shape's name telling an external
+frequency of at most one from a uniqueness constraint), and is otherwise a
+formula constraint; formulas of implicit entries (participation, the roots'
 disjointness, link fact types, ``exactly one'' of a preferred identifier)
 are not constraints of their own. Derivation rules come back from the
-formulas of $\iri{ffbm:derivation}$, inverting the entries the export
-wrote them from. A data graph given with the files is read by
-$\popOf$ through the export's own naming of nodes
-(\texttt{readPopulationGraph} in \texttt{src/export/owlData.js}).
+formulas of their shapes, inverting the entries the export wrote them from.
+A data graph given with the files is read by $\popOf$ through the export's
+own naming of nodes (\texttt{readPopulationGraph} in
+\texttt{src/export/owlData.js}).
+
+What SPARQL does not say cannot come back: a variable of a subtype $S$ of
+a role's player that is also said to be of a subtype of $S$
+($\exists y\,(F(y, x) \wedge S'(y))$ with $y$ of type $S$) is read with the
+player's type, an equivalent formula.
 
 \begin{proposition}[checked]\label{prop:roundtrip}
 For the sample schema and its six variants, 31 random schemas of the
@@ -1368,7 +1402,8 @@ Rmap property check and the ATOP model, $\Ont$, $\Sh$ and the data graph of
 $\mathit{imp}(\Ont(S), \Sh(S))$ with its population are those of $S$, line
 for line, but for the date in the header (\texttt{scripts/owl-roundtrip-check.mjs},
 which exports, imports and exports again, with the elements in the order of
-the ontology).
+the ontology), except for two derivation rules of ATOP, which come back in an
+equivalent form for the reason above.
 \end{proposition}
 
 This is part~1 of Conjecture~\ref{conj:import} for these schemas, checked
