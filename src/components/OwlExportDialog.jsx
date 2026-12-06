@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
 import { useOrmStore } from '../store/ormStore'
 import { exportOwl } from '../export/owl'
+import { verbalise } from '../verbalisation/engine.js'
+import { LANGUAGES } from '../verbalisation/languages/index.js'
 
 const FONT = 'var(--font-ui)'
 const CLOSED_KEY = 'freefbm.owlExport.closedGraph'
@@ -34,7 +36,10 @@ function Dialog({ schemaId, name }) {
     close()
     const s = useOrmStore.getState()
     let result
-    try { result = exportOwl(s, { schemaId, name, closedGraph, data: withData }) }
+    // the message of a shape written from a formula: its sentence, in the language the model is shown in
+    const language = (LANGUAGES.find(l => l.id === (s.viewLanguage ?? s.baseLanguage ?? 'en')) ?? LANGUAGES[0]).language
+    const sentence = (formula, ctx) => verbalise(formula, ctx, language).text
+    try { result = exportOwl(s, { schemaId, name, closedGraph, data: withData, sentence }) }
     catch (err) { alert(`The export failed.${err?.message ? `\n${err.message}` : ''}`); return }
     const api = window.electronAPI
     if (!api?.saveOwl) return

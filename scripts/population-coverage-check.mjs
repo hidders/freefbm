@@ -43,6 +43,13 @@ const load = (p) => server.ssrLoadModule(p)
 const { useOrmStore } = await load('/src/store/ormStore.js')
 const { computePopulationIssues } = await load('/src/utils/populationValidation.js')
 const { withDerivedPopulations, semiDerivedPopulationIssues, derivedFactPopulationIssues, formulaConstraintPopulationIssues, makePopulationEvaluator } = await load('/src/logic/derivedPopulation.js')
+const { withInheritedIdentifiers } = await load('/src/mapping/inheritedIdentifiers.js')
+// Formulas are evaluated as FreeFBM's formula checks do: when a subtype has an
+// identifier of its own, on the copy in which it inherits its supertype's
+// (derivedPopulation.js, ownIdentified), so that its cells and the
+// supertype's are the same instances.
+const evaluatorOf = (s) => makePopulationEvaluator((s.subtypes ?? []).some(x => x.inheritsPreferredIdentifier === false)
+  ? withInheritedIdentifiers(s, [...new Set((s.objectTypes ?? []).map(o => o.schemaId))]).state : s)
 const { formalise } = await load('/src/logic/constraintFormulas.js')
 const { formulaToRule } = await load('/src/logic/formulaToRule.js')
 const { valueKindOf } = await load('/src/utils/datatypeValues.js')
@@ -112,7 +119,7 @@ let mutator = null
 function check(s, entries, tally, label) {
   const issues = allIssues(s)
   for (const i of issues) if (!STRUCTURAL.has(i.kind) && !CONSTRAINT_KINDS.has(i.kind)) tally.unknownKinds.add(i.kind)
-  const ev = makePopulationEvaluator(s)
+  const ev = evaluatorOf(s)
   for (const e of entries) {
     const t = tally.byKey.get(e.key)
     let r

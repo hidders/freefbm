@@ -11,8 +11,12 @@
 //   node scripts/owl-coverage-check.mjs [--runs N] [--seed S] [--out DIR] [--verbose] [file.ffbm|file.orm …]
 //
 // Without files it checks the sample and its variants (coverage-fixtures.mjs).
-// Each population is value-reduced first (values that nothing uses are left
-// out, as a data graph cannot hold them: condition F3 of the design note).
+// Each population is value-reduced to the values its data graph holds (values
+// are literals, written where a fact or an identifier uses them: condition F3
+// of the design note), and formulas are evaluated as FreeFBM's formula checks
+// do (on the copy in which subtypes with an identifier of their own inherit
+// their supertype's). The constraints the shapes check are those of stage 1
+// (OWL and Core) and those written from their formulas (formulaSparql.js).
 // Mutations and their repair are those of population-coverage-check.mjs
 // (scripts/lib/populationMutations.mjs). Needs pySHACL (pip install pyshacl).
 //
@@ -66,6 +70,13 @@ const { useOrmStore } = await load('/src/store/ormStore.js')
 const { exportOwl } = await load('/src/export/owl.js')
 const { computePopulationIssues, canonicalizePopulationData } = await load('/src/utils/populationValidation.js')
 const { makePopulationEvaluator } = await load('/src/logic/derivedPopulation.js')
+const { withInheritedIdentifiers } = await load('/src/mapping/inheritedIdentifiers.js')
+// Formulas are evaluated as FreeFBM's formula checks do: when a subtype has an
+// identifier of its own, on the copy in which it inherits its supertype's
+// (derivedPopulation.js, ownIdentified), so that its cells and the
+// supertype's are the same instances.
+const evaluatorOf = (s) => makePopulationEvaluator((s.subtypes ?? []).some(x => x.inheritsPreferredIdentifier === false)
+  ? withInheritedIdentifiers(s, [...new Set((s.objectTypes ?? []).map(o => o.schemaId))]).state : s)
 const { formalise } = await load('/src/logic/constraintFormulas.js')
 const { formulaToRule } = await load('/src/logic/formulaToRule.js')
 const { valueKindOf, VALUE_KINDS } = await load('/src/utils/datatypeValues.js')
@@ -77,15 +88,16 @@ const mutator = createMutator({ seed, computePopulationIssues, valueKindOf, VALU
 const clone = (x) => JSON.parse(JSON.stringify(x ?? {}))
 
 // ── value reduction: values nothing uses are not in a data graph ────────────
-function valueReduced(s) {
-  const used = new Set()
-  const walk = (c) => { if (Array.isArray(c)) c.forEach(walk); else if (c != null) used.add(String(c)) }
-  for (const ts of Object.values(s.factPopulations ?? {})) ts.forEach(walk)
-  for (const [id, cells] of Object.entries(s.populations ?? {})) if (s.objectTypes.find(o => o.id === id)?.kind !== 'value') cells.forEach(walk)
-  for (const rows of Object.values(s.nestedEntityMappings ?? {})) rows.forEach(walk)
-  for (const rows of Object.values(s.subtypeMappings ?? {})) rows.forEach(walk)
-  for (const o of s.objectTypes) if (o.kind === 'value' && s.populations[o.id]) s.populations[o.id] = s.populations[o.id].filter(v => used.has(String(v)))
-  return s
+// A population and its data graph: the population canonicalised, its graph
+// γ(P), and the population value-reduced to the values the graph holds
+// (condition F3 of the design note: values are literals, written where a
+// fact or an identifier uses them).
+function withGraph(state, schema, s) {
+  const canon = canonicalizePopulationData({ ...s })
+  const r = exportOwl({ ...state, ...canon }, { schemaId: schema.id, name: schema.name, data: canon })
+  const populations = { ...canon.populations }
+  for (const o of state.objectTypes) if (o.kind === 'value' && populations[o.id]) populations[o.id] = populations[o.id].filter(v => r.dataUsed?.get(o.id)?.has(String(v)))
+  return { s: { ...state, ...canon, populations }, data: r.data }
 }
 
 // ── which constraint keys a result may be about ─────────────────────────────
@@ -121,8 +133,7 @@ function checkCase(name, state, schema) {
 
   // populations: the stored one and mutated ones, value-reduced
   const pops = []
-  const first = valueReduced({ ...state, ...popsOf(state) })
-  pops.push({ label: 'the stored population', s: first })
+  pops.push({ label: 'the stored population', s: { ...state, ...popsOf(state) } })
   let skipped = 0
   for (let n = 0; n < runs; n++) {
     const s = { ...state, ...popsOf(state) }
@@ -130,7 +141,7 @@ function checkCase(name, state, schema) {
     const steps = 1 + Math.floor(mutator.rand() * 4)
     for (let k = 0; k < steps; k++) mutator.mutate(s, log)
     if (!mutator.repair(s)) { skipped++; continue }
-    pops.push({ label: log.join('; '), s: valueReduced(s) })
+    pops.push({ label: log.join('; '), s })
   }
 
   const dir = path.join(outDir, name.replace(/[^\p{L}\p{N}_-]+/gu, '_'))
@@ -140,8 +151,9 @@ function checkCase(name, state, schema) {
   fs.writeFileSync(path.join(dir, 'model.ttl'), base.ttl)
   fs.writeFileSync(shapesFile, base.shacl)
   const dataFiles = pops.map((p, i) => {
-    const canon = canonicalizePopulationData({ ...p.s })
-    const { data } = exportOwl({ ...state, ...canon }, { schemaId: schema.id, name: schema.name, data: canon })
+    const g = withGraph(state, schema, p.s)
+    p.s = g.s
+    const data = g.data
     const f = path.join(dir, `pop${i}.data.ttl`)
     fs.writeFileSync(f, data)
     return f
@@ -151,7 +163,7 @@ function checkCase(name, state, schema) {
 
   reports.forEach((rep, i) => {
     const { s, label } = pops[i]
-    const ev = makePopulationEvaluator(s)
+    const ev = evaluatorOf(s)
     const truth = new Map()
     for (const e of entries) {
       try { const r = ev.closedFormula(e.rule); truth.set(e.key, r.error ? null : r.holds) } catch { truth.set(e.key, null) }

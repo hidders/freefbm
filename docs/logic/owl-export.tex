@@ -634,6 +634,95 @@ outside FreeFBM. Since a valid graph states all its types and has one
 node per object, the queries run on $G$ as it is: no subtype closure or
 merging of nodes is needed for them to agree with the formulas.
 
+\subsection{Constraints as SPARQL}
+\label{sec:sparql}
+
+Every constraint that no OWL axiom and SHACL Core shape of
+Tables~\ref{tab:constraints} and~\ref{tab:shapes} checks is written from
+its \FBM\ formula, the entry of the Constraints tab, as a SHACL-SPARQL shape
+(\texttt{src/export/formulaSparql.js}). This covers Table~\ref{tab:residual}
+and also the constraints of Table~\ref{tab:constraints} whose OWL axiom and
+Core shape are not written yet (value ranges, internal frequency,
+or-constraints, set comparisons, rings), the implicit participation of a type
+that is not independent, and deontic constraints, whose shapes have
+$\iri{sh:severity}\ \iri{sh:Warning}$. A shape names its constraint with
+$\iri{ffbm:checks}$; its message is the constraint's sentence in the language
+the model is shown in.
+
+\paragraph{The translation.} A formula $\varphi$ is closed. Each conjunct of
+$\varphi$ gives one \texttt{SELECT} query whose solutions are its
+violations:
+\begin{itemize}
+  \item $\forall \bar x\,(A \to B)$ whose first variable $x_1$ ranges over a
+    class is checked on that class's instances ($\iri{sh:targetClass}$,
+    $\$\mathit{this} = x_1$): the query matches $A$ and keeps the bindings
+    where $B$ fails, \texttt{FILTER (!$B$)};
+  \item $\forall \bar x\,(A \to \exists^{\mathit{op}\,n} \bar y\, B)$, or such a
+    count on its own, is counted with \texttt{GROUP BY} $\bar x$:
+    \texttt{COUNT(DISTINCT)} over an \texttt{OPTIONAL} $B$, so a count of
+    zero is seen;
+  \item any other conjunct is checked once on a fixed focus node
+    ($\iri{sh:targetNode}\ \iri{shape:Graph}$, as for the closed graph), its
+    query returning a solution when the conjunct is false.
+\end{itemize}
+Inside a condition, $\exists \bar y\,\psi$ is \texttt{EXISTS} and
+$\forall \bar y\,(A \to B)$ is \texttt{NOT EXISTS \{ $A$ FILTER (!$B$) \}}.
+The positive atoms of a conjunction are its triple patterns, with the
+$\exists$ inside it taken out (its variables are fresh): a fact atom of a
+unary $F(x)$ is $x\ \iri{a}\ \cls{U_F}$, of a binary written as a property
+$s\ p_F\ o$, of a reified fact type a node $r$ with $r\ \rho_{F,i}\ x_i$, and
+of a link fact type $F_i(d, x)$ the triple $d\ \rho_{F,i}\ x$; a type atom is
+$x\ \iri{a}\ \cls{T}$. A variable that no atom binds at a role of its type
+(or of a subtype) is bound by its type: $\iri{rdf:type}$ for an entity type,
+and for a value type $V$ a value at one of the properties into $V$, since by
+(F3) $V$'s population is what $G$ uses. Counts inside a condition are
+unfolded, $\exists^{\geq n} \bar y\,\psi$ as $n$ copies of $\psi$ with
+pairwise different $\bar y$ (up to $n = 6$); $\leq$, $=$ and ranges are
+Boolean combinations of those. Object equality is \texttt{sameTerm}, value
+comparisons the SPARQL operators on the literals $\graphOf$ writes (values
+without a datatype compare as numbers when both are numbers, else as text,
+as FreeFBM does). A data term without a value makes its atom false in \FBM;
+in SPARQL it is an error, so every comparison and data predicate is wrapped
+in \texttt{COALESCE(\ldots, false)}. A transitive closure
+$[\TC_{v,w}\,F(v,w)](s,t)$ whose step is one binary fact type between its
+two variables is the property path $s\ p_F{+}\ t$ (\texttt{\^{}$p_F$} for the
+other direction, \texttt{\^{}$\rho_{F,i}$/$\rho_{F,j}$} through a reified
+node, $*$ for $\TC^*$).
+
+\begin{proposition}\label{prop:sparql}
+Let $G = \graphOf(\pop)$ for a value-reduced population $\pop$ that meets
+the structure of Lemma~(b), and let $\varphi$ be a constraint formula the
+translation writes. Then the queries of $\varphi$ have no solution on $G$ iff
+$\pop \models \varphi$.
+\end{proposition}
+
+\begin{proof}[Sketch]
+By induction on formulas, with an assignment $\theta$ of the free variables
+to nodes and literals of $G$: the triple pattern of a fact atom matches under
+$\theta$ iff the tuple is in $\pop(F)$, as $\graphOf$ writes one triple (or
+one node) per fact, identifying facts included, and a type pattern iff the
+instance is in $\pop(T)$, as every instance states all its types and $V$'s
+values are those $G$ uses. A variable bound by an atom at a role of a subtype
+of its type needs no type pattern, by the domain and range shapes of
+Lemma~(b). Quantifiers are \texttt{EXISTS}/\texttt{NOT EXISTS} over those
+patterns; taking an $\exists$ out of a conjunction keeps the meaning since
+its variables are fresh. The copies for a count are distinct exactly when
+their tuples differ, and \texttt{COUNT(DISTINCT)} counts the tuples of
+$\bar y$, which are those of $\pop$ since $\graphOf$ names one object by one
+term. Partial terms are false in both. A conjunct is violated by $\theta$ iff
+its query has the solution $\theta(x_1)$ (or $\$\mathit{this}$).
+\end{proof}
+
+The coverage check of Section~\ref{sec:checking} tests the proposition on
+mutated populations. What the translation cannot write is listed in the
+export report as \emph{not checked} and has no shape: aggregates (an aggregate inside a
+condition needs a subquery correlated with the variables around it, which
+SPARQL's bottom-up evaluation does not give), closures over tuples or
+over a step that is not one fact type (choice~3 of the plan: reported, not
+unrolled), data operators without a SPARQL function (durations, date
+arithmetic, casts), counts above $n = 6$ inside a condition, and
+constraints that mention fully derived elements (Section~\ref{sec:derived}).
+
 \subsection{Datatypes}
 \label{sec:datatypes}
 
@@ -887,7 +976,8 @@ import of Section~\ref{sec:import} and is not checked yet.
 robot.jar --data} has ROBOT check that $\Ont(S)$ is in the OWL~2 DL
 profile, that HermiT finds every class satisfiable, and that $\Ont(S)$ is
 consistent with $\graphOf(\pop)$ (Proposition~\ref{prop:models} for a legal
-population).
+population). On 6 December 2026 all three held for the sample, with
+and without the closed graph (OpenJDK~27, ROBOT~1.9.11).
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Import}
@@ -1191,11 +1281,11 @@ The plan, in the order of the workbench's other exports:
     \texttt{<name>.shacl.ttl} for Table~\ref{tab:shapes}; File \textrightarrow{}
     Export OWL ontology and SHACL shapes, whose dialog has the closed-graph
     option of Section~\ref{sec:closedgraph}.
-  \item The other rows of Table~\ref{tab:constraints} in both files, and
-    the constraints OWL cannot express as SHACL-SPARQL, written from the
-    constraint entries of \texttt{formalise} as \texttt{formulaSql.js}
-    writes SQL; deontic constraints as shapes of severity
-    $\iri{sh:Warning}$.
+  \item Every other constraint as SHACL-SPARQL from its formula, deontic
+    ones as shapes of severity $\iri{sh:Warning}$ (stage~3, done;
+    Section~\ref{sec:sparql}); still to come, the OWL axioms and SHACL Core
+    shapes of the other rows of Table~\ref{tab:constraints} where they say
+    the constraint exactly.
   \item The population as the canonical graph $\graphOf(\pop)$ (stage~2,
     done; Section~\ref{sec:checking}).
   \item An RDF import that reads a graph against an exported schema:
