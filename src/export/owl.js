@@ -68,6 +68,8 @@
 import { findRefMode, findCompositePI } from '../utils/refMode.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
+import { writePopulationGraph } from './owlData.js'
+import { canonicalizePopulationData } from '../utils/populationValidation.js'
 
 export const FFBM_NS = 'https://freefbm.org/ns/owl#'
 
@@ -106,7 +108,7 @@ export function defaultOwlBase(name) {
 
 // ── the export ──────────────────────────────────────────────────────────────
 
-export function exportOwl(state, { schemaId = null, name = null, base = null, closedGraph = false } = {}) {
+export function exportOwl(state, { schemaId = null, name = null, base = null, closedGraph = false, data = null } = {}) {
   const report = []
   const note = (text) => report.push({ level: 'note', text })
   const warn = (text) => report.push({ level: 'warn', text })
@@ -440,23 +442,32 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // ── preferred identifiers (O_s) ───────────────────────────────────────────
   const keyed = new Set()      // HasKey texts already written (O_s), so O_c does not repeat them
   const keyText = (cls, exprs) => `${cls}|${exprs.map(expr).join(' ')}`
-  const writeOsKey = (cls, exprs, comment, ann = [], meta = null) => {
+  const writeOsKey = (cls, exprs, comment, ann = [], meta = null, checks = null) => {
     keyed.add(keyText(cls, exprs))
-    sh.key(cls, exprs, comment, meta)
+    sh.key(cls, exprs, comment, meta, checks)
     const pre = []
     const head = labelledList(exprs.map(expr), pre)
     osAxiom(cls, 'owl:hasKey', head, comment, pre, ann)
   }
-  const writeOcKey = (cls, exprs, comment, ann = [], meta = null) => {
-    if (keyed.has(keyText(cls, exprs))) return
+  const writeOcKey = (cls, exprs, comment, ann = [], meta = null, checks = null) => {
+    if (keyed.has(keyText(cls, exprs))) { sh.key(cls, exprs, comment, meta, checks); return }
     ocAx(cls, 'owl:hasKey', list(exprs.map(expr)), comment, ann, (pre) => labelledList(exprs.map(expr), pre))
-    sh.key(cls, exprs, comment, meta)
+    sh.key(cls, exprs, comment, meta, checks)
   }
   // functional and mandatory on E, which a preferred identifier implies
-  const implied = (cls, e, what) => {
+  const implied = (cls, e, what, checks = []) => {
     ocAx(e.p, 'rdf:type', e.inv ? 'owl:InverseFunctionalProperty' : 'owl:FunctionalProperty', `${what}: one value per instance`)
     ocAx(cls, 'rdfs:subClassOf', some(e), `${what}: every instance has a value`)
-    sh.prop(cls, e, { minCount: 1, maxCount: 1 }, `${what}: exactly one value`)
+    sh.prop(cls, e, { minCount: 1, maxCount: 1, checks }, `${what}: exactly one value`)
+  }
+  // the entry keys (formalise, the Constraints tab) of an internal uniqueness
+  // constraint, a preferred identifier's "exactly one" and a mandatory role
+  const ucKey = (factId, u) => `${factId}:uc:${u.roles.join(',')}`
+  const piKeys = (pe, rm, cp) => {
+    if (!pe) return [[], []]
+    if (pe.constraintType) return [[pe.id], [`${pe.id}:exactlyOne`]]
+    const fid = rm ? rm.factId : cp.factId
+    return [[ucKey(fid, pe)], [`${fid}:pi:${pe.roles.join(',')}`]]
   }
   // the element that holds a preferred identifier's metadata: its uniqueness constraint
   const piElement = (rm, cp) => {
@@ -481,6 +492,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     return out
   }
   const identified = new Set()
+  const identification = []   // { typeId, parts: [{ factId, entityRole, roles }] }: how a cell gives its identifying facts
   const entityKinds = [...ots.filter(o => o.kind === 'entity'), ...objectified.values()]
   for (const e of entityKinds) {
     if (!info.has(e.id) && objectified.has(e.id)) continue
@@ -491,12 +503,16 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     if (rm) parts = [{ factId: rm.factId, from: 1 - rm.vtRoleIndex }]
     else if (cp?.factIds) parts = cp.factIds.map((fid, k) => ({ factId: fid, from: cp.entityRoleIndices[k] }))
     else if (cp && cp.factId && (allFacts.find(f => f.id === cp.factId)?.roles.length === 2)) parts = [{ factId: cp.factId, from: cp.entityRoleIndex }]
+    if (rm) identification.push({ typeId: e.id, parts: [{ factId: rm.factId, entityRole: 1 - rm.vtRoleIndex, roles: [rm.vtRoleIndex] }] })
+    else if (cp?.factIds) identification.push({ typeId: e.id, parts: cp.factIds.map((fid, k) => ({ factId: fid, entityRole: cp.entityRoleIndices[k], roles: [cp.identifyingRoleIndices[k]] })) })
+    else if (cp?.factId) identification.push({ typeId: e.id, parts: [{ factId: cp.factId, entityRole: cp.entityRoleIndex, roles: cp.identifyingRoleIndices }] })
     if (parts) {
       const exprs = exprsOf(parts)
       if (!exprs) { listed('reifiedId', nameOfPlayer(e.id)); identified.add(e.id); continue }
       const pe = piElement(rm, cp)
-      writeOsKey(cls, exprs, `preferred identifier of ${nameOfPlayer(e.id)}`, pe ? conAnn(pe) : [], pe ? shMeta(pe) : null)
-      exprs.forEach(x => implied(cls, x, `identifier of ${nameOfPlayer(e.id)}`))
+      const [keyChecks, oneChecks] = piKeys(pe, rm, cp)
+      writeOsKey(cls, exprs, `preferred identifier of ${nameOfPlayer(e.id)}`, pe ? conAnn(pe) : [], pe ? shMeta(pe) : null, keyChecks)
+      exprs.forEach(x => implied(cls, x, `identifier of ${nameOfPlayer(e.id)}`, oneChecks))
       identified.add(e.id)
     } else if (cp) {
       listed('reifiedId', nameOfPlayer(e.id))
@@ -542,7 +558,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const roles = [...u.roles].sort((a, b) => a - b)
       if (isDeonticUniqueness(f, u.roles)) { listed('deontic', `uniqueness on ${factLabel(f)}`); continue }
       const what = `uniqueness on ${factLabel(f)}`
-      const ann = conAnn(u), meta = shMeta(u)
+      const ann = conAnn(u), meta = shMeta(u), checks = [ucKey(f.id, u)]
       if (fi.mode === 'unary') continue
       if (fi.mode === 'property') {
         if (roles.length === 2) continue   // spanning: set semantics
@@ -550,18 +566,18 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
         const players = f.roles.map(x => x.objectTypeId)
         if (r === fi.subj) {
           ocAx(fi.p, 'rdf:type', 'owl:FunctionalProperty', `${what}: each ${nameOfPlayer(players[fi.subj])} has at most one`, ann)
-          sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, { maxCount: 1 }, what, meta)
+          sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, { maxCount: 1, checks }, what, meta)
         } else if (!fi.data) {
           ocAx(fi.p, 'rdf:type', 'owl:InverseFunctionalProperty', `${what}: each ${nameOfPlayer(players[fi.obj])} for at most one`, ann)
-          sh.prop(iriOf.get(players[fi.obj]), { p: fi.p, inv: true }, { maxCount: 1 }, what, meta)
+          sh.prop(iriOf.get(players[fi.obj]), { p: fi.p, inv: true }, { maxCount: 1, checks }, what, meta)
         }
-        else writeOcKey(iriOf.get(players[fi.subj]), [{ p: fi.p, data: true }], `${what}: each ${nameOfPlayer(players[fi.obj])} for at most one (no inverse functional data properties)`, ann, meta)
+        else writeOcKey(iriOf.get(players[fi.subj]), [{ p: fi.p, data: true }], `${what}: each ${nameOfPlayer(players[fi.obj])} for at most one (no inverse functional data properties)`, ann, meta, checks)
       } else {
         if (roles.length === f.roles.length) {
           // spanning: the all-roles key, in O_s or O_c already
           continue
         }
-        writeOcKey(fi.cls, roles.map(i => ({ p: fi.rho[i], data: !isClassId(f.roles[i].objectTypeId) })), what, ann, meta)
+        writeOcKey(fi.cls, roles.map(i => ({ p: fi.rho[i], data: !isClassId(f.roles[i].objectTypeId) })), what, ann, meta, checks)
       }
     }
     if ((f.internalFrequency ?? []).length) listed('frequency', factLabel(f))
@@ -576,17 +592,18 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       if (isDeonticMandatory(r)) { listed('deontic', `mandatory role of ${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`); return }
       if (r.liftedFrom) { listed('liftedMandatory', `${nameOfAny(r.liftedFrom)} in ${factLabel(f)}`); return }
       const what = `mandatory role of ${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`
+      const checks = [`${f.id}:mand:${i}`]
       if (!isClassId(r.objectTypeId)) {
         listed('valueMandatory', `${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`)
-        sh.valueMandatory(r.objectTypeId, iriOf.get(r.objectTypeId), fi.mode === 'property' ? fi.p : fi.rho[i], what)
+        sh.valueMandatory(r.objectTypeId, iriOf.get(r.objectTypeId), fi.mode === 'property' ? fi.p : fi.rho[i], what, checks)
         return
       }
       const cls = iriOf.get(r.objectTypeId)
       const ann = r.mandatoryId ? conAnn({}, r.mandatoryId, r.mandatoryName) : r.mandatoryName ? conAnn({}, null, r.mandatoryName) : []
       const meta = r.mandatoryName ? { name: r.mandatoryName, description: null } : null
-      if (fi.mode === 'unary') { ocAx(cls, 'rdfs:subClassOf', fi.cls, what, ann); sh.nodeClass(cls, fi.cls, what) }
-      else if (fi.mode === 'property') { ocAx(cls, 'rdfs:subClassOf', some(along(fi, i)), what, ann, someLabelled(along(fi, i))); sh.prop(cls, along(fi, i), { minCount: 1 }, what, meta) }
-      else { ocAx(cls, 'rdfs:subClassOf', some({ p: fi.rho[i], inv: true }, fi.cls), what, ann, someLabelled({ p: fi.rho[i], inv: true }, fi.cls)); sh.prop(cls, { p: fi.rho[i], inv: true }, { minCount: 1 }, what, meta) }
+      if (fi.mode === 'unary') { ocAx(cls, 'rdfs:subClassOf', fi.cls, what, ann); sh.nodeClass(cls, fi.cls, what, checks) }
+      else if (fi.mode === 'property') { ocAx(cls, 'rdfs:subClassOf', some(along(fi, i)), what, ann, someLabelled(along(fi, i))); sh.prop(cls, along(fi, i), { minCount: 1, checks }, what, meta) }
+      else { ocAx(cls, 'rdfs:subClassOf', some({ p: fi.rho[i], inv: true }, fi.cls), what, ann, someLabelled({ p: fi.rho[i], inv: true }, fi.cls)); sh.prop(cls, { p: fi.rho[i], inv: true }, { minCount: 1, checks }, what, meta) }
     })
   }
 
@@ -613,7 +630,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     }
     if (c.targetObjectTypeId && owner && c.targetObjectTypeId !== owner) ok = false
     if (!ok) { listed('externalUniqueness', c.name || c.normaName || c.id); continue }
-    writeOcKey(iriOf.get(owner), parts, `external uniqueness over the roles of ${nameOfPlayer(owner)}: an alternate reference scheme`, conAnn(c), shMeta(c))
+    writeOcKey(iriOf.get(owner), parts, `external uniqueness over the roles of ${nameOfPlayer(owner)}: an alternate reference scheme`, conAnn(c), shMeta(c), [c.id])
   }
   const laterKinds = Object.entries(later)
   if (laterKinds.length) note(`Left for a later stage: ${laterKinds.map(([k, n]) => `${n} ${k} constraint${n > 1 ? 's' : ''}`).join(', ')}.`)
@@ -725,7 +742,15 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   const shacl = sh.write({ modelName, date, ontology: `<${base.replace(/#$/, '')}>`, closedGraph })
   if (closedGraph) report.push({ level: 'note', text: 'Closed graph: the shapes also refuse every triple outside the schema\'s vocabulary (any other property, a type that is not one of its classes) except labels and comments (rdfs:label, rdfs:comment), so the ontology is consistent with the whole graph.' })
   report.unshift({ level: 'note', text: `${ots.filter(o => o.kind === 'entity').length + objectified.size} entity types and objectified fact types, ${ots.filter(o => o.kind === 'value').length} value types and ${info.size} fact types written; ${ocCount} constraint axioms and ${sh.count() + (closedGraph ? 1 : 0)} shapes. Base IRI ${base}` })
-  return { ttl, shacl, report, base }
+  // the population as a data graph (option data: true for the state's own
+  // population, or a population { populations, factPopulations, … })
+  let dataGraph = null
+  if (data) {
+    const pop = data === true ? canonicalizePopulationData(state) : data
+    dataGraph = writePopulationGraph({ base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification }, pop)
+    for (const t of dataGraph.notes) note(t)
+  }
+  return { ttl, shacl, report, base, data: dataGraph?.ttl ?? null }
 
   // ── readings ──────────────────────────────────────────────────────────────
   function readingsOf(f) {
@@ -781,7 +806,8 @@ function shapesBuilder(base) {
   const allow = new Map()          // subject class id → Set of properties
   const into = new Map()           // value type id → properties whose objects are its values
   const valueMand = []             // { vt, vtIri, q, what }
-  const keys = new Set()
+  const keys = new Map()            // key text → its SPARQL constraint
+  const classChecks = []           // { cls, sup, why, checks }: sh:class shapes of their own
   let disjointRoots = null
   let closed = []                  // [{ root, props }]
   const vocab = { classes: new Set(), props: new Set() }   // the ontology's classes and properties
@@ -807,12 +833,17 @@ function shapesBuilder(base) {
       for (const [f, v] of Object.entries(fields)) {
         if (f === 'minCount') cur.minCount = Math.max(cur.minCount ?? 0, v)
         else if (f === 'maxCount') cur.maxCount = Math.min(cur.maxCount ?? Infinity, v)
+        else if (f === 'checks') cur.checks = [...new Set([...(cur.checks ?? []), ...v])]
         else cur[f] = v
       }
       if (why && !cur.why.includes(why)) cur.why.push(why)
       n.props.set(k, cur)
     },
-    nodeClass(cls, sup, why) {
+    // checks: the keys of the constraints this sh:class checks (a mandatory
+    // unary role); such a check gets a node shape of its own, so that a
+    // validation result names it
+    nodeClass(cls, sup, why, checks = null) {
+      if (checks?.length) { classChecks.push({ cls, sup, why, checks }); node(cls); return }
       const n = node(cls)
       if (!n.classes.some(c => c.cls === sup)) n.classes.push({ cls: sup, why })
     },
@@ -820,12 +851,15 @@ function shapesBuilder(base) {
       if (!into.has(vt)) into.set(vt, [])
       if (!into.get(vt).includes(q)) into.get(vt).push(q)
     },
-    valueMandatory(vt, vtIri, q, what) { valueMand.push({ vt, vtIri, q, what }) },
+    valueMandatory(vt, vtIri, q, what, checks = null) { valueMand.push({ vt, vtIri, q, what, checks }) },
     // no two distinct instances of cls share a value of every property of the key
-    key(cls, exprs, why, meta = null) {
+    key(cls, exprs, why, meta = null, checks = null) {
       const text = `${cls}|${exprs.map(pathOf).join(' ')}`
-      if (keys.has(text)) return
-      keys.add(text)
+      if (keys.has(text)) {
+        const q = keys.get(text)
+        if (checks?.length) q.checks = [...new Set([...(q.checks ?? []), ...checks])]
+        return
+      }
       const lines = [`?other a ${full(cls)} .`, 'FILTER (?other != $this)']
       exprs.forEach((e, i) => {
         if (e.inv) lines.push(`?v${i} ${full(e.p)} $this . ?v${i} ${full(e.p)} ?other .`)
@@ -833,11 +867,13 @@ function shapesBuilder(base) {
         else lines.push(`$this ${full(e.p)} ?v${i} . ?other ${full(e.p)} ?v${i} .`)
       })
       const names = exprs.map(e => local(e.p) + (e.inv ? ' (inverse)' : '')).join(', ')
-      node(cls).sparql.push({
-        why, meta,
+      const q = {
+        why, meta, checks: checks?.length ? [...checks] : null,
         message: `Another ${local(cls)} has the same ${names}.`,
         select: `SELECT $this ?other WHERE {\n      ${lines.join('\n      ')}\n    }`,
-      })
+      }
+      keys.set(text, q)
+      node(cls).sparql.push(q)
     },
     vocabClass(c) { if (c) vocab.classes.add(c) },
     vocabProp(p) { if (p) vocab.props.add(p) },
@@ -848,7 +884,7 @@ function shapesBuilder(base) {
       closed = roots.map(r => ({ root: r, props: [...props.get(r)] }))
       for (const r of roots) node(r)
     },
-    count() { return nodes.size + subjects.size + valueMand.length + (disjointRoots ? 1 : 0) },
+    count() { return nodes.size + subjects.size + valueMand.length + classChecks.length + (disjointRoots ? 1 : 0) },
 
     write({ modelName, date, ontology, closedGraph = false }) {
       const out = []
@@ -858,8 +894,10 @@ function shapesBuilder(base) {
         p.minCount && `sh:minCount ${p.minCount}`, Number.isFinite(p.maxCount) && `sh:maxCount ${p.maxCount}`,
       ].filter(Boolean)
       const Q = '"""'
+      // the entry keys (Constraints tab) of the constraints a shape checks
+      const checksLine = (ks) => ks?.length ? `ffbm:checks ${ks.map(turtleString).join(', ')}` : null
       const qMeta = (m) => m ? [m.name && `rdfs:label ${turtleString(m.name)}`, m.description && `rdfs:comment ${turtleString(m.description)}`].filter(Boolean).map(x => `    ${x} ;\n`).join('') : ''
-      const sparql = (q) => `sh:sparql [\n    a sh:SPARQLConstraint ;\n${qMeta(q.meta)}    sh:message ${turtleString(q.message)} ;\n    sh:select ${Q}\n    ${q.select}\n    ${Q}\n  ]`
+      const sparql = (q) => `sh:sparql [\n    a sh:SPARQLConstraint ;\n${qMeta(q.meta)}${q.checks?.length ? `    ${checksLine(q.checks)} ;\n` : ''}    sh:message ${turtleString(q.message)} ;\n    sh:select ${Q}\n    ${q.select}\n    ${Q}\n  ]`
       // sh:name and sh:description of a property shape, from the constraints it checks
       const propMeta = (p) => {
         const ms = p.meta ?? []
@@ -881,7 +919,7 @@ function shapesBuilder(base) {
           for (const p of cl) if (!n.props.has(p)) props.push({ path: p, why: [], bare: true })
         }
         for (const p of props) {
-          const f = [...fieldLines(p), ...propMeta(p)]
+          const f = [...fieldLines(p), ...propMeta(p), checksLine(p.checks)].filter(Boolean)
           const why = p.why.length ? p.why.join('; ') : p.bare ? 'allowed by the closed shape' : ''
           if (why) parts.push(`# ${why}\n  sh:property [ sh:path ${p.path}${f.length ? ' ; ' + f.join(' ; ') : ''} ]`)
           else parts.push(`sh:property [ sh:path ${p.path}${f.length ? ' ; ' + f.join(' ; ') : ''} ]`)
@@ -891,6 +929,12 @@ function shapesBuilder(base) {
         out.push(`${shape(n.cls)} ${joinParts(parts)} .`, '')
       }
 
+      if (classChecks.length) out.push('# ── Mandatory roles of unaries: an instance is an instance of the unary ──', '')
+      classChecks.forEach((c, i) => {
+        out.push(`# ${c.why}`)
+        out.push(`shape:${local(c.cls)}Is${local(c.sup)}${i + 1} a sh:NodeShape ; sh:targetClass ${c.cls} ; sh:class ${c.sup} ;\n  ${checksLine(c.checks)} .`, '')
+      })
+
       if (subjects.size) out.push('# ── The subjects of each property are in its domain ─────────────────────', '')
       for (const [p, { domain }] of subjects) out.push(`shape:${local(p)}Subjects a sh:NodeShape ; sh:targetSubjectsOf ${p} ; sh:class ${domain} .`)
       if (subjects.size) out.push('')
@@ -899,7 +943,7 @@ function shapesBuilder(base) {
       valueMand.forEach((m, i) => {
         const qs = into.get(m.vt) ?? [m.q]
         out.push(`# ${m.what}`)
-        out.push(`shape:${local(m.vtIri)}Mandatory${i + 1} a sh:NodeShape ;\n  sh:targetObjectsOf ${qs.join(', ')} ;\n  sh:property [ sh:path [ sh:inversePath ${m.q} ] ; sh:minCount 1 ] .`, '')
+        out.push(`shape:${local(m.vtIri)}Mandatory${i + 1} a sh:NodeShape ;\n  sh:targetObjectsOf ${qs.join(', ')} ;\n  sh:property [ sh:path [ sh:inversePath ${m.q} ] ; sh:minCount 1${m.checks?.length ? ` ; ${checksLine(m.checks)}` : ''} ] .`, '')
       })
 
       if (disjointRoots) {
@@ -955,10 +999,14 @@ function shapesBuilder(base) {
         '@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .',
         '@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .',
         '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .',
+        `@prefix ffbm: <${FFBM_NS}> .`,
         '',
         `<${shapeNs.replace(/#$/, '')}> a owl:Ontology ;`,
         `    rdfs:label ${turtleString(`${modelName} (shapes)`)} ;`,
         `    owl:imports ${ontology} .`,
+        '',
+        'ffbm:checks a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString('The constraints a shape checks, by their keys in FreeFBM (the Constraints tab), so that a validation result names its constraint.')} .`,
         '',
       ]
       return [...head, ...out].join('\n').replace(/\n{3,}/g, '\n\n')

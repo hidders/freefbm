@@ -103,7 +103,7 @@ test('shapes: closed roots, counts, keys, datatypes, value-type mandatory roles'
   assert.match(person, /sh:targetClass :Person/)
   assert.match(person, /sh:closed true ;\n  sh:ignoredProperties \( rdf:type rdfs:label rdfs:comment \)/)
   // preferred identifier: exactly one value, datatype, and a key query
-  assert.match(person, /sh:property \[ sh:path :hasPersonNr ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 \]/)
+  assert.match(person, /sh:property \[ sh:path :hasPersonNr ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 ; ffbm:checks "f_nr:pi:1" \]/)
   assert.match(person, /\?other a <http:\/\/example\.org\/freefbm\/test#Person> \.[\s\S]*?hasPersonNr/)
   // date checked as xsd:date
   assert.match(person, /sh:path :wasBornOnDate ; sh:datatype xsd:date/)
@@ -114,7 +114,7 @@ test('shapes: closed roots, counts, keys, datatypes, value-type mandatory roles'
   // reified roles: exactly one value each
   assert.match(shacl, /sh:path :personWorksForCompanyInYearPerson ; sh:class :Person ; sh:minCount 1 ; sh:maxCount 1/)
   // the mandatory role of a value type
-  assert.match(shacl, /^shape:PersonNameMandatory\d+ a sh:NodeShape ;\n  sh:targetObjectsOf [^\n]*\n  sh:property \[ sh:path \[ sh:inversePath :hasPersonName \] ; sh:minCount 1 \] \./m)
+  assert.match(shacl, /^shape:PersonNameMandatory\d+ a sh:NodeShape ;\n  sh:targetObjectsOf [^\n]*\n  sh:property \[ sh:path \[ sh:inversePath :hasPersonName \] ; sh:minCount 1 ; ffbm:checks "f_name:mand:1" \] \./m)
   // the roots are disjoint
   assert.match(shacl, /^shape:DisjointRoots a sh:NodeShape ;\n  sh:targetClass :Person, :Company/m)
 })
@@ -174,7 +174,7 @@ test('metadata: definitions, notes, custom properties, groups, constraint names'
   const target = ttl.match(/rdfs:subClassOf ; owl:annotatedTarget (_:k\d+) ; rdfs:label "MC_Employer"/)[1]
   assert.match(ttl, new RegExp(`^${target} a owl:Restriction ; owl:onProperty \\[ owl:inverseOf :personWorksForCompanyInYearCompany \\] ; owl:someValuesFrom :PersonWorksForCompanyInYear \\.\\n:Company rdfs:subClassOf ${target} \\.`, 'm'))
   // shapes: names and descriptions
-  assert.match(shacl, /sh:inversePath :personWorksForCompanyInYearCompany \] ; sh:minCount 1 ; sh:name "MC_Employer" \]/)
+  assert.match(shacl, /sh:inversePath :personWorksForCompanyInYearCompany \] ; sh:minCount 1 ; sh:name "MC_Employer" ; ffbm:checks "[^"]+:mand:\d" \]/)
   assert.match(shacl, /a sh:SPARQLConstraint ;\n    rdfs:label "AlternateKey" ;/)
 })
 
@@ -183,4 +183,42 @@ test('metadata: roles of binaries written as one property', () => {
   m.facts.find(f => f.id === 'f_email').roles[1].note = 'At most one owner.'
   const { ttl } = exportOwl(m, { name: 'Test' })
   assert.match(ttl, /ffbm:role \[ ffbm:roleNumber 2 ; ffbm:player :Email ; skos:note "At most one owner\." \]/)
+})
+
+test('population: one node per object, all its types, identifying facts from cells', () => {
+  const m = model()
+  const pop = {
+    populations: { P: ['1', '2'], A: ['2'], Nr: ['1', '2'], N: ['Ann', 'Bob'], C: ['Acme'], CN: ['Acme'], Y: ['2026'], D: ['2000-01-31'], Club: ['Chess'], ClubName: ['Chess'], Code: ['a', 'b', 'c'] },
+    factPopulations: {
+      f_name: [['1', 'Ann'], ['2', 'Bob']], f_smokes: [['2']], f_born: [['1', '2000-01-31']],
+      f_works: [['1', 'Acme', '2026']], f_code: [['a', 'b']], f_member: [['2', 'Chess']],
+    },
+  }
+  const { data, report } = exportOwl(m, { name: 'Test', data: pop })
+  assert.match(data, /^@prefix data: <http:\/\/example\.org\/freefbm\/test\/data#> \./m)
+  // a subtype instance is the supertype's node, stating both types
+  assert.match(data, /^data:Person_2 a :Person \.$/m)
+  assert.doesNotMatch(data, /Adult/)
+  // identifying facts come from the cells
+  assert.match(data, /^data:Person_1 :hasPersonNr "1"\^\^xsd:integer \.$/m)
+  assert.match(data, /^data:Company_Acme :hasCompanyName "Acme" \.$/m)
+  // properties, unaries, typed literals
+  assert.match(data, /^data:Person_2 :hasPersonName "Bob" \.$/m)
+  assert.match(data, /^data:Person_2 a :PersonSmokes \.$/m)
+  assert.match(data, /^data:Person_1 :wasBornOnDate "2000-01-31"\^\^xsd:date \.$/m)
+  // a role of a fully derived type, lifted to Person
+  assert.match(data, /^data:Person_2 :isAMemberOfClub data:Club_Chess \.$/m)
+  // reified facts: one node per fact
+  assert.match(data, /^data:PersonWorksForCompanyInYear_1\.Acme\.2026 a :PersonWorksForCompanyInYear \.$/m)
+  assert.match(data, /^data:PersonWorksForCompanyInYear_1\.Acme\.2026 :personWorksForCompanyInYearCompany data:Company_Acme \.$/m)
+  assert.match(data, /^data:CodeMapsToCode_a\.b :codeMapsToCodeCode1 "a" \.$/m)
+  // the unused value is reported
+  assert.match(report.map(r => r.text).join('\n'), /1 value of value types that no fact uses is not in the data graph/)
+})
+
+test('population: IRIs are percent-encoded, full stops included, so minting is injective', () => {
+  const m = model()
+  const { data } = exportOwl(m, { name: 'Test', data: { populations: { P: ['a.b', 'a b'], Nr: [] }, factPopulations: {} } })
+  assert.match(data, /<http:\/\/example\.org\/freefbm\/test\/data#Person_a%2Eb> a :Person \./)
+  assert.match(data, /<http:\/\/example\.org\/freefbm\/test\/data#Person_a%20b> a :Person \./)
 })
