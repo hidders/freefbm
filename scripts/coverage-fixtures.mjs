@@ -140,6 +140,65 @@ export const VARIANTS = [
     },
   },
   {
+    // Derived and semi-derived types and fact types (OWL export stage 4):
+    // a subtype defined by playing a role (an OWL class expression), one by
+    // a count (semi-derived), by a value comparison and by a negation, a
+    // join of two binaries (a property chain), a copy of one (a
+    // subproperty), a transitive closure of one property, a semi-derived
+    // copy, a computed role, an aggregate (not checked), and a constraint
+    // over derived types.
+    name: 'derived elements',
+    apply(file) {
+      const s = sch(file)
+      const entity = (id, name, extra) => ({ id, kind: 'entity', name, x: 0, y: 0, ...extra })
+      const sub = (id, subId, superId) => ({ id, kind: 'subtype', subId, superId, inheritsPreferredIdentifier: true })
+      const S = 'subject'
+      s.objectTypes.push(
+        entity('ot_TA', 'TeachingAssistant', { derivation: 'derived',
+          derivationRule: { t: 'exists', v: { id: 'c', typeId: 'ot_Course' }, body: { t: 'fact', factId: 'f_assists', args: [S, 'c'] } } }),
+        entity('ot_Busy', 'BusyStudent', { derivation: 'semiDerived',
+          derivationRule: { t: 'count', op: '≥', n: 2, v: { id: 'c', typeId: 'ot_Course' }, body: { t: 'fact', factId: 'f_enrols', args: [S, 'c'] } } }),
+        entity('ot_Heavy', 'HeavyCourse', { derivation: 'derived',
+          derivationRule: { t: 'exists', v: { id: 'k', typeId: 'ot_Credits' }, body: { t: 'and', args: [
+            { t: 'fact', factId: 'f_hasCredits', args: [S, 'k'] }, { t: 'vcmp', op: '≥', left: { t: 'var', id: 'k' }, right: { t: 'const', text: '30' } }] } } }),
+        entity('ot_Free', 'FreeStudent', { derivation: 'derived',
+          derivationRule: { t: 'not', arg: { t: 'exists', v: { id: 'c', typeId: 'ot_Course' }, body: { t: 'fact', factId: 'f_enrols', args: [S, 'c'] } } } }),
+      )
+      // computed values go to value types of their own (Credits has a value range)
+      const credits = s.objectTypes.find(o => o.id === 'ot_Credits')
+      s.objectTypes.push({ id: 'ot_Load', kind: 'value', name: 'Load', x: 0, y: 0, datatypeAssignment: credits.datatypeAssignment },
+        { id: 'ot_Count', kind: 'value', name: 'Count', x: 0, y: 0, datatypeAssignment: credits.datatypeAssignment })
+      s.subtypes.push(sub('st_TA', 'ot_TA', 'ot_Student'), sub('st_Busy', 'ot_Busy', 'ot_Student'),
+        sub('st_Heavy', 'ot_Heavy', 'ot_Course'), sub('st_Free', 'ot_Free', 'ot_Student'))
+      const rule = (body, extra = {}) => ({ extraVars: [], terms: {}, body, ...extra })
+      s.factTypes.push(
+        factType('f_studiesWith', ['ot_Student', 'ot_Staff'], 'studies with', { uniqueness: [], derivation: 'derived',
+          derivationRule: rule({ t: 'exists', v: { id: 'c', typeId: 'ot_Course' }, body: { t: 'and', args: [
+            { t: 'fact', factId: 'f_assists', args: ['role:f_studiesWith_r0', 'c'] },
+            { t: 'fact', factId: 'f_coordinates', args: ['role:f_studiesWith_r1', 'c'] }] } }) }),
+        factType('f_mayTeach', ['ot_Staff', 'ot_Course'], 'may teach', { uniqueness: [], derivation: 'derived',
+          derivationRule: rule({ t: 'fact', factId: 'f_qualified', args: ['role:f_mayTeach_r0', 'role:f_mayTeach_r1'] }) }),
+        factType('f_requires', ['ot_Course', 'ot_Course'], 'comes before', { uniqueness: [], derivation: 'derived',
+          derivationRule: rule({ t: 'tc', star: false, vars: [{ id: 'a', typeId: 'ot_Course' }, { id: 'b', typeId: 'ot_Course' }],
+            body: { t: 'fact', factId: 'f_prereq', args: ['a', 'b'] }, args: ['role:f_requires_r0', 'role:f_requires_r1'] }) }),
+        factType('f_knowsOf', ['ot_Student', 'ot_Course'], 'knows of', { uniqueness: [{ id: 'f_knowsOf_uc', roles: [0, 1] }], derivation: 'semiDerived',
+          derivationRule: rule({ t: 'fact', factId: 'f_assists', args: ['role:f_knowsOf_r0', 'role:f_knowsOf_r1'] }) }),
+        factType('f_doubleCredits', ['ot_Course', 'ot_Load'], 'counts double as', { derivation: 'derived',
+          derivationRule: { extraVars: [{ id: 'k', typeId: 'ot_Credits' }], body: { t: 'fact', factId: 'f_hasCredits', args: ['role:f_doubleCredits_r0', 'k'] },
+            terms: { f_doubleCredits_r1: { t: 'op', op: 'mul', args: [{ t: 'var', id: 'k' }, { t: 'const', text: '2' }] } } } }),
+        factType('f_enrolled', ['ot_Course', 'ot_Count'], 'has as number of enrolments', { derivation: 'derived',
+          derivationRule: { extraVars: [], body: { t: 'true' }, terms: {
+            f_enrolled_r1: { t: 'agg', fn: 'count', distinct: false, vars: [{ id: 's', typeId: 'ot_Student' }],
+              cond: { t: 'fact', factId: 'f_enrols', args: ['s', 'role:f_enrolled_r0'] } } } } }),
+      )
+      s.externalConstraints.push(constraint('c_freeBusy', 'exclusion', [[{ kind: 'subtype', subtypeId: 'st_Free' }], [{ kind: 'subtype', subtypeId: 'st_Busy' }]]))
+      // the stored part of the semi-derived elements holds what their rules derive, and more
+      file.populations.ot_Busy = ['P1', 'P2', 'P3']
+      file.factPopulations.f_knowsOf = [['P3', 'DB1'], ['P1', 'KR3']]
+      return file
+    },
+  },
+  {
     name: 'no queries',
     // Older and imported files: external constraints over roles of several
     // fact types without the query the editor makes.

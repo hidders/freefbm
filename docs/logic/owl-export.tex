@@ -145,8 +145,8 @@ populations that agree on all values are equal, not merely isomorphic.
   \item[(F1)] every entity type has a preferred identifier (own or
     inherited), and the identification graph is acyclic: following the
     identifying roles from an entity type ends in value types;
-  \item[(F2)] derived types and fact types are left out of the export, or
-    exported with their populations materialised (Section~\ref{sec:derived});
+  \item[(F2)] derived types and fact types are exported with their
+    populations materialised (Section~\ref{sec:derived});
   \item[(F3)] the population of a value type $V$ is the set of values that
     occur at roles $V$ plays (\emph{value-reduced} populations;
     Remark~\ref{rem:valuetypes}).
@@ -790,8 +790,7 @@ condition needs a subquery correlated with the variables around it, which
 SPARQL's bottom-up evaluation does not give), closures over tuples or
 over a step that is not one fact type (choice~3 of the plan: reported, not
 unrolled), data operators without a SPARQL function (durations, date
-arithmetic, casts), counts above $n = 6$ inside a condition, and
-constraints that mention fully derived elements (Section~\ref{sec:derived}).
+arithmetic, casts), and counts above $n = 6$ inside a condition.
 
 \subsection{Datatypes}
 \label{sec:datatypes}
@@ -877,25 +876,105 @@ with it.
 \section{Derived elements}
 \label{sec:derived}
 
-A derived type or fact type has no stored population. Two exports are
-reasonable:
-\begin{enumerate}
-  \item \emph{Stored part only} (the default): the vocabulary has no symbol
-    for it, constraints that mention it are unfolded through its rule into
-    constraints over stored elements as Generate tables does
-    (\texttt{unfoldDerived}), and those go to $\Oc$ when
-    Table~\ref{tab:constraints} covers them, and in any case to the shapes.
-  \item \emph{Materialised}: the symbol is exported, the graph holds its
-    population, and the derivation rule is a SHACL-SPARQL constraint (both
-    directions for a fully derived element, $\Leftarrow$ for a semi-derived
-    one). Where the rule is a class expression the export may also write
-    it in $\Oc$: a derived subtype $D$ with rule $\varphi$ as
-    $\ax{EquivalentClasses}(D\ \varphi)$; a fact type derived by a join as
-    a property chain,
-    \[\ax{SubObjectPropertyOf}(\ax{ObjectPropertyChain}(p\ q)\ r)\] (only the $\Leftarrow$ direction, and $r$ is then not simple).
-\end{enumerate}
-In both cases the correspondence is with the populations of the stored
-part, and Conjecture~\ref{conj:bijection} is stated for those.
+A derived type or fact type has no stored population: its rule gives it
+from the stored part. The export writes derived elements
+\emph{materialised} (Jan, 2026-12-06, choice~1 of the plan): each is in the
+vocabulary as a stored one would be, a valid graph holds its population, and
+shapes check that what the graph holds is what the rule derives. Validity
+stays ``conforms to the shapes, read as it is'' (Definition~\ref{def:valid});
+computing derived facts first, as SHACL rules would, is left to the user
+(the CONSTRUCT file below).
+
+\paragraph{Vocabulary.} A derived entity type is a class, a derived fact type
+a class, property or reified class, exactly as in
+Table~\ref{tab:vocab}, so a role of a derived type is a role of its own
+class and a subtype link to it is in $\Os$. Each carries
+$\iri{ffbm:derived}$ \texttt{"full"} or \texttt{"semi"} and
+$\iri{ffbm:derivation}$, its rule's formulas as text. Constraints over
+derived elements are then exported like any other.
+
+\paragraph{Populations.} For a population $\pop$ of the stored part, let
+$\widehat{\pop}$ be $\pop$ with each fully derived element's population
+computed by its rule (semi-derived elements are stored: a legal population
+holds at least what their rules derive). The canonical graph of $\pop$ is
+$\graphOf(\widehat{\pop})$: \texttt{owlData.js} writes what
+\texttt{withDerivedPopulations} gives.
+
+\paragraph{Shapes.} A fully derived element's rule is a closed formula
+$\forall \bar x\,(L \leftrightarrow R)$ ($L$ the derived atom, or $\exists e\,
+\mathit{ident}(e, \bar a)$ for a type derived through its reference values);
+it gets two SPARQL shapes from Section~\ref{sec:sparql}: one for
+$\forall \bar x\,(R \to L)$, refusing a derived fact the graph lacks, and one for
+$\forall \bar x\,(L \to R)$, refusing a fact that is not derived. A
+semi-derived element gets the first only. A rule with computed roles has
+FreeFBM's two formulas $F_1$ and $F_2$ already, each a shape. All name the
+rule's entry key with $\iri{ffbm:checks}$, and their messages say which
+direction failed. What Section~\ref{sec:sparql} cannot write (aggregates,
+closures over tuples or over other steps) is reported as not checked.
+
+\paragraph{OWL axioms.} Where a rule has an exact OWL form, $\Oc$ states it
+too (Table~\ref{tab:derivedowl}). A property chain gives one direction only
+(a semi-derived rule says no more); the shapes check the other. A chain makes
+its property composite, so it is left out when that property must be simple
+(Section~\ref{sec:core}), and a chain over a property that is itself a
+chain's is left out too, which keeps the property hierarchy regular.
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}p{0.38\linewidth}p{0.56\linewidth}@{}}
+\toprule
+Rule & In $\Oc$ \\
+\midrule
+subtype $D$ of $A_1,\dots$; $\varphi(x)$ a conjunction of type atoms,
+unaries and roles played, $\exists y\, F(x, y)$ with $y$ used nowhere else &
+$\ax{EquivalentClasses}(D\ \ax{ObjectIntersectionOf}(A_1 \dots C_1 \dots))$
+with $C_i$ a class, a unary's class or $\exists p.\top$ ($\exists \rho_i^-.R_f$
+for a reified fact type); semi-derived: $\ax{SubClassOf}$ from the
+intersection to $D$ \\
+binary $r(a, b) \leftrightarrow p(a, b)$ (or $p(b, a)$) &
+$\ax{SubObjectPropertyOf}(p\ r)$ (or $p^-$); data properties alike, one
+way round \\
+binary $r(a, b) \leftrightarrow \exists y\,(p(a, y) \wedge q(y, b))$, object
+properties either way round &
+$\ax{SubObjectPropertyOf}(\ax{ObjectPropertyChain}(p\ q)\ r)$ \\
+\bottomrule
+\end{tabular}
+\caption{Derivation rules that OWL states exactly.}
+\label{tab:derivedowl}
+\end{table}
+
+\paragraph{CONSTRUCT queries.} Beside the shapes, \texttt{<name>.derive.rq}
+holds one SPARQL CONSTRUCT query per rule, from the direction
+$\forall \bar x\,(R \to L)$: the template is $L$, the WHERE clause $R$ as in
+Section~\ref{sec:sparql}, a computed role's value
+$\texttt{BIND}(t\ \texttt{AS}\ ?y)$ typed as its value type, and a type
+derived through its reference values gets the node $\mint$ names it by
+(\texttt{IRI(CONCAT(\ldots))} over the percent-encoded values). The queries
+are in the order the rules read each other; a rule that reads itself is run
+until it adds nothing. A reified fact is constructed as a blank node, and only
+when no node states it yet (\texttt{FILTER NOT EXISTS}), so the
+result is $\graphOf(\widehat{\pop})$ up to the names of those nodes (run the
+file once). Users who keep derived facts out of their data run the file
+before validating.
+
+\begin{proposition}\label{prop:derived}
+For a population $\pop$ of the stored part, $\graphOf(\widehat{\pop})$
+conforms to the derivation shapes, and a graph $\graphOf(\pop')$ of any
+population $\pop'$ of the whole schema conforms to them iff each fully
+derived element's population in $\pop'$ is what its rule gives on $\pop'$
+and each semi-derived one's holds what its rule gives.
+\end{proposition}
+\begin{proof}
+The derivation shapes are those of the rules' formulas, so this is
+Proposition~\ref{prop:sparql} for them: $\pop'$ meets $\forall \bar x\,(L
+\leftrightarrow R)$ iff each derived fact is stored and each stored one is
+derived.
+\end{proof}
+So valid graphs correspond to legal populations of the stored part
+(Conjecture~\ref{conj:bijection} through $\pop \mapsto \widehat{\pop}$),
+with the rules' formulas among the constraints. Recursion: a rule reading
+itself is the least fixpoint in FreeFBM and a constraint in the shapes,
+which any fixpoint meets; FreeFBM allows positive self-reference only in
+semi-derived rules, where a larger stored population is legal anyway.
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{The correspondence}
@@ -1012,8 +1091,8 @@ an identifier of its own is the node of the supertype instance that its
 \texttt{subtypeMappings} row names; an objectified fact type's instance is
 the node of its fact. FreeFBM does not store the facts of identifying fact
 types; $\graphOf$ writes them from the cells of what they identify. Values
-that no fact uses are left out (F3), and so are fully derived elements
-(F2).
+that no fact uses are left out (F3), and derived elements are
+materialised (F2, Section~\ref{sec:derived}).
 
 \paragraph{Traceability.} Each shape that checks a constraint names it:
 $\iri{ffbm:checks}$ on a property shape, a SPARQL constraint or a node shape
@@ -1358,6 +1437,9 @@ The plan, in the order of the workbench's other exports:
     the constraint exactly (stage~3, done; Section~\ref{sec:core}).
   \item The population as the canonical graph $\graphOf(\pop)$ (stage~2,
     done; Section~\ref{sec:checking}).
+  \item Derived elements materialised, their rules as shapes both ways, OWL
+    axioms where exact, and the CONSTRUCT file (stage~4, done;
+    Section~\ref{sec:derived}).
   \item An RDF import that reads a graph against an exported schema:
     $\popOf(G)$, then FreeFBM's population validation
     (\texttt{resultIssues}), which by Conjecture~\ref{conj:bijection}

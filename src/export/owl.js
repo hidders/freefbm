@@ -58,8 +58,11 @@
 // value) and the disjointness of the roots as SHACL-SPARQL; a mandatory
 // role of a value type with targetObjectsOf the properties into it.
 //
-// Derived elements: fully derived types and fact types are left out (the
-// note's stored part only); semi-derived ones are written as stored.
+// Derived elements (stage 4, the note's section sec:derived): written like
+// stored ones and materialised in a valid graph; shapes check each rule both
+// ways (one way for a semi-derived rule), OWL states the rules it says
+// exactly (class expressions, subproperties, property chains), and `derive`
+// is a file of SPARQL CONSTRUCT queries that give the derived facts.
 //
 // Datatypes outside the OWL 2 datatype map (date, time, partial dates,
 // durations) are rdfs:Literal in the ontology, which stays OWL 2 DL, and
@@ -69,11 +72,20 @@ import { findRefMode, findCompositePI } from '../utils/refMode.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
 import { writePopulationGraph } from './owlData.js'
+import { withDerivedPopulations } from '../logic/derivedPopulation.js'
 import { canonicalizePopulationData } from '../utils/populationValidation.js'
 import { formalise } from '../logic/constraintFormulas.js'
-import { formulaShapes, Unsupported } from './formulaSparql.js'
+import { formulaToString } from '../logic/renderFormula.js'
+import { referenceParts } from '../logic/derivationRule.js'
+import { formulaShapes, constructQuery, Unsupported } from './formulaSparql.js'
 
 export const FFBM_NS = 'https://freefbm.org/ns/owl#'
+// the two directions of a derivation rule, in shape messages
+const TAG_TEXT = { missing: 'a derived fact is missing', extra: 'a fact that is not derived' }
+const SPARQL_PREFIXES = new Map([
+  ['rdf', 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'], ['rdfs', 'http://www.w3.org/2000/01/rdf-schema#'],
+  ['xsd', 'http://www.w3.org/2001/XMLSchema#'], ['owl', 'http://www.w3.org/2002/07/owl#'],
+])
 
 // Sorts of FBM (value kinds of datatypeValues.js) as OWL 2 datatypes.
 const DATATYPE = {
@@ -143,40 +155,26 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   }
 
   // ── what is exported ──────────────────────────────────────────────────────
-  const fullyDerived = (x) => x.derivation === 'derived'
-  const ots = allOts.filter(o => !fullyDerived(o))
-  const leftOutTypes = allOts.filter(fullyDerived)
+  // Every type and fact type, derived ones too (stage 4, the note's section
+  // sec:derived): a derived element is written like a stored one, its
+  // population is materialised in a valid graph, and shapes check that what
+  // the graph holds is exactly (fully derived) or at least (semi-derived)
+  // what its rule derives.
+  const ots = allOts
   const otById = new Map(ots.map(o => [o.id, o]))
-  const objectified = new Map(allFacts.filter(f => f.objectified && !fullyDerived(f)).map(f => [f.id, f]))
+  const objectified = new Map(allFacts.filter(f => f.objectified).map(f => [f.id, f]))
   const isClassId = (id) => otById.get(id)?.kind === 'entity' || objectified.has(id)
   const isValueId = (id) => otById.get(id)?.kind === 'value'
   const nameOfPlayer = (id) => otById.has(id) ? baseName(otById.get(id)) : objectified.has(id) ? baseName(objectified.get(id), 'objectifiedName') || 'Fact' : '?'
-  for (const t of leftOutTypes) listed('derivedType', t.name)
-
-  // A fully derived type is left out; a role it plays in a stored fact type,
-  // or a subtype link to it, goes to its nearest exported supertype, and that
-  // its players are its members is a residual constraint (its rule).
-  const derivedIds = new Set([...leftOutTypes.map(t => t.id), ...allFacts.filter(f => f.objectified && fullyDerived(f)).map(f => f.id)])
-  const lift = (id, seen = new Set()) => {
-    if (!derivedIds.has(id)) return isClassId(id) || isValueId(id) ? id : null
-    seen.add(id)
-    for (const st of allSubtypes) if (st.subId === id && !seen.has(st.superId)) { const r = lift(st.superId, seen); if (r) return r }
-    return null
-  }
   const facts = []
   for (const f of allFacts) {
-    if (fullyDerived(f)) { listed('derivedFact', factLabel(f)); continue }
-    const roles = f.roles.map(r => { const to = lift(r.objectTypeId); return to && { ...r, objectTypeId: to, liftedFrom: to !== r.objectTypeId ? r.objectTypeId : undefined } })
-    if (roles.some(r => !r)) { warn(`${factLabel(f)} is left out: a role's player is not exported and has no exported supertype.`); continue }
-    for (const r of roles) if (r.liftedFrom) listed('lifted', `${nameOfAny(r.liftedFrom)} (as ${nameOfPlayer(r.objectTypeId)})`)
-    facts.push(roles.some(r => r.liftedFrom) ? { ...f, roles, orig: f } : f)
+    if (f.roles.some(r => !isClassId(r.objectTypeId) && !isValueId(r.objectTypeId))) { warn(`${factLabel(f)} is left out: a role has no player.`); continue }
+    facts.push(f)
   }
   function nameOfAny(id) { return allOts.find(o => o.id === id)?.name ?? allFacts.find(x => x.id === id)?.objectifiedName ?? '?' }
-  const semi = [...ots, ...facts].filter(x => x.derivation === 'semiDerived')
-  if (semi.length) note(`${semi.length} semi-derived element${semi.length > 1 ? 's are' : ' is'} written as stored; ${semi.length > 1 ? 'their' : 'its'} derivation rule${semi.length > 1 ? 's are' : ' is'} not exported yet.`)
+  const derivedEls = [...ots, ...facts].filter(x => x.derivation === 'derived' || x.derivation === 'semiDerived')
 
   function factLabel(f) {
-    f = f.orig ?? f
     if (f.objectifiedName) return f.objectifiedName
     const rd = readingsOf(f)[0]
     return rd ? readingText(f, rd, nameOfAny) : f.id
@@ -302,11 +300,12 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // irreflexivity, asymmetry, disjointness, ObjectHasSelf): a transitive ring
   // constraint on one of them, or on a subproperty of one, stays in the shapes.
   const needsSimple = new Set()
+  const nonSimple = new Set()   // transitive properties and the properties of property chains
   const superProps = new Map()   // property → the properties it is a subproperty of (or equivalent to)
   const subProp = (a, b) => { if (!superProps.has(a)) superProps.set(a, new Set()); superProps.get(a).add(b) }
 
   // a class expression: an IRI, or { body } (a blank node with these triples)
-  const inlineOf = (x) => typeof x === 'string' ? x : `[ ${x.body} ]`
+  const inlineOf = (x) => typeof x === 'string' ? x : x.list ? list(x.list) : `[ ${x.body} ]`
   // an O_c axiom (s p o) whose subject and object may be class expressions,
   // with the constraint's annotations (the blank nodes are then labelled)
   const ocExpr = (s, p, o, comment, ann = []) => {
@@ -314,7 +313,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     if (!ann.length || ocSeen.has(text)) return ocAxiom(text, comment)
     ocSeen.add(text); ocCount++
     const pre = []
-    const name = (x) => { if (typeof x === 'string') return x; const b = blank(); pre.push(`${b} ${x.body} .`); return b }
+    const name = (x) => { if (typeof x === 'string') return x; if (x.list) return labelledList(x.list, pre); const b = blank(); pre.push(`${b} ${x.body} .`); return b }
     const sn = name(s), on = name(o)
     if (comment) sections.constraints.push(`# ${comment}`)
     sections.constraints.push(...pre, `${sn} ${p} ${on} .`,
@@ -421,8 +420,17 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // the annotations of an element: definition, note, custom properties, groups
   const docPairs = (el, id = el?.id) => [
     ['rdfs:comment', el?.definition ? turtleString(el.definition) : null], ['skos:note', el?.note ? turtleString(el.note) : null],
-    ...propPairs(el), ...(id ? groupPairs(id) : []),
+    ...propPairs(el), ...(id ? groupPairs(id) : []), ...derivationPairs(el),
   ]
+  // a derived element: ffbm:derived "full" or "semi", and its rule's
+  // formulas as text (ffbm:derivation)
+  function derivationPairs(el) {
+    if (el?.derivation !== 'derived' && el?.derivation !== 'semiDerived') return []
+    const texts = derivationEntries(el.id).map(e => {
+      try { return turtleString(formulaToString(e.formula, formalOf().ctx)) } catch { return null }
+    }).filter(Boolean)
+    return [['ffbm:derived', el.derivation === 'derived' ? '"full"' : '"semi"'], ['ffbm:derivation', texts.length ? texts : null]]
+  }
   // the roles of a fact type that has no property per role (a unary, a binary
   // written as one property): each role with metadata as an anonymous
   // individual, ffbm:role [ ffbm:roleNumber i ; ffbm:player P ; … ]
@@ -518,10 +526,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   const supersOf = new Map()
   for (const st of allSubtypes) {
     if (isValueId(st.subId) || isValueId(st.superId)) { listed('valueSubtype', `${nameOfPlayer(st.subId)} ⊑ ${nameOfPlayer(st.superId)}`); continue }
-    if (derivedIds.has(st.subId) || !isClassId(st.subId)) continue   // the link of a derived type is part of its rule
-    const sup = lift(st.superId)
-    if (!sup || !isClassId(sup) || (supersOf.get(st.subId) ?? []).includes(sup)) continue
-    if (sup !== st.superId) listed('liftedLink', `${nameOfPlayer(st.subId)} ⊑ ${nameOfAny(st.superId)} (as ⊑ ${nameOfPlayer(sup)})`)
+    if (!isClassId(st.subId)) continue
+    const sup = st.superId
+    if (!isClassId(sup) || (supersOf.get(st.subId) ?? []).includes(sup)) continue
     supersOf.set(st.subId, [...(supersOf.get(st.subId) ?? []), sup])
     osAxiom(iriOf.get(st.subId), 'rdfs:subClassOf', iriOf.get(sup), `subtype link ${nameOfPlayer(st.subId)} ⊑ ${nameOfAny(st.superId)}`, [], conAnn(st, st.id, st.name))
     sh.nodeClass(iriOf.get(st.subId), iriOf.get(sup), `subtype link: an instance states its supertype ${nameOfPlayer(sup)}`)
@@ -681,7 +688,6 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     f.roles.forEach((r, i) => {
       if (!r.mandatory) return
       if (isDeonticMandatory(r)) return   // a warning, written from its formula below
-      if (r.liftedFrom) { listed('liftedMandatory', `${nameOfAny(r.liftedFrom)} in ${factLabel(f)}`); skipKeys.add(`${f.id}:mand:${i}`); return }
       const what = `mandatory role of ${nameOfPlayer(r.objectTypeId)} in ${factLabel(f)}`
       const checks = [`${f.id}:mand:${i}`]
       if (!isClassId(r.objectTypeId)) {
@@ -725,17 +731,17 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
 
   // ── constraints that OWL and SHACL Core say exactly ───────────────────────
   exactConstraints()
+  derivationAxioms()
 
   // ── every other constraint: SHACL-SPARQL from its formula ─────────────────
   formulaConstraints()
 
+  // ── the derivation rules as CONSTRUCT queries ─────────────────────────────
+  const constructed = []   // the derived elements the file has a query for
+  const derive = deriveQueries()
+
   // ── grouped remarks ───────────────────────────────────────────────────────
   const TEMPLATES = [
-    ['derivedType', 'note', (l) => `Fully derived, left out (the export writes the stored part only): ${l}.`],
-    ['derivedFact', 'note', (l) => `Fully derived fact types left out: ${l}.`],
-    ['lifted', 'note', (l) => `Roles of fully derived types are written as roles of their nearest exported supertype; that their players are members is a residual constraint: ${l}.`],
-    ['liftedLink', 'note', (l) => `Subtype links to fully derived types go to their nearest exported supertype: ${l}.`],
-    ['liftedMandatory', 'warn', (l) => `Mandatory roles of fully derived types are residual constraints, not exported yet: ${l}.`],
     ['valueSubtype', 'warn', (l) => `Subtype links between value types are left out (OWL has no such subdatatypes): ${l}.`],
     ['ownId', 'note', (l) => `Subtypes with an identifier of their own (an open point of the design note; their own identifier is written as for any entity type): ${l}.`],
     ['reifiedId', 'warn', (l) => `Preferred identifiers that go through a reified fact type, which HasKey cannot express (residual constraints, not exported yet): ${l}.`],
@@ -748,6 +754,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ['objectifiedValue', 'note', (l) => `Objectified as value types, written as classes of reified facts like the others: ${l}.`],
     ['deontic', 'note', (l) => `Deontic constraints are SHACL warnings (sh:severity sh:Warning), not part of validity: ${l}.`],
     ['transitiveShapes', 'note', (l) => `Transitive ring constraints on properties that OWL 2 DL wants simple (a cardinality, functionality, disjointness or another ring property on them) are in the shapes only: ${l}.`],
+    ['derivationShapes', 'note', (l) => `Derived elements are written like stored ones, so a valid graph holds their facts; shapes check them against their rules (and the CONSTRUCT queries of the .derive.rq file give them): ${l}.`],
+    ['chainShapes', 'note', (l) => `Derivation rules that are property chains on properties that OWL 2 DL wants simple are in the shapes only: ${l}.`],
+    ['noConstruct', 'note', (l) => `Derivation rules without a CONSTRUCT query in the .derive.rq file: ${l}.`],
     ['notChecked', 'warn', (l) => `Not checked by the shapes: ${l}.`],
   ]
   for (const [key, level, text] of TEMPLATES) {
@@ -812,6 +821,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     'ffbm:category a owl:AnnotationProperty .',
     'ffbm:valueType a owl:AnnotationProperty .',
     'ffbm:choice a owl:AnnotationProperty .',
+    'ffbm:derived a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString('"full" on a fully derived type or fact type (a valid graph holds exactly what its rule derives), "semi" on a semi-derived one (at least that).')} .`,
+    'ffbm:derivation a owl:AnnotationProperty ;',
+    `    rdfs:comment ${turtleString('The derivation rule of a derived element, as a formula of FBM logic.')} .`,
     'ffbm:default a owl:AnnotationProperty ;',
     `    rdfs:comment ${turtleString('The value of a custom property on an element that has none of its own.')} .`,
     '',
@@ -834,11 +847,27 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // population, or a population { populations, factPopulations, … })
   let dataGraph = null
   if (data) {
-    const pop = data === true ? canonicalizePopulationData(state) : data
+    // the state's own population with its derived elements materialised
+    // (a valid graph holds their facts), or the population given
+    let pop = data
+    if (data === true) {
+      pop = canonicalizePopulationData(state)
+      if (derivedEls.some(x => x.derivation === 'derived')) {
+        const report = { errors: new Map() }
+        try { pop = withDerivedPopulations({ ...state, ...pop }, report) } catch (e) { warn(`The derived populations could not be computed (${e.message}); the data graph holds the stored ones only.`) }
+        const byReason = new Map()
+        for (const [id, msg] of report.errors) byReason.set(msg, [...(byReason.get(msg) ?? []), nameOfAny(id)])
+        for (const [msg, names] of byReason) {
+          warn(names.length === 1
+            ? `The population of ${names[0]} could not be derived (${msg}); the data graph holds its stored one.`
+            : `The populations of ${names.length} derived elements could not be derived (${msg}); the data graph holds their stored ones: ${names.join(', ')}.`)
+        }
+      }
+    }
     dataGraph = writePopulationGraph({ base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification }, pop)
     for (const t of dataGraph.notes) note(t)
   }
-  return { ttl, shacl, report, base, data: dataGraph?.ttl ?? null, dataUsed: dataGraph?.used ?? null }
+  return { ttl, shacl, report, base, derive, constructed, data: dataGraph?.ttl ?? null, dataUsed: dataGraph?.used ?? null }
 
   // ── the formalised constraints, shape names and messages ──────────────────
   function formalOf() {
@@ -863,6 +892,11 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   function said_(e) {
     if (!sentence || !e?.formula) return null
     try { return sentence(e.formula, formalOf().ctx) || null } catch { return null }
+  }
+  // the entries of a derived element's rule (one, or two for a rule with
+  // computed roles), with a formula
+  function derivationEntries(id) {
+    return [`${id}:derivation`, `${id}:derivation:1`, `${id}:derivation:2`].map(entryOf).filter(e => e?.formula)
   }
   function entryOf(key) {
     const f = formalOf()
@@ -895,7 +929,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       if (m?.kind !== 'role') return null
       const fi = info.get(m.factId)
       const r = fi?.f.roles[m.roleIndex]
-      if (!r || r.liftedFrom || !isClassId(r.objectTypeId)) return null
+      if (!r || !isClassId(r.objectTypeId)) return null
       const player = r.objectTypeId
       if (fi.mode === 'unary') return { player, cx: fi.cls, cls: fi.cls, target: `sh:targetClass ${fi.cls}` }
       const e = fi.mode === 'property' ? along(fi, m.roleIndex) : { p: fi.rho[m.roleIndex], inv: true, data: false }
@@ -988,7 +1022,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
         const es = seqs.map(sq => {
           if (sq.some(m => m.kind !== 'role') || sq[0].factId !== sq[1].factId || sq[0].roleIndex === sq[1].roleIndex) return null
           const fi = info.get(sq[0].factId)
-          if (fi?.mode !== 'property' || fi.f.roles.some(r => r.liftedFrom)) return null
+          if (fi?.mode !== 'property') return null
           const e = along(fi, sq[0].roleIndex)
           if (e.inv && fi.data) return null
           return { e, from: fi.f.roles[sq[0].roleIndex].objectTypeId, to: fi.f.roles[sq[1].roleIndex].objectTypeId, data: fi.data }
@@ -1024,7 +1058,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     function ring(c, seq, ann) {
       if (c.deontic || seq.length !== 2 || seq.some(m => m.kind !== 'role') || seq[0].factId !== seq[1].factId || seq[0].roleIndex === seq[1].roleIndex) return
       const fi = info.get(seq[0].factId)
-      if (fi?.mode !== 'property' || fi.data || fi.f.roles.some(r => r.liftedFrom)) return
+      if (fi?.mode !== 'property' || fi.data) return
       const e = along(fi, seq[0].roleIndex)
       for (const rt of c.ringTypes ?? []) {
         if (!entryOf(`${c.id}:${rt}`)?.formula) continue
@@ -1114,15 +1148,125 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     }
 
     // ── transitive rings: only on properties that may stay non-simple ───────
-    const reaches = (p, seen = new Set()) => {
-      if (needsSimple.has(p)) return true
-      seen.add(p)
-      return [...(superProps.get(p) ?? [])].some(q => !seen.has(q) && reaches(q, seen))
-    }
     for (const t of transitive) {
       if (reaches(t.p)) { listed('transitiveShapes', t.what); continue }
+      nonSimple.add(t.p)
       ocAx(t.p, 'rdf:type', 'owl:TransitiveProperty', t.what, t.ann)
     }
+  }
+  // whether p, or a property it is a subproperty of, must be simple
+  function reaches(p, seen = new Set()) {
+    if (needsSimple.has(p)) return true
+    seen.add(p)
+    return [...(superProps.get(p) ?? [])].some(q => !seen.has(q) && reaches(q, seen))
+  }
+
+  // ── derivation rules that OWL says exactly ────────────────────────────────
+  // (the note's section sec:derived) A derived subtype whose rule is a
+  // conjunction of its supertypes, other types, unaries and roles played
+  // (∃y F(x, y)) is a class expression: EquivalentClasses (fully derived) or
+  // SubClassOf from the expression (semi-derived). A derived binary written
+  // as a property whose rule is one binary (a copy, either way round) or a
+  // join of two (∃y (P(a, y) ∧ Q(y, b))) gets SubObjectPropertyOf from that
+  // property or property chain: a chain says one direction only, which is
+  // all a semi-derived rule says; the shapes check the other. A chain makes
+  // its property composite, so it is left out when that property must be
+  // simple, and so are chains over composite properties (OWL 2 DL's
+  // regularity).
+  function derivationAxioms() {
+    const composite = new Set()
+    for (const x of derivedEls) {
+      const e = derivationEntries(x.id)
+      if (e.length !== 1 || e[0].formula.t !== 'forall') continue
+      const f = e[0].formula
+      const full = x.derivation === 'derived'
+      let head, cond
+      if (f.body.t === 'iff' && full) [head, cond] = [f.body.left, f.body.right]
+      else if (f.body.t === 'implies' && !full) [cond, head] = [f.body.left, f.body.right]
+      else continue
+      const ann = [["rdfs:label", turtleString(`${full ? "derivation" : "semi-derivation"} rule of ${otById.has(x.id) ? baseName(x) : factLabel(x)}`)]]
+      const what = `${full ? 'derivation' : 'semi-derivation'} rule of ${otById.has(x.id) ? baseName(x) : factLabel(x)}`
+      if (otById.has(x.id) && head.t === 'type' && head.typeId === x.id && f.vars.length === 1) {
+        const exprs = classExpressions(f.vars[0], cond)
+        if (!exprs) continue
+        const cls = iriOf.get(x.id)
+        const items = [...new Set([...(f.vars[0].typeIds ?? [f.vars[0].typeId]).map(t => iriOf.get(t)), ...exprs])]
+        const ex = items.length === 1 ? items[0] : { body: `a owl:Class ; owl:intersectionOf ( ${items.join(' ')} )` }
+        if (full) ocExpr(cls, 'owl:equivalentClass', ex, what, ann)
+        else ocExpr(ex, 'rdfs:subClassOf', cls, what, ann)
+        continue
+      }
+      const fi = info.get(x.id)
+      if (fi?.mode !== 'property' || head.t !== 'fact' || head.factId !== x.id) continue
+      const a = head.args[fi.subj], b = head.args[fi.obj]
+      const path = propertyPath(cond, a, b, f.vars, fi.data)
+      if (!path || path.some(p => p.p === fi.p || composite.has(p.p))) continue
+      if (path.length === 1) {
+        if (path[0].inv && fi.data) continue
+        if (nonSimple.has(path[0].p) && reaches(fi.p)) continue
+        ocExpr(path[0].inv ? { body: `owl:inverseOf ${path[0].p}` } : path[0].p, 'rdfs:subPropertyOf', fi.p, what, ann)
+        subProp(path[0].p, fi.p)
+      } else {
+        if (reaches(fi.p)) { listed('chainShapes', what); continue }
+        composite.add(fi.p); nonSimple.add(fi.p)
+        ocExpr(fi.p, 'owl:propertyChainAxiom', { list: path.map(expr) }, what, ann)
+      }
+    }
+  }
+  // the class expressions of a rule's condition about x: types, unaries and
+  // roles x plays (∃y F(x, y) with y used nowhere else), or null
+  function classExpressions(x, cond) {
+    const parts = [], bound = []
+    const take = (g) => {
+      if (g.t === 'and') return g.args.every(take)
+      if (g.t === 'exists') { bound.push(...g.vars); return take(g.body) }
+      if (g.t === 'true') return true
+      if (g.t === 'type' || g.t === 'fact') { parts.push(g); return true }
+      return false
+    }
+    if (!take(cond)) return null
+    const uses = (v) => parts.filter(p => p.t === 'type' ? p.arg === v : p.args.includes(v)).length
+    if (bound.some(v => uses(v) !== 1)) return null
+    const out = []
+    for (const p of parts) {
+      if (p.t === 'type') { if (p.arg !== x || !iriOf.has(p.typeId) || !isClassId(p.typeId)) return null; out.push(iriOf.get(p.typeId)); continue }
+      const fi = info.get(p.factId)
+      if (!fi || p.args.filter(v => v === x).length !== 1) return null
+      const i = p.args.indexOf(x)
+      if (p.args.some((v, j) => j !== i && !bound.includes(v))) return null
+      if (fi.mode === 'unary') { out.push(fi.cls); continue }
+      if (fi.mode === 'property') {
+        const y = p.args[1 - i]
+        const player = fi.f.roles[1 - i].objectTypeId
+        const filler = y.typeId !== player && isClassId(y.typeId) ? iriOf.get(y.typeId) : undefined
+        if (y.typeId !== player && !filler) return null
+        out.push(some(along(fi, i), filler))
+        continue
+      }
+      // a reified fact: x is the value of its role i on some node of the class
+      out.push(some({ p: fi.rho[i], inv: true, data: false }, fi.cls))
+    }
+    return out
+  }
+  // a condition that is one binary from a to b, or a join of two through ∃y,
+  // as property expressions along the path, or null
+  function propertyPath(cond, a, b, vars, data) {
+    const step = (atom, from, to) => {
+      const fi = info.get(atom?.factId)
+      if (atom?.t !== 'fact' || fi?.mode !== 'property' || atom.args.length !== 2) return null
+      const i = atom.args.indexOf(from)
+      if (i < 0 || atom.args[1 - i] !== to || from === to) return null
+      return along(fi, i)
+    }
+    if (cond.t === 'fact') { const s = step(cond, a, b); return s && s.data === data ? [s] : null }
+    if (data || cond.t !== 'exists' || cond.vars.length !== 1 || cond.body.t !== 'and' || cond.body.args.length !== 2) return null
+    const y = cond.vars[0]
+    const [g, h] = cond.body.args
+    for (const [p, q] of [[g, h], [h, g]]) {
+      const s1 = step(p, a, y), s2 = step(q, y, b)
+      if (s1 && s2 && !s1.data && !s2.data) return [s1, s2]
+    }
+    return null
   }
 
   // ── constraints written from their formulas ───────────────────────────────
@@ -1132,7 +1276,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // links, the roots' disjointness and the link fact types of reified fact
   // types are structure, checked above without a constraint key; derivation
   // rules are stage 4.
-  function formulaConstraints() {
+  // the export's vocabulary, for writing formulas as SPARQL (formulaSparql.js)
+  function sparqlCtx() {
+    if (sparqlCtx.value) return sparqlCtx.value
     const XSD = 'http://www.w3.org/2001/XMLSchema#'
     const fullIri = (t) => t.startsWith(':') ? `<${base}${t.slice(1)}>` : t.startsWith('xsd:') ? `<${XSD}${t.slice(4)}>` : t
     const valueProps = new Map()
@@ -1157,6 +1303,128 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       fact: (id) => { const fi = info.get(id); return fi ? { ...fi, players: fi.f.roles.map(r => r.objectTypeId) } : null },
       below,
     }
+    sparqlCtx.value = ctx
+    return ctx
+  }
+  // ── the CONSTRUCT queries of the derivation rules (.derive.rq) ───────────
+  // One CONSTRUCT per derived element, from its rule's formula: the
+  // direction ∀x̄ (φ → D(x̄)) gives the template D(x̄) and the condition φ; a
+  // computed role's value is BIND from its term (y ≈ t), and a type derived
+  // through its reference values gets the IRI the data graph names it by.
+  // The queries are in the order their rules read each other; a rule that
+  // reads itself (positive self-reference) is run again until it adds
+  // nothing.
+  function deriveQueries() {
+    const ctx = sparqlCtx()
+    const out = []
+    const failed = []
+    const dataNs = `${base.replace(/#$/, '')}/data#`
+    const elements = derivedEls.filter(x => derivationEntries(x.id).length)
+    const reads = new Map()
+    const collect = (f, acc) => {
+      if (!f || typeof f !== 'object') return acc
+      if (f.t === 'fact') acc.add(String(f.factId).replace(/_il_\d+$/, ''))
+      if (f.t === 'type') acc.add(f.typeId)
+      for (const v of Object.values(f)) if (v && typeof v === 'object') Array.isArray(v) ? v.forEach(x => collect(x, acc)) : collect(v, acc)
+      return acc
+    }
+    // what a rule reads: the atoms of its condition (its formulas without the head)
+    const specs = new Map()
+    for (const x of elements) {
+      try { specs.set(x.id, constructSpec(x)) } catch (err) { if (!(err instanceof Unsupported)) throw err; specs.set(x.id, err) }
+      const sp = specs.get(x.id)
+      reads.set(x.id, collect(sp instanceof Error ? derivationEntries(x.id).map(e => e.formula) : [sp.cond, sp.binds.map(b => b.term)], new Set()))
+    }
+    // dependency order: what a rule reads first
+    const order = [], seen = new Set()
+    const visit = (x, stack = new Set()) => {
+      if (seen.has(x.id) || stack.has(x.id)) return
+      stack.add(x.id)
+      for (const y of elements) if (y.id !== x.id && reads.get(x.id).has(y.id)) visit(y, stack)
+      seen.add(x.id); order.push(x)
+    }
+    elements.forEach(x => visit(x))
+    for (const x of order) {
+      const name = otById.has(x.id) ? baseName(x) : factLabel(x)
+      try {
+        const spec = specs.get(x.id)
+        if (spec instanceof Error) throw spec
+        const q = constructQuery(spec, ctx)
+        const self = reads.get(x.id).has(x.id)
+        constructed.push(x.id)
+        out.push(`# ${x.derivation === 'derived' ? 'Fully derived' : 'Semi-derived'}: ${name}${self ? ' (reads itself: run it again until it adds nothing)' : ''}`, q, '')
+      } catch (err) {
+        if (!(err instanceof Unsupported)) throw err
+        failed.push(`${name} (${err.message})`)
+      }
+    }
+    for (const f of failed) listed('noConstruct', f)
+    if (!out.length) return null
+    return [
+      `# ${modelName}: the derivation rules as SPARQL CONSTRUCT queries, written by FreeFBM.`,
+      '#',
+      '# A valid graph holds the facts of derived elements. Run these queries in order on a',
+      '# graph that leaves them out, each on the graph and the results of the ones before it,',
+      '# and add what they construct; the shapes then check the whole graph. Facts of reified',
+      '# fact types are constructed as blank nodes.',
+      '',
+      ...[...SPARQL_PREFIXES].map(([p, i]) => `PREFIX ${p}: <${i}>`),
+      `PREFIX : <${base}>`,
+      `PREFIX data: <${dataNs}>`,
+      '',
+      ...out,
+    ].join('\n')
+
+    // the CONSTRUCT of one element, from its rule's entries
+    function constructSpec(x) {
+      const es = derivationEntries(x.id)
+      const f = es[0].formula
+      if (f.t !== 'forall') throw new Unsupported('a rule that is not ∀x̄ (… ↔ …)')
+      let cond, head
+      if (f.body.t === 'iff') [head, cond] = [f.body.left, f.body.right]
+      else if (f.body.t === 'implies') [cond, head] = [f.body.left, f.body.right]
+      else [cond, head] = [null, f.body]
+      const vars = [...f.vars]
+      const binds = [], mint = []
+      let atoms = []
+      const take = (g) => {
+        if (g.t === 'and') { g.args.forEach(take); return }
+        if (g.t === 'fact' || g.t === 'type') { atoms.push(g); return }
+        if (g.t === 'vcmp' && g.op === '≈' && g.left?.typeId && !g.left.t) { binds.push({ v: g.left, term: g.right }); return }
+        if (g.t === 'true') return
+        throw new Unsupported(`a rule whose head is ${g.t}`)
+      }
+      if (head.t === 'exists') {
+        take(head.body)
+        const ys = head.vars
+        // a type derived through its reference values: ∃e ident(e, ā)
+        if (otById.has(x.id) && ys.length === 1 && isClassId(ys[0].typeId) && !binds.length) {
+          const e = ys[0]
+          const ref = referenceParts(x.id, state) ?? []
+          if (ref.some(p => !isValueId(p.typeId))) throw new Unsupported('a composite reference scheme with an entity part')
+          const parts = ref.map(p => atoms.find(a => a.t === 'fact' && a.factId === p.factId)?.args[p.roleIndex])
+          if (!parts.length || parts.some(v => !v)) throw new Unsupported('a reference scheme the export cannot name nodes by')
+          mint.push({ v: e, ns: dataNs, local: iriOf.get(x.id).slice(1), parts })
+          atoms.push({ t: 'type', typeId: x.id, arg: e })
+        } else {
+          // computed roles: their terms from this formula, else from the rule's other direction
+          for (const y of ys) {
+            if (binds.some(b => b.v === y)) continue
+            const other = es.slice(1).map(e => e.formula).find(Boolean)
+            const found = []
+            const look = (g) => { if (!g || typeof g !== 'object') return; if (g.t === 'vcmp' && g.op === '≈' && g.left === y) found.push(g.right); else for (const v of Object.values(g)) if (v && typeof v === 'object') Array.isArray(v) ? v.forEach(look) : look(v) }
+            look(other)
+            if (!found.length) throw new Unsupported('a computed role whose term the formula does not give')
+            binds.push({ v: y, term: found[0] })
+          }
+        }
+      } else take(head)
+      return { vars, cond, head: atoms, binds, mint }
+    }
+  }
+
+  function formulaConstraints() {
+    const ctx = sparqlCtx()
     const formal = formalOf()
     if (!formal) return
     const inSchema = new Set([...allOts, ...allFacts, ...constraints, ...allSubtypes].map(x => x.id))
@@ -1166,28 +1434,50 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const owner = e.elementId ?? String(e.key).split(':')[0]
       if (!inSchema.has(owner) || subtypeIds.has(owner)) continue
       if (checked.has(e.key) || skipKeys.has(e.key)) continue
-      if (/^disj:|:il(:|$)|:possible:|:derivation(:|$)/.test(e.key)) continue
+      if (/^disj:|:il(:|$)|:possible:/.test(e.key)) continue
+      const derivation = /:derivation(:\d+)?$/.test(e.key)
       const what = `${e.kind}${e.subject ? `: ${e.subject}` : ''}`
       if (!e.formula) { if (!/^Spans every role/.test(e.note ?? '')) listed('notChecked', `${what} (${(e.note ?? 'no formula').replace(/\.$/, '')})`); continue }
-      let queries
-      try { queries = formulaShapes(e.formula, ctx) } catch (err) {
+      // a derivation rule ∀x̄ (D ↔ φ) as its two directions, each a shape of
+      // its own: every derived fact is in the graph (φ → D), and every one
+      // in the graph is derived (D → φ)
+      const parts = derivation ? derivationParts(e.formula) : [{ formula: e.formula, tag: null }]
+      let written
+      try { written = parts.map(p => ({ ...p, queries: formulaShapes(p.formula, ctx) })) } catch (err) {
         if (!(err instanceof Unsupported)) throw err
         listed('notChecked', `${what} (${err.message})`)
         continue
       }
       const deontic = e.formula.t === 'obligatory'
       if (deontic) listed('deontic', what)
-      const stem = shapeName(e.kind)
+      if (derivation) listed('derivationShapes', e.subject || what)
       const con = constraints.find(c => c.id === owner)
       // the message: the constraint's sentence, when the caller can verbalise
       const said = said_(e)
-      const focus = [...new Set(queries.map(q => q.focus))]
-      // one shape per focus, so that each query runs on its own targets
-      for (const fo of focus) {
-        sh.formulaShape({ name: `${stem}${focus.length > 1 ? `_${focus.indexOf(fo) + 1}` : ''}`, focus: fo, queries: queries.filter(q => q.focus === fo),
-          checks: [e.key], deontic, meta: con ? shMeta(con) : null, why: what, message: said ?? `${what}${deontic ? ' (deontic)' : ''}` })
+      for (const { queries, tag } of written) {
+        const stem = shapeName(tag ? `${e.kind.replace(/,.*$/, '')} ${tag}` : e.kind)
+        const focus = [...new Set(queries.map(q => q.focus))]
+        const message = (said ?? `${what}${deontic ? ' (deontic)' : ''}`) + (tag ? ` (${TAG_TEXT[tag]})` : '')
+        // one shape per focus, so that each query runs on its own targets
+        for (const fo of focus) {
+          sh.formulaShape({ name: `${stem}${focus.length > 1 ? `_${focus.indexOf(fo) + 1}` : ''}`, focus: fo, queries: queries.filter(q => q.focus === fo),
+            checks: [e.key], deontic, meta: con ? shMeta(con) : null, why: tag ? `${what} (${TAG_TEXT[tag]})` : what, message })
+        }
       }
     }
+  }
+  // the directions of a derivation rule's formula: ∀x̄ (L ↔ R) as
+  // ∀x̄ (R → L) (missing) and ∀x̄ (L → R) (extra); a rule with computed roles
+  // or a semi-derived one is already one implication
+  function derivationParts(formula) {
+    if (formula.t === 'forall' && formula.body?.t === 'iff') {
+      const { left, right } = formula.body
+      return [
+        { formula: { ...formula, body: { t: 'implies', left: right, right: left } }, tag: 'missing' },
+        { formula: { ...formula, body: { t: 'implies', left, right } }, tag: 'extra' },
+      ]
+    }
+    return [{ formula, tag: null }]
   }
 
   // ── readings ──────────────────────────────────────────────────────────────

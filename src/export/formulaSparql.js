@@ -79,7 +79,9 @@ const PREDS = {
 // Turtle long string, which is delimited by """).
 const sparqlString = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`
 
-export function formulaShapes(formula, ctx) {
+// The pieces of SPARQL that formulas are written with, over the export's
+// vocabulary (ctx, above).
+function writer(ctx) {
   let n = 0
   const fresh = (stem = 'v') => `?${stem}${++n}`
   const full = ctx.full
@@ -280,6 +282,11 @@ export function formulaShapes(formula, ctx) {
     return `EXISTS { ${s} (${path})${f.star ? '*' : '+'} ${t} . }`
   }
 
+  return { fresh, full, term, factPattern, typePattern, playerAt, typesOf, flatten, bind, withVars, cond, neg, paren }
+}
+
+export function formulaShapes(formula, ctx) {
+  const { fresh, bind, withVars, cond, neg } = writer(ctx)
   // ── the queries ───────────────────────────────────────────────────────────
   let top = formula.t === 'obligatory' ? formula.arg : formula
   const conjuncts = top.t === 'and' ? top.args : [top]
@@ -336,4 +343,59 @@ function closesAtEnd(s) {
     else if (ch === ')' || ch === '}') { depth--; if (depth === 0 && opened) return i === s.length - 1 }
   }
   return false
+}
+
+// A derivation rule as a SPARQL CONSTRUCT query (the export's .derive.rq
+// file): spec = { vars, cond, head, binds, mint }. The query's WHERE binds
+// vars (the rule's variables, bound by the positive atoms of cond, else by
+// their types) and meets cond; binds gives computed values (y ≈ t of a
+// computed role: BIND (t AS ?y), typed as the role's value type), mint the
+// nodes of a type derived through its reference values ({ v, ns, local,
+// parts }: the IRI the data graph names it by, ns + local + '_' + the
+// values, percent-encoded, joined by full stops). The template is the head's
+// atoms; a reified fact gets a blank node per solution.
+export function constructQuery(spec, ctx) {
+  const w = writer(ctx)
+  const env = new Map()
+  const vars = [...spec.vars]
+  for (const v of vars) env.set(v, w.fresh())
+  const parts = []
+  if (spec.cond) w.flatten(spec.cond, env, vars, parts)
+  const computed = new Set([...(spec.binds ?? []).map(b => b.v), ...(spec.mint ?? []).map(m => m.v)])
+  for (const v of computed) if (!env.has(v)) env.set(v, w.fresh())
+  const atoms = parts.filter(p => p.t === 'fact' || p.t === 'type')
+  const rest = parts.filter(p => !(p.t === 'fact' || p.t === 'type'))
+  const lines = atoms.map(a => a.t === 'fact' ? w.factPattern(a, env) : w.typePattern(a.typeId, env.get(a.arg)))
+  for (const v of vars) {
+    if (computed.has(v)) continue
+    for (const t of w.typesOf(v)) {
+      const said = atoms.some(a => a.t === 'type' ? a.arg === v && ctx.below(a.typeId, t)
+        : a.args.some((x, i) => x === v && ctx.below(w.playerAt(a, i), t)))
+      if (!said) lines.push(w.typePattern(t, env.get(v)))
+    }
+  }
+  if (rest.length) lines.push(`FILTER (${rest.map(r => w.cond(r, env)).join(' && ')})`)
+  for (const b of spec.binds ?? []) {
+    const dt = ctx.datatype(b.v.typeId)
+    const t = w.term(b.term, env, dt)
+    lines.push(`BIND (${dt && dt !== 'xsd:string' ? `STRDT(STR(${t}), ${ctx.full(dt)})` : `STR(${t})`} AS ${env.get(b.v)})`)
+  }
+  const enc = (x) => `REPLACE(ENCODE_FOR_URI(STR(${x})), '[.]', '%2E')`
+  for (const m of spec.mint ?? []) {
+    const vals = m.parts.map(p => env.get(p) ?? no('a reference value the rule does not bind'))
+    lines.push(`BIND (IRI(CONCAT('${m.ns}${m.local}_', ${vals.map(enc).join(", '.', ")})) AS ${env.get(m.v)})`)
+  }
+  // a reified fact is a new node only when no node states it yet (one node per fact)
+  for (const a of spec.head) {
+    if (a.t !== 'fact' || ctx.fact(a.factId)?.mode !== 'reified') continue
+    lines.push(`FILTER NOT EXISTS { ${w.factPattern(a, env)} }`)
+  }
+  // the template: the head's atoms, a reified fact as a blank node with its type
+  const template = spec.head.map(a => {
+    if (a.t === 'type') return `${env.get(a.arg)} a ${ctx.full(ctx.classOf(a.typeId) ?? no('a derived type that is not a class'))} .`
+    const fi = ctx.fact(a.factId) ?? no('a fact type that is not exported')
+    const text = w.factPattern(a, env).replace(/\?(r\d+)\b/g, '_:$1')
+    return fi.mode === 'reified' ? `${text.split(' ')[0]} a ${ctx.full(fi.cls)} . ${text}` : text
+  })
+  return `CONSTRUCT {\n  ${template.join('\n  ')}\n} WHERE {\n  ${lines.join('\n  ')}\n}`
 }

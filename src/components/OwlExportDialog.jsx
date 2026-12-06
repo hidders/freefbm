@@ -43,10 +43,10 @@ function Dialog({ schemaId, name }) {
     catch (err) { alert(`The export failed.${err?.message ? `\n${err.message}` : ''}`); return }
     const api = window.electronAPI
     if (!api?.saveOwl) return
-    const saved = await api.saveOwl({ defaultPath: `${name.replace(/[^\p{L}\p{N}_ -]+/gu, '_')}.ttl`, content: result.ttl, shapes: result.shacl, data: withData ? result.data : null })
+    const saved = await api.saveOwl({ defaultPath: `${name.replace(/[^\p{L}\p{N}_ -]+/gu, '_')}.ttl`, content: result.ttl, shapes: result.shacl, data: withData ? result.data : null, derive: result.derive ?? null })
     if (saved) {
       const file = (x) => x.split(/[\\/]/).pop()
-      const files = [saved.path, saved.shapesPath, saved.dataPath].filter(Boolean).map(file)
+      const files = [saved.path, saved.shapesPath, saved.dataPath, saved.derivePath].filter(Boolean).map(file)
       s.setImportLog({ kind: 'export', source: `${files.slice(0, -1).join(', ')} and ${files[files.length - 1]}`, entries: result.report })
     }
   }
@@ -63,7 +63,8 @@ function Dialog({ schemaId, name }) {
           <p style={text}>
             Writes two Turtle files (three with the sample population): the ontology (<code>{name}.ttl</code>), which says what the terms mean, and the
             shapes (<code>{name}.shacl.ttl</code>). A data graph is valid for the schema when it conforms to the shapes,
-            read as it is: every instance states all its types, and no OWL inference is applied first.
+            read as it is: every instance states all its types, the facts of derived elements included, and no OWL inference is applied first.
+            When the schema has derivation rules, <code>{name}.derive.rq</code> holds them as SPARQL CONSTRUCT queries that add those facts.
           </p>
         </div>
         <div style={{ padding: '10px 14px' }}>

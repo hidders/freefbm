@@ -415,7 +415,7 @@ ipcMain.handle('dialog:saveOrm', async (event, { defaultPath, content }) => {
 
 // OWL 2 ontologies in Turtle written from an ORM2 schema (src/export/owl.js).
 // The OWL ontology, and its SHACL shapes beside it as <name>.shacl.ttl.
-ipcMain.handle('dialog:saveOwl', async (event, { defaultPath, content, shapes, data }) => {
+ipcMain.handle('dialog:saveOwl', async (event, { defaultPath, content, shapes, data, derive }) => {
   const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
     defaultPath: defaultPath || 'model.ttl', filters: [{ name: 'Turtle (OWL 2 ontology)', extensions: ['ttl'] }],
   })
@@ -431,7 +431,12 @@ ipcMain.handle('dialog:saveOwl', async (event, { defaultPath, content, shapes, d
     dataPath = filePath.replace(/(\.shacl|\.data)?\.ttl$/i, '') + '.data.ttl'
     fs.writeFileSync(dataPath, data, 'utf-8')
   }
-  return { path: filePath, shapesPath, dataPath }
+  let derivePath = null
+  if (derive != null) {
+    derivePath = filePath.replace(/(\.shacl|\.data)?\.ttl$/i, '') + '.derive.rq'
+    fs.writeFileSync(derivePath, derive, 'utf-8')
+  }
+  return { path: filePath, shapesPath, dataPath, derivePath }
 })
 
 // SQL scripts: DDL read into, or written from, a relational schema.
