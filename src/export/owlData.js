@@ -177,3 +177,148 @@ export function writePopulationGraph(ctx, data) {
     (m, l) => /^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$/.test(l) && !l.includes('%') ? `data:${l}` : m)
   return { ttl: [...head, ...out.map(short)].join('\n') + '\n', notes, triples: triples.size, used }
 }
+
+// ── reading a data graph back ───────────────────────────────────────────────
+// readPopulationGraph(ctx, quads) inverts writePopulationGraph: ctx is the
+// export's graphContext for the schema (exportOwl(…).graphContext), quads a
+// parsed data graph that names things the same way. It gives the population in the
+// store's form ({ populations, factPopulations, subtypeMappings,
+// nestedEntityMappings }) and notes. Each instance's cell is read from its
+// identifying facts (a value, or the list of its identifier's parts), an
+// objectified fact type's instance without an identifier of its own is its
+// tuple, and values are their lexical forms. Fully derived elements are left
+// out: FreeFBM derives them.
+export function readPopulationGraph(ctx, quads) {
+  const { base, iriOf, info, isClassId, otById, allSubtypes, identification } = ctx
+  const full = (t) => t == null ? null : t.startsWith(':') ? base + t.slice(1) : t.replace(/^<|>$/g, '')
+  const sp = new Map(), po = new Map(), typed = new Map()
+  const k = (t) => t.termType === 'Literal' ? `"${t.value}"` : t.value
+  const push = (m, key, v) => { if (!m.has(key)) m.set(key, []); m.get(key).push(v) }
+  const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
+  for (const q of quads) {
+    push(sp, `${k(q.subject)} ${q.predicate.value}`, q.object)
+    push(po, `${q.predicate.value} ${k(q.object)}`, q.subject)
+    if (q.predicate.value === RDF_TYPE) push(typed, q.object.value, q.subject)
+  }
+  const objects = (s, p) => sp.get(`${k(s)} ${p}`) ?? []
+  const subjects = (p, o) => po.get(`${p} ${k(o)}`) ?? []
+  const notes = []
+  const populations = {}, factPopulations = {}, subtypeMappings = {}, nestedEntityMappings = {}
+  const addCell = (typeId, cell) => {
+    const list = (populations[typeId] ??= [])
+    if (!list.some(c => JSON.stringify(c) === JSON.stringify(cell))) list.push(cell)
+  }
+  const derived = (x) => x?.derivation === 'derived'
+  const idOf = new Map(identification.map(x => [x.typeId, x]))
+  const inheritsFrom = (typeId) => allSubtypes.find(e => e.subId === typeId && e.inheritsPreferredIdentifier !== false)?.superId ?? null
+
+  // the value at role r of the fact (of the identifying part p) about node
+  const along = (node, p, r) => {
+    const fi = info.get(p.factId)
+    if (!fi) return null
+    if (fi.mode === 'property') {
+      if (p.entityRole === fi.subj) return objects(node, full(fi.p))[0] ?? null
+      return subjects(full(fi.p), node)[0] ?? null
+    }
+    if (fi.mode === 'reified') {
+      const fact = subjects(full(fi.rho[p.entityRole]), node)[0]
+      return fact ? objects(fact, full(fi.rho[r]))[0] ?? null : null
+    }
+    return null
+  }
+  const memo = new Map()
+  let unreadable = 0
+  const cellOf = (t, typeId, seen = new Set()) => {
+    if (!t) return null
+    if (t.termType === 'Literal') {
+      if (typeId && !isClassId(typeId)) addCell(typeId, t.value)
+      return t.value
+    }
+    const key = `${typeId}|${t.value}`
+    if (memo.has(key)) return memo.get(key)
+    let cell = null
+    const scheme = idOf.get(typeId)
+    if (scheme) {
+      const values = []
+      for (const p of scheme.parts) {
+        const f = info.get(p.factId)?.f
+        for (const r of p.roles) values.push(cellOf(along(t, p, r), f?.roles[r]?.objectTypeId))
+      }
+      cell = scheme.parts.length === 1 && scheme.parts[0].roles.length === 1 ? values[0] : values
+      if (values.some(v => v == null)) cell = null
+    } else if (info.get(typeId)?.mode === 'reified') {
+      const fi = info.get(typeId)
+      cell = fi.f.roles.map((r, i) => cellOf(objects(t, full(fi.rho[i]))[0], r.objectTypeId))
+      if (cell.some(v => v == null)) cell = null
+    } else if (!seen.has(typeId) && inheritsFrom(typeId)) {
+      seen.add(typeId)
+      cell = cellOf(t, inheritsFrom(typeId), seen)
+    }
+    if (cell == null) unreadable++
+    memo.set(key, cell)
+    return cell
+  }
+
+  // entity types: every node that states the type
+  for (const [typeId, o] of otById) {
+    if (o.kind !== 'entity' || derived(o)) continue
+    const cls = full(iriOf.get(typeId))
+    for (const node of typed.get(cls) ?? []) { const c = cellOf(node, typeId); if (c != null) addCell(typeId, c) }
+  }
+  // facts
+  const factNodes = new Map()   // objectified fact type → the nodes of its facts, in order
+  const identifying = new Set(identification.flatMap(x => x.parts.map(p => p.factId)))
+  for (const fi of info.values()) {
+    const f = fi.f
+    if (derived(f)) continue
+    const tuples = []
+    const player = (i) => f.roles[i].objectTypeId
+    if (fi.mode === 'property') {
+      if (identifying.has(f.id)) {
+        // not stored as tuples, but their values are in the value types
+        for (const q of quads) if (q.predicate.value === full(fi.p)) { cellOf(q.subject, player(fi.subj)); cellOf(q.object, player(fi.obj)) }
+        continue
+      }
+      for (const q of quads) {
+        if (q.predicate.value !== full(fi.p)) continue
+        const tuple = []
+        tuple[fi.subj] = cellOf(q.subject, player(fi.subj))
+        tuple[fi.obj] = cellOf(q.object, player(fi.obj))
+        if (tuple.every(c => c != null)) tuples.push(tuple)
+      }
+    } else if (fi.mode === 'unary') {
+      for (const node of typed.get(full(fi.cls)) ?? []) { const c = cellOf(node, player(0)); if (c != null) tuples.push([c]) }
+    } else if (fi.mode === 'reified') {
+      const nested = []
+      for (const node of typed.get(full(fi.cls)) ?? []) {
+        const tuple = f.roles.map((_, i) => cellOf(objects(node, full(fi.rho[i]))[0], player(i)))
+        if (tuple.some(c => c == null)) continue
+        tuples.push(tuple)
+        if (fi.objectified) { if (!factNodes.has(f.id)) factNodes.set(f.id, []); factNodes.get(f.id).push(node) }
+        if (fi.objectified && idOf.has(f.id)) nested.push(cellOf(node, f.id))
+      }
+      if (nested.length) nestedEntityMappings[f.id] = nested
+    }
+    if (identifying.has(f.id)) continue
+    factPopulations[f.id] = tuples
+  }
+  // subtypes with an identifier of their own: the supertype instance of each
+  // (in the order of the subtype's instances: its population, or an
+  // objectified fact type's facts)
+  for (const st of allSubtypes) {
+    if (st.inheritsPreferredIdentifier !== false) continue
+    let nodes
+    if (otById.has(st.subId)) {
+      if (!populations[st.subId]) continue
+      const cls = full(iriOf.get(st.subId))
+      nodes = populations[st.subId].map(cell => (typed.get(cls) ?? []).find(n => JSON.stringify(cellOf(n, st.subId)) === JSON.stringify(cell)))
+    } else if (factNodes.has(st.subId)) nodes = factNodes.get(st.subId)
+    else continue
+    subtypeMappings[st.id] = nodes.map(node => {
+      const sup = node ? cellOf(node, st.superId) : null
+      return sup == null ? null : Array.isArray(sup) ? sup : [sup]
+    })
+  }
+  if (unreadable) notes.push(`${unreadable} node${unreadable === 1 ? '' : 's'} of the data graph could not be read as instances (no identifying facts).`)
+  return { populations, factPopulations, subtypeMappings, nestedEntityMappings, notes }
+}

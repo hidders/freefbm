@@ -230,6 +230,7 @@ function buildMenu(win) {
         { type: 'separator' },
         { label: 'Import NORMA .orm…', click: send('menu:importNorma') },
         { label: 'Export NORMA .orm…', click: send('menu:exportNorma') },
+        { label: 'Import OWL ontology and SHACL shapes…', click: send('menu:importOwl') },
         { label: 'Export OWL ontology and SHACL shapes…', click: send('menu:exportOwl') },
         { type: 'separator' },
         { label: 'Import SQL DDL (PostgreSQL, Oracle, SQL Server, MySQL or SQLite)…', click: send('menu:importSql') },
@@ -385,7 +386,7 @@ ipcMain.handle('dialog:saveFile', async (event, { path: knownPath, defaultPath, 
   }
   const { canceled, filePath } = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
     // Offer .ffbm even when the model was opened from a legacy .orm2/.json file
-    defaultPath: (defaultPath || 'model.ffbm').replace(/\.(orm2|json|orm)$/i, '.ffbm'),
+    defaultPath: (defaultPath || 'model.ffbm').replace(/\.(orm2|json|orm|ttl)$/i, '.ffbm'),
     filters: [{ name: 'FreeFBM Model', extensions: ['ffbm'] }],
   })
   if (canceled || !filePath) return null
@@ -411,6 +412,22 @@ ipcMain.handle('dialog:saveOrm', async (event, { defaultPath, content }) => {
   if (canceled || !filePath) return null
   fs.writeFileSync(filePath, content, 'utf-8')
   return filePath
+})
+
+// File › Import OWL ontology and SHACL shapes…: an ontology in Turtle (any of
+// <name>.ttl, <name>.shacl.ttl or <name>.data.ttl may be picked), with its
+// shapes and data graph beside it when they are there (src/import/owl.js).
+ipcMain.handle('dialog:openOwl', async (event) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+    filters: [{ name: 'Turtle (OWL 2 ontology)', extensions: ['ttl'] }],
+    properties: ['openFile'],
+  })
+  if (canceled || !filePaths.length) return null
+  const stem = filePaths[0].replace(/(\.shacl|\.data)?\.ttl$/i, '')
+  const read = (p) => fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : null
+  const ontology = `${stem}.ttl`
+  if (!fs.existsSync(ontology)) return { error: `There is no ontology ${ontology.split(/[\\/]/).pop()} beside the file picked.` }
+  return { path: ontology, content: read(ontology), shapes: read(`${stem}.shacl.ttl`), data: read(`${stem}.data.ttl`) }
 })
 
 // OWL 2 ontologies in Turtle written from an ORM2 schema (src/export/owl.js).

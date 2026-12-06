@@ -3,8 +3,10 @@
 // ids), so it can be evaluated (closedFormula), rewritten like mapping rules
 // or kept as a formula constraint. Throws on parts with no rule form.
 
-export function formulaToRule(f) {
-  const ids = new Map()
+// names: variables (formula objects) that get given ids, e.g. a derivation
+// rule's subject or role variables.
+export function formulaToRule(f, names = null) {
+  const ids = new Map(names ?? [])
   const vid = (x) => { if (!x) return null; if (!ids.has(x)) ids.set(x, `c${ids.size + 1}`); return ids.get(x) }
   const decl = (x) => ({ id: vid(x), typeId: x.typeId })
   const term = (t) => {

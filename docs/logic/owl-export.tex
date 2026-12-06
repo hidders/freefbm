@@ -1327,6 +1327,57 @@ no mother named), the population breaks a constraint, which population
 validation reports as usual. That is the closed reading working as
 intended, and the import log's notice explains it.
 
+\subsection{FreeFBM's own files}
+\label{sec:roundtrip}
+
+For the files FreeFBM writes, the import is exact (stage~5a). The export
+adds what the tables above lose, all as annotations, which OWL and SHACL
+tools ignore:
+\begin{itemize}
+  \item $\iri{ffbm:id}$ on every element, subtype link, property
+    definition and constraint axiom (with or without metadata), so the
+    schema comes back with its own ids;
+  \item each reading as a template $\iri{ffbm:reading}$ \texttt{"\{0\} has
+    \{1\}"@en} in NORMA's notation (\texttt{\{i:case\}} for a slot with a
+    case), $\iri{ffbm:subjectRole}$ for a binary written from its second
+    role, $\iri{ffbm:datatype}$ and its parameters for each value type,
+    $\iri{ffbm:independent}$, $\iri{ffbm:ownIdentifier}$ on a subtype link
+    that does not pass on the identifier, and $\iri{ffbm:language}$ on the
+    ontology;
+  \item on every shape that checks a constraint, $\iri{ffbm:formula}$: the
+    constraint's \FBM\ formula in a text syntax whose names are the IRIs of
+    the ontology (\texttt{src/logic/formulaText.js}; Jan, 2026-12-06), so a
+    constraint written only in SPARQL comes back exactly.
+\end{itemize}
+The import reads the vocabulary back by Tables~\ref{tab:vocab}
+and~\ref{tab:constraints}, and each constraint from its formula: the
+formula is recognised as a graphical constraint where it has one's shape
+(\texttt{asGraphical}, with the shape's name telling an external frequency
+of at most one from a uniqueness constraint), and is otherwise a formula
+constraint; formulas of implicit entries (participation, the roots'
+disjointness, link fact types, ``exactly one'' of a preferred identifier)
+are not constraints of their own. Derivation rules come back from the
+formulas of $\iri{ffbm:derivation}$, inverting the entries the export
+wrote them from. A data graph given with the files is read by
+$\popOf$ through the export's own naming of nodes
+(\texttt{readPopulationGraph} in \texttt{src/export/owlData.js}).
+
+\begin{proposition}[checked]\label{prop:roundtrip}
+For the sample schema and its six variants, 31 random schemas of the
+Rmap property check and the ATOP model, $\Ont$, $\Sh$ and the data graph of
+$\mathit{imp}(\Ont(S), \Sh(S))$ with its population are those of $S$, line
+for line, but for the date in the header (\texttt{scripts/owl-roundtrip-check.mjs},
+which exports, imports and exports again, with the elements in the order of
+the ontology).
+\end{proposition}
+
+This is part~1 of Conjecture~\ref{conj:import} for these schemas, checked
+by comparing exports rather than schemas: what the export does not write
+(diagrams, model notes, colours of groups) is not read back. The import
+opens the schema as a new model, on one diagram laid out automatically,
+or on an empty one when the schema has more than 250 elements to draw,
+for the user to grow.
+
 \subsection{Guarantees}
 
 Call $\Phi$ the pairs $(\Ont, \Sh)$ in which every axiom of $\Ont$ is the
@@ -1447,7 +1498,9 @@ The plan, in the order of the workbench's other exports:
   \item \texttt{src/import/owl.js}: the import of
     Section~\ref{sec:import} for ontologies and shapes graphs (Turtle and
     RDF/XML through an RDF parser), the constraint-or-rule choice in an
-    import dialog, and import notes and the import log as for NORMA files.
+    import dialog, and import notes and the import log as for NORMA files
+    (stage~5a, FreeFBM's own files in Turtle, done:
+    Section~\ref{sec:roundtrip}; plain OWL, plain SHACL and RDF/XML next).
   \item A property-based check in the style of
     \texttt{rmap-property-check.mjs}: random schemas and legal and
     mutated populations, export, SHACL validation (pySHACL) against

@@ -93,7 +93,7 @@ test('report: derived types, value-type mandatory roles, dates', () => {
   assert.match(lines, /Mandatory roles of value types are in the shapes only[^\n]*PersonName/)
   // dates: rdfs:Literal in the ontology (OWL 2 DL), xsd:date in the shapes
   assert.match(lines, /outside the OWL 2 datatype map[^\n]*Date \(xsd:date\)/)
-  assert.match(ttl, /^:Date a rdfs:Datatype ;[\s\S]*?owl:equivalentClass rdfs:Literal \./m)
+  assert.match(ttl, /^:Date a rdfs:Datatype ;[\s\S]*?owl:equivalentClass rdfs:Literal ;\n    ffbm:datatype "abstract\/date"/m)
 })
 
 test('shapes: closed roots, counts, keys, datatypes, value-type mandatory roles', () => {
@@ -157,23 +157,23 @@ test('metadata: definitions, notes, custom properties, groups, constraint names'
   m.groups = [{ id: 'g1', name: 'People stuff', definition: 'All about people', note: '', colors: { fill: '#fff' }, members: ['P', 'f_name', 'xu', 'mc1'] }]
   const { ttl, shacl } = exportOwl(m, { name: 'Test' })
   // custom properties: annotation properties with their type, default and description
-  assert.match(ttl, /^:domainArea a owl:AnnotationProperty ;\n    rdfs:label "Domain area" ;\n    rdfs:comment "Where it belongs" ;\n    ffbm:category "Docs" ;\n    ffbm:valueType "string" ;\n    ffbm:default "General" \./m)
+  assert.match(ttl, /^:domainArea a owl:AnnotationProperty ;\n    rdfs:label "Domain area" ;\n    ffbm:id "[^"]+" ;\n    rdfs:comment "Where it belongs" ;\n    ffbm:category "Docs" ;\n    ffbm:valueType "string" ;\n    ffbm:default "General" \./m)
   assert.match(ttl, /^:reviewed a owl:AnnotationProperty ;[\s\S]*?rdfs:range xsd:boolean \./m)
   // values on an element, typed; dates as plain text (xsd:date is outside the OWL 2 datatype map)
   const person = ttl.match(/^:Person a owl:Class ;[\s\S]*?\.\n/m)?.[0] ?? ''
   assert.match(person, /rdfs:comment "A human being\." ;/)
   assert.match(person, /:domainArea "Customer data" ;\n    :weight "3\.5"\^\^xsd:decimal ;\n    :reviewed "true"\^\^xsd:boolean ;\n    :since "2026-01-02" ;\n    ffbm:inGroup :groupPeopleStuff \./)
   // a group: name and definition; colours left out
-  assert.match(ttl, /^:groupPeopleStuff rdfs:label "People stuff" ;\n    rdfs:comment "All about people" \./m)
+  assert.match(ttl, /^:groupPeopleStuff rdfs:label "People stuff" ;\n    ffbm:id "[^"]+" ;\n    rdfs:comment "All about people" \./m)
   assert.doesNotMatch(ttl, /#fff/)
   // a role of a reified fact type: its property carries the note
   assert.match(ttl, /skos:note "The employer\." \./)
   // constraints: annotations of their axioms (O_s and O_c)
-  assert.match(ttl, /owl:annotatedSource :Company ; owl:annotatedProperty owl:hasKey ; owl:annotatedTarget _:k\d+ ; ffbm:part "O_s" ; rdfs:label "UC_CompanyName" ; rdfs:comment "Names are unique\." \./)
-  assert.match(ttl, /owl:annotatedSource :Company ; owl:annotatedProperty rdfs:subClassOf ; owl:annotatedTarget (_:k\d+) ; rdfs:label "MC_Employer" ; ffbm:inGroup :groupPeopleStuff \./)
-  assert.match(ttl, /owl:annotatedSource :Person ; owl:annotatedProperty owl:hasKey ; owl:annotatedTarget _:k\d+ ; rdfs:label "AlternateKey" ; skos:note "Name and birth date\." ; :domainArea "Key" ; ffbm:inGroup :groupPeopleStuff \./)
+  assert.match(ttl, /owl:annotatedSource :Company ; owl:annotatedProperty owl:hasKey ; owl:annotatedTarget _:k\d+ ; ffbm:part "O_s" ; ffbm:id "[^"]+" ; rdfs:label "UC_CompanyName" ; rdfs:comment "Names are unique\." \./)
+  assert.match(ttl, /owl:annotatedSource :Company ; owl:annotatedProperty rdfs:subClassOf ; owl:annotatedTarget (_:k\d+) ; ffbm:id "[^"]+" ; rdfs:label "MC_Employer" ; ffbm:inGroup :groupPeopleStuff \./)
+  assert.match(ttl, /owl:annotatedSource :Person ; owl:annotatedProperty owl:hasKey ; owl:annotatedTarget _:k\d+ ; ffbm:id "[^"]+" ; rdfs:label "AlternateKey" ; skos:note "Name and birth date\." ; :domainArea "Key" ; ffbm:inGroup :groupPeopleStuff \./)
   // the labelled restriction the annotation names
-  const target = ttl.match(/rdfs:subClassOf ; owl:annotatedTarget (_:k\d+) ; rdfs:label "MC_Employer"/)[1]
+  const target = ttl.match(/rdfs:subClassOf ; owl:annotatedTarget (_:k\d+) ; ffbm:id "mc1" ; rdfs:label "MC_Employer"/)[1]
   assert.match(ttl, new RegExp(`^${target} a owl:Restriction ; owl:onProperty \\[ owl:inverseOf :personWorksForCompanyInYearCompany \\] ; owl:someValuesFrom :PersonWorksForCompanyInYear \\.\\n:Company rdfs:subClassOf ${target} \\.`, 'm'))
   // shapes: names and descriptions
   assert.match(shacl, /sh:inversePath :personWorksForCompanyInYearCompany \] ; sh:minCount 1 ; sh:name "MC_Employer" ; ffbm:checks "[^"]+:mand:\d" \]/)

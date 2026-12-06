@@ -6,6 +6,7 @@
 
 import { useOrmStore } from '../store/ormStore'
 import { openModelFile } from '../import/openModelFile'
+import { openOwlFiles } from '../import/openOwlFiles'
 
 const api = () => (typeof window !== 'undefined' ? window.electronAPI : null)
 
@@ -47,6 +48,19 @@ export async function importNormaModel() {
   if (!result) return
   try { openModelFile(result) }
   catch (err) { alert(`Failed to import the NORMA model.${err?.message ? `\n${err.message}` : ''}`) }
+}
+
+// File › Import OWL ontology and SHACL shapes…: an ontology written by the
+// OWL export, with its shapes and data graph, becomes a new, unsaved model with
+// an import log (src/import/openOwlFiles.js).
+export async function importOwlModel() {
+  if (!api()?.openOwl) return
+  if (!confirmDiscard('import an OWL ontology')) return
+  const result = await api().openOwl()
+  if (!result) return
+  if (result.error) { alert(result.error); return }
+  try { openOwlFiles(result) }
+  catch (err) { alert(`Failed to import the ontology.${err?.message ? `\n${err.message}` : ''}`) }
 }
 
 // Resolves to true when the model was written.
