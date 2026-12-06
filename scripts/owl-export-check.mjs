@@ -9,8 +9,11 @@
 // shapes (it should conform when the population is legal), and with --robot
 // HermiT checks that the ontology is consistent with it (Proposition
 // prop:models of the design note: a valid graph is a model of the ontology).
-//   node scripts/owl-export-check.mjs [--out DIR] [--robot robot.jar] [--pyshacl] [--closed-graph] [--data] [--print] [file.ffbm|file.orm …]
-// Without files it exports the sample. ROBOT: https://robot.obolibrary.org
+//   node scripts/owl-export-check.mjs [--out DIR] [--robot robot.jar] [--pyshacl] [--closed-graph] [--data] [--print] [--variants] [file.ffbm|file.orm …]
+// Without files it exports the sample; with --variants also the sample's
+// variants of scripts/coverage-fixtures.mjs (ring kinds, exact constraints, …),
+// whose populations may break constraints (the ontology is then inconsistent
+// with them). ROBOT: https://robot.obolibrary.org
 // (java -jar robot.jar); its jar is not part of the repository.
 import { createServer } from 'vite'
 import fs from 'node:fs'
@@ -29,6 +32,7 @@ const print = flag('--print')
 const pyshacl = flag('--pyshacl')
 const closedGraph = flag('--closed-graph')
 const withData = flag('--data')
+const variants = flag('--variants')
 const files = args.length ? args : [path.join(root, 'src/data/sample.ffbm')]
 fs.mkdirSync(out, { recursive: true })
 
@@ -60,8 +64,13 @@ const { english } = await load('/src/verbalisation/languages/index.js')
 const sentence = (formula, ctx) => verbalise(formula, ctx, english).text
 
 let failed = 0
-for (const file of files) {
-  const text = fs.readFileSync(file, 'utf8')
+const sources = files.map(file => ({ file, text: fs.readFileSync(file, 'utf8') }))
+if (variants) {
+  const { VARIANTS } = await load('/scripts/coverage-fixtures.mjs')
+  const sample = fs.readFileSync(path.join(root, 'src/data/sample.ffbm'), 'utf8')
+  for (const v of VARIANTS) sources.push({ file: `sample-${v.name.replace(/[^\p{L}\p{N}]+/gu, '-')}.ffbm`, text: JSON.stringify(v.apply(JSON.parse(sample))) })
+}
+for (const { file, text } of sources) {
   if (/\.orm$/i.test(file)) {
     const { importNorma } = await load('/src/import/norma.js')
     useOrmStore.getState().loadModel(importNorma(text).data, null)
