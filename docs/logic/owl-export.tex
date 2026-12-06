@@ -676,6 +676,44 @@ has one range, so the population read from $G$ puts each value in the
 right type.
 \end{remark}
 
+\subsection{Metadata}
+\label{sec:metadata}
+
+What a schema says about its elements besides their meaning is written as
+annotations, which the Direct Semantics ignores, so they change neither
+$\Ont(S)$'s models nor validity (Jan, 2026-12-06):
+\begin{itemize}
+  \item names in every language of the model as \iri{rdfs:label} with a
+    language tag, readings as \iri{ffbm:reading}, definitions as
+    \iri{rdfs:comment} and notes as \iri{skos:note}, on the class,
+    datatype or property an element stands for;
+  \item each custom property definition as an annotation property, with
+    its description (\iri{rdfs:comment}), category, value type, choices
+    and default (\iri{ffbm:default}; an element without a value of its
+    own has the default); values are typed literals
+    (\iri{xsd:decimal}, \iri{xsd:boolean}), dates plain text, as
+    \iri{xsd:date} is outside the OWL~2 datatype map;
+  \item each group as an IRI with its name, definition, note and custom
+    properties, its members stating \iri{ffbm:inGroup}; its colours are
+    presentation and left out;
+  \item the metadata of a role of a fact type without a property per role
+    (a unary, a binary written as one property) as an anonymous individual
+    $\iri{ffbm:role}~[\iri{ffbm:roleNumber}~i;\ \iri{ffbm:player}~P;
+    \ldots]$ on the class or property; a role of a reified fact type has a
+    property of its own and carries its metadata there;
+  \item the name, definition, note, custom properties and groups of a
+    constraint and of a subtype link as annotations of the axioms written
+    for it (an \iri{owl:Axiom} with \iri{owl:annotatedSource},
+    \iri{owl:annotatedProperty} and \iri{owl:annotatedTarget}, the target
+    a labelled blank node when it is a class expression or a key list),
+    and in the shapes graph as \iri{sh:name} and \iri{sh:description} of
+    the property shapes that check it, or as \iri{rdfs:label} and
+    \iri{rdfs:comment} of its SPARQL constraint.
+\end{itemize}
+Diagrams, their layout and model notes are left out. The metadata of a
+constraint that is not exported yet (Table~\ref{tab:constraints}) goes
+with it.
+
 % ═════════════════════════════════════════════════════════════════════════════
 \section{Derived elements}
 \label{sec:derived}
