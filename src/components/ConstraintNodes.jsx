@@ -1405,7 +1405,7 @@ export default function ConstraintNodes({ onDragStart, mousePos, onContextMenu, 
 // A formula constraint (logic/formulaConstraint.js): like the other external
 // constraints a white circle, here with φ, and a pill (as for external
 // frequency) when it has a name to show; linked by dotted lines to the fact
-// types (nearest role) and object types its formula names. Double-click opens
+// types (the nearest role's box edge) and object types its formula names. Double-click opens
 // the formula in the rule editor.
 function FormulaBadge({ c, color, isSelected, factMap, otMap, store, onDragStart, onContextMenu, dim }) {
   const label = c.name ? `φ ${c.name}` : 'φ'
@@ -1416,10 +1416,13 @@ function FormulaBadge({ c, color, isSelected, factMap, otMap, store, onDragStart
     const f = factMap[id]
     if (!f) continue
     let best = null
+    // the nearest role, its connector ending at the edge of its box (or of
+    // the object type box of a fact type drawn as one), as for the other
+    // external constraints
     f.roles.forEach((_, i) => {
-      const p = roleCenter(f, i)
+      const p = roleAnchor(f, i, c.x, c.y)
       const d = (p.x - c.x) ** 2 + (p.y - c.y) ** 2
-      if (!best || d < best.d) best = { ...p, d }
+      if (!best || d < best.d) best = { x: p.x, y: p.y, d }
     })
     if (best) links.push({ key: `f:${id}`, x: best.x, y: best.y })
   }
