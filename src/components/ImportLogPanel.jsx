@@ -29,6 +29,11 @@ export default function ImportLogPanel() {
         {log.entries.map((e, i) => (
           <li key={i} style={{ marginBottom: 4, listStyle: e.level === 'warn' ? '"⚠  "' : 'disc' }}>
             {e.text}
+            {e.action?.run === 'browserReady' && <>
+              {' '}<button onClick={() => useOrmStore.getState().showBrowserReady()}
+                style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', font: 'inherit',
+                  color: 'var(--accent)', textDecoration: 'underline' }}>{e.action.label}</button>
+            </>}
           </li>
         ))}
       </ul>

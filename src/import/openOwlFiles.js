@@ -65,7 +65,7 @@ export function openOwlFiles({ path, content, shapes = null, data = null }, { im
   } else if (n && c > MAX_CONSTRAINTS_LAID_OUT) {
     // the types and fact types fit, but placing every constraint would take minutes
     s.applyDiagramLayout(diagram.id, { diagram: { ...diagram, constraintOccurrences: [] } })
-    log.push({ level: 'note', text: `The schema has ${c} external constraints, too many to place on the diagram: it shows the types, fact types and subtype links without them. The constraints are in the schema (Browser, Constraints tab); add one to the diagram from the Browser.` })
+    log.push({ level: 'note', text: `The schema has ${c} external constraints, too many to place on the diagram: it shows the types, fact types and subtype links without them. The constraints are in the schema (Browser, Constraints tab): the Browser's ready filter lists them, with Add all ready to put them on the diagram.`, action: { label: 'Show ready elements', run: 'browserReady' } })
   }
   if (n && n <= MAX_LAID_OUT) {
     try {

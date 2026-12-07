@@ -11,6 +11,7 @@ import { nestedFactBounds } from '../components/FactTypeNode'
 import { factBox } from './layoutScore.js'
 import { roleCenter } from '../components/FactTypeNode'
 import { defaultFrequencyPos } from '../utils/frequencyPlacement.js'
+import { formulaElements } from '../logic/formulaConstraint.js'
 
 const MARGIN = 16
 const GAP = 46        // between the anchor and a unit's first shape, and inside a unit
@@ -369,6 +370,75 @@ export function placeErdUnits(boxes, before, plans) {
       out[id] = { x: Math.round(c.l), y: Math.round(c.t) }
       obstacles.push(c)
     })
+  }
+  return out
+}
+
+// ── many constraints at once ─────────────────────────────────────────────────
+
+// Add all ready (store.addReadyElements): each of the constraint occurrences
+// coccIds at a free spot near the middle of what it constrains, outward on
+// rings, without moving anything. Shapes and the constraints placed so far are
+// kept in a grid of cells, so hundreds of constraints take a moment (the cost
+// search of auto layout took minutes for Pizza's 566). Returns
+// { [constraintOccId]: { x, y } }.
+export function placeConstraintOccs(state, diagramId, coccIds) {
+  const diagram = state.diagrams.find(d => d.id === diagramId)
+  if (!diagram || !coccIds.length) return {}
+  const els = getDiagramElements({ ...state, activeDiagramId: diagramId })
+  const CELL = 64, R = 14
+  const grid = new Map()
+  const cellsOf = (b) => {
+    const out = []
+    for (let i = Math.floor((b.l - MARGIN) / CELL); i <= Math.floor((b.r + MARGIN) / CELL); i++)
+      for (let j = Math.floor((b.t - MARGIN) / CELL); j <= Math.floor((b.b + MARGIN) / CELL); j++) out.push(`${i},${j}`)
+    return out
+  }
+  const addObstacle = (b) => { for (const k of cellsOf(b)) { const l = grid.get(k); if (l) l.push(b); else grid.set(k, [b]) } }
+  const blocked = (b) => cellsOf(b).some(k => (grid.get(k) ?? []).some(o => overlaps(b, o)))
+  const centreOf = new Map()   // element id → centre of its first drawn occurrence
+  for (const o of els.objectTypes) {
+    const b = boxOfOt(o); addObstacle(b)
+    if (!centreOf.has(o.id)) centreOf.set(o.id, { x: (b.l + b.r) / 2, y: (b.t + b.b) / 2 })
+  }
+  for (const f of els.facts) {
+    const b = boxOfFact(f); addObstacle(b)
+    if (!centreOf.has(f.id)) centreOf.set(f.id, { x: (b.l + b.r) / 2, y: (b.t + b.b) / 2 })
+  }
+  const todo = new Set(coccIds)
+  for (const co of diagram.constraintOccurrences ?? [])
+    if (!todo.has(co.id)) addObstacle(rectAt(co.x, co.y, R * 2, R * 2))
+  const conById = new Map(state.constraints.map(c => [c.id, c]))
+  const stById = new Map(state.subtypes.map(st => [st.id, st]))
+  const out = {}
+  for (const co of diagram.constraintOccurrences ?? []) {
+    if (!todo.has(co.id)) continue
+    const c = conById.get(co.schemaConstraintId)
+    if (!c) continue
+    const ids = []
+    for (const seq of c.sequences ?? []) for (const m of seq) {
+      if (m.factId) ids.push(m.factId.split('_il_')[0])
+      if (m.subtypeId) { const st = stById.get(m.subtypeId); if (st) ids.push(st.subId, st.superId) }
+    }
+    for (const seq of c.roleSequences ?? []) for (const m of seq) if (m.factId) ids.push(m.factId.split('_il_')[0])
+    if (c.targetObjectTypeId) ids.push(c.targetObjectTypeId)
+    if (c.constraintType === 'formula') { const { facts, types } = formulaElements(c.rule); ids.push(...facts, ...types) }
+    const pts = [...new Set(ids)].map(id => centreOf.get(id)).filter(Boolean)
+    if (!pts.length) continue
+    const cx = pts.reduce((a, p) => a + p.x, 0) / pts.length
+    const cy = pts.reduce((a, p) => a + p.y, 0) / pts.length - (pts.length === 1 ? 50 : 0)
+    let free = null
+    for (let k = 0; k <= 40 && !free; k++) {
+      const n = k ? 8 * k : 1   // more spots on the rings further out
+      for (let i = 0; i < n && !free; i++) {
+        const a = (i / n) * 2 * Math.PI - Math.PI / 2
+        const p = { x: cx + k * 26 * Math.cos(a), y: cy + k * 26 * Math.sin(a) }
+        if (!blocked(rectAt(p.x, p.y, R * 2, R * 2))) free = p
+      }
+    }
+    free ??= { x: cx, y: cy }
+    out[co.id] = { x: Math.round(free.x), y: Math.round(free.y) }
+    addObstacle(rectAt(free.x, free.y, R * 2, R * 2))
   }
   return out
 }
