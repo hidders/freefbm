@@ -293,6 +293,25 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
 
   // ── class expressions of shapes ───────────────────────────────────────────
   class Skip extends Error {}
+  // a SPARQL constraint's query with the prefixes its sh:prefixes declare
+  // (sh:declare of those nodes and of the ontologies they owl:import)
+  function withPrefixes(c, select) {
+    if (!select) return select
+    const decl = new Map(), seen = new Set()
+    const visit = (n) => {
+      if (seen.has(n.value)) return
+      seen.add(n.value)
+      for (const d of g.objects(n, `${SH}declare`)) {
+        const p = g.value(d, `${SH}prefix`), ns = g.value(d, `${SH}namespace`)
+        if (p != null && ns && !decl.has(p)) decl.set(p, ns)
+      }
+      for (const i of g.objects(n, `${OWL}imports`)) visit(i)
+    }
+    for (const n of g.objects(c, `${SH}prefixes`)) visit(n)
+    const own = new Set([...select.matchAll(/\bPREFIX\s+([\w.-]*):/gi)].map(m => m[1]))
+    const head = [...decl].filter(([p]) => !own.has(p)).map(([p, ns]) => `PREFIX ${p}: <${ns}>`)
+    return head.length ? `${head.join('\n')}\n${select}` : select
+  }
   const pe = (pa) => pa.inv ? node([[`${OWL}inverseOf`, P(pa.p)]]) : P(pa.p)
   const restriction = (pa, pairs) => node([[TYPE, namedNode(`${OWL}Restriction`)], [`${OWL}onProperty`, pe(pa)], ...pairs])
   const intersect = (xs) => xs.length === 1 ? xs[0] : node([[`${OWL}intersectionOf`, list(xs)]])
@@ -311,6 +330,7 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
         case 'hasValue': case 'in': throw new Skip('a shape that names individuals (a nominal)')
         case 'nodeKind': case 'closed': case 'ignoredProperties': case 'message': case 'severity': case 'name': case 'description':
         case 'targetClass': case 'targetSubjectsOf': case 'targetObjectsOf': case 'targetNode': case 'deactivated': case 'sparql': case 'order': case 'group':
+        case 'prefixes': case 'select':
         case 'datatype': break
         default:
           if (LITERALISH.includes(k)) break
@@ -417,7 +437,7 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
     }
     // SPARQL constraints: keys become HasKey, the others are read later
     for (const c of sel) {
-      const select = g.value(c, `${SH}select`)
+      const select = withPrefixes(c, g.value(c, `${SH}select`))
       if (!select) { leaveOut('a SPARQL constraint without sh:select'); continue }
       const focusClass = targetClasses(s)[0]?.value ?? null
       const k = keyOf(select, focusClass)

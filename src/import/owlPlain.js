@@ -232,21 +232,44 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     if (p === `${OWL}disjointUnionOf` && named(q.subject)) for (const m of g.list(q.object)) if (named(m)) edge(m.value, q.subject.value)
   }
   // a union's type sits below the members' least common superclass; members
-  // under different root types can't share a supertype, so the first is used
-  const unionInstead = new Map()   // union key → the member used instead
+  // under different root types get a common supertype Thing below
+  const THING = 'thing:'
+  const nameOfKey = (k) => k === THING ? 'Thing' : k.startsWith('union:') ? unionMembers.get(k).map(local).map(n => pascal(words(n))).join('Or') : (labelOf(DataFactory.namedNode(k)) ?? local(k))
+  const up = (c, seen = new Set()) => { if (seen.has(c)) return seen; seen.add(c); for (const e of edges) { const [a, b] = e.split('\n'); if (a === c) up(b, seen) } return seen }
   for (const [k, ms] of unionMembers) {
-    const up = (c, seen = new Set()) => { if (seen.has(c)) return seen; seen.add(c); for (const e of edges) { const [a, b] = e.split('\n'); if (a === c) up(b, seen) } return seen }
     const anc = ms.map(m => up(m))
     const common = [...anc[0]].filter(a => anc.every(s => s.has(a)) && !ms.includes(a))
     const lowest = common.find(a => common.every(b => up(a).has(b)))
-    if (common.length || ms.every(m => [...up(m)].every(a => a === m))) {
-      for (const m of ms) edge(m, k)
-      if (lowest) edge(k, lowest)
-    } else {
-      classSet.delete(k)
-      unionInstead.set(k, ms[0])
-      warn(`The union of ${ms.map(local).join(', ')} spans several root types; ${local(ms[0])} is used instead.`)
-      elNote({ cls: ms[0] }, 'changed', `Used in place of the union of ${ms.map(local).join(', ')} as a domain or range: those classes have no common supertype, so the union is narrowed to this one.`)
+    for (const m of ms) edge(m, k)
+    if (lowest) edge(k, lowest)
+  }
+  // several root types: every OWL class is below owl:Thing, but an ORM2 type
+  // belongs to one hierarchy, so the roots of a class with superclasses in
+  // unrelated hierarchies (a union of such classes too) get the common
+  // supertype Thing
+  {
+    const reps0 = [...new Set([...classSet].map(find))]
+    const supsOf0 = (c) => [...edges].map(e => e.split('\n')).filter(([a]) => find(a) === c).map(([, b]) => find(b)).filter(b => b !== c)
+    const ancs = new Map()
+    const ancOf0 = (c) => { if (ancs.has(c)) return ancs.get(c); const out = new Set([c]); ancs.set(c, out); for (const s of supsOf0(c)) for (const a of ancOf0(s)) out.add(a); return out }
+    const isRoot = (c) => !supsOf0(c).length
+    const joined = new Map()   // root → representative of its group
+    const top = (r) => { while (joined.has(r) && joined.get(r) !== r) r = joined.get(r); return r }
+    const multi = []
+    for (const c of reps0) {
+      const roots = [...ancOf0(c)].filter(isRoot)
+      if (roots.length < 2) continue
+      multi.push([c, roots])
+      for (const r of roots.slice(1)) { const a = top(roots[0]), b = top(r); if (a !== b) joined.set(b, a) }
+    }
+    const roots = [...new Set(multi.flatMap(([, rs]) => rs))]
+    if (roots.length) {
+      classSet.add(THING)
+      for (const r of roots) edge(r, THING)
+      const list = (ks, n) => ks.slice(0, n).map(nameOfKey).join(', ') + (ks.length > n ? ` and ${ks.length - n} more` : '')
+      const shown = multi.slice(0, 3).map(([c, rs]) => `${nameOfKey(c)} is below ${list(rs, 3)}`).join('; ')
+      note(`${roots.length} root types get the common supertype Thing (${list(roots, 6)}), since ${multi.length === 1 ? 'a class is' : `${multi.length} classes are`} below several of them: ${shown}${multi.length > 3 ? '; …' : ''}.`)
+      elNote({ cls: THING }, 'changed', `Not a class of the ontology: the common supertype of ${list(roots, 10)}, which have subclasses in common (OWL puts every class below owl:Thing).`)
     }
   }
   // cycles: one type
@@ -290,7 +313,6 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   }
 
   // ── Thing, when something has no domain or range ─────────────────────────
-  const THING = 'thing:'
   const thingNeeded = () => { if (!supsOf.has(THING)) { elNote({ cls: THING }, 'changed', 'Not a class of the ontology: the type of what properties without a domain or range relate.'); reps.push(THING); supsOf.set(THING, []); ancestors.set(THING, new Set([THING])) } return THING }
   const individualTypes = (node) => [...new Set(g.objects(node, TYPE).filter(t => classSet.has(t.value)).map(t => find(t.value)))]
   const leastCommon = (types) => {
@@ -326,7 +348,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
       const pred = (end === 0) !== rev ? `${RDFS}domain` : `${RDFS}range`
       for (const t of g.objects(p, pred)) {
         if (named(t) && classSet.has(t.value)) stated.push(find(t.value))
-        else if (t.termType === 'BlankNode' && unionKey.has(t.value)) stated.push(find(unionInstead.get(unionKey.get(t.value)) ?? unionKey.get(t.value)))
+        else if (t.termType === 'BlankNode' && unionKey.has(t.value)) stated.push(find(unionKey.get(t.value)))
         else if (t.termType === 'BlankNode') complexEnds.push([rep, end, t])
       }
     }
@@ -356,7 +378,6 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     elNote({ prop: rep }, 'changed', `The ontology gives ${local(rep)} no ${end === 0 ? 'domain' : 'range'}: the entity type Thing is used.`)
     return thingNeeded()
   }
-  const nameOfKey = (k) => k === THING ? 'Thing' : k.startsWith('union:') ? unionMembers.get(k).map(local).map(n => pascal(words(n))).join('Or') : (labelOf(DataFactory.namedNode(k)) ?? local(k))
 
   // ── object types ───────────────────────────────────────────────────────────
   const objectTypes = [], facts = [], subtypes = [], constraints = []

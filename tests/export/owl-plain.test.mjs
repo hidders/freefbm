@@ -60,3 +60,43 @@ test('rules: defined classes are derived subtypes; chains, sub-properties and tr
   assert.equal(fact('requires').derivation, 'semiDerived')
   assert.equal(fact('is colleague of').derivation, 'semiDerived')
 })
+
+test('a class below unrelated root classes: the roots get the common supertype Thing', () => {
+  const ttl = `
+@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix ex: <http://example.org/r#> .
+ex:Agent a owl:Class . ex:SpatialThing a owl:Class . ex:Document a owl:Class .
+ex:Person a owl:Class ; rdfs:subClassOf ex:Agent, ex:SpatialThing .
+ex:Thing a owl:Class .`
+  const { data, log } = importOwl({ ontology: ttl })
+  const sc = data.schema
+  const name = (id) => sc.objectTypes.find(o => o.id === id)?.name
+  const supers = (n) => sc.subtypes.filter(st => name(st.subId) === n).map(st => name(st.superId)).sort()
+  assert.deepEqual(supers('Person'), ['Agent', 'SpatialThing'])
+  const top = supers('Agent')
+  assert.equal(top.length, 1)
+  assert.deepEqual(supers('SpatialThing'), top)
+  assert.notEqual(top[0], 'Thing', 'a fresh name next to the ontology\'s own Thing')
+  assert.deepEqual(supers('Document'), [], 'roots without shared subclasses stay apart')
+  assert.ok(log.some(e => /common supertype Thing/.test(e.text)))
+})
+
+test('a union of classes under different roots: below Thing, not narrowed', () => {
+  const ttl = `
+@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix ex: <http://example.org/u#> .
+ex:Resource a owl:Class . ex:Asset a owl:Class .
+ex:Catalog a owl:Class ; rdfs:subClassOf ex:Resource . ex:Dataset a owl:Class ; rdfs:subClassOf ex:Asset .
+ex:title a owl:DatatypeProperty ; rdfs:domain [ a owl:Class ; owl:unionOf (ex:Catalog ex:Dataset) ] .`
+  const { data, log } = importOwl({ ontology: ttl })
+  const sc = data.schema
+  assert.ok(!log.some(e => /spans several root types/.test(e.text)))
+  const u = sc.objectTypes.find(o => o.name === 'CatalogOrDataset')
+  assert.ok(u, 'the union is a type')
+  const title = sc.factTypes.find(f => f.roles[0].objectTypeId === u.id)
+  assert.ok(title, 'the property keeps the union as its domain')
+  const name = (id) => sc.objectTypes.find(o => o.id === id)?.name
+  const supers = (n) => sc.subtypes.filter(st => name(st.subId) === n).map(st => name(st.superId)).sort()
+  assert.deepEqual(supers('Catalog'), ['CatalogOrDataset', 'Resource'])
+  assert.deepEqual(supers('Resource'), ['Thing'])
+  assert.deepEqual(supers('Asset'), ['Thing'])
+  assert.deepEqual(supers('CatalogOrDataset'), ['Thing'])
+})
