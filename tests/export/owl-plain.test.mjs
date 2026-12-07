@@ -51,7 +51,9 @@ test('constraints: mandatory, uniqueness, frequency, rings, exclusion', () => {
   assert.ok(s.externalConstraints.some(c => c.constraintType === 'ring' && c.ringTypes.includes('irreflexive')))
   assert.ok(s.externalConstraints.some(c => c.constraintType === 'exclusion'))
   assert.ok(s.externalConstraints.some(c => c.constraintType === 'formula'))   // headedBy only Professors
-  assert.ok(logged(/Left out: a value restriction to an individual/))
+  // Department ⊑ ∃locatedIn.{Bloomsbury}: the individual named by its IRI
+  assert.ok(s.externalConstraints.some(c => c.constraintType === 'formula' && JSON.stringify(c.rule).includes('"http://example.org/uni#Bloomsbury"')))
+  assert.ok(!logged(/Left out: a value restriction to an individual/))
 })
 
 test('rules: defined classes are derived subtypes; chains, sub-properties and transitivity semi-derived', () => {

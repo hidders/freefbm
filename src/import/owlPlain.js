@@ -77,6 +77,20 @@ const words = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)(
 const pascal = (ws) => ws.map(w => w[0].toUpperCase() + w.slice(1)).join('')
 const idPart = (s) => s.replace(/[^\w]+/g, '_')
 
+const OWL1_DEFINING = new Set(['intersectionOf', 'unionOf', 'oneOf'].map(k => `${OWL}${k}`))
+function owl1Definitions(quads) {
+  const classes = new Set(quads.filter(q => q.predicate.value === TYPE && q.object.value === `${OWL}Class` && q.subject.termType === 'NamedNode').map(q => q.subject.value))
+  if (!quads.some(q => OWL1_DEFINING.has(q.predicate.value) && classes.has(q.subject.value) && q.subject.termType === 'NamedNode')) return quads
+  const { blankNode, namedNode, quad } = DataFactory
+  const out = []
+  for (const q of quads) {
+    if (!(OWL1_DEFINING.has(q.predicate.value) && q.subject.termType === 'NamedNode' && classes.has(q.subject.value))) { out.push(q); continue }
+    const b = blankNode()
+    out.push(quad(q.subject, namedNode(`${OWL}equivalentClass`), b), quad(b, namedNode(TYPE), namedNode(`${OWL}Class`)), quad(b, q.predicate, q.object))
+  }
+  return out
+}
+
 // importPlainOwl({ quads, prefixes }) → { data, log, name, plain }: plain says
 // how the ontology's IRIs map to the schema, for reading individuals
 // (plainDataPopulation).
@@ -91,6 +105,10 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   const asRule = (key, kind, text) => { const rule = !asConstraints?.has(key); choices.push({ key, kind, text, rule }); return rule }
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
+  // OWL 1 writes a class defined by an intersection, union or enumeration with
+  // the expression on the class itself (wine: "Beaujolais owl:intersectionOf
+  // (Wine …)"); OWL 2 tools read it as EquivalentClasses, and so does this
+  quads = owl1Definitions(quads)
   const g = new Graph(quads)
   const named = (t) => t?.termType === 'NamedNode'
   const local = (iri) => { const s = iri.replace(/^.*[#/]/, ''); try { return decodeURIComponent(s) } catch { return s } }
@@ -243,7 +261,12 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
       if (named(q.object)) edge(q.subject.value, q.object.value)
       else for (const n of namedParts(q.object)) edge(q.subject.value, n)
     }
-    if (p === `${OWL}equivalentClass` && named(q.subject) && !named(q.object)) for (const n of namedParts(q.object)) edge(q.subject.value, n)
+    if (p === `${OWL}equivalentClass` && named(q.subject) && !named(q.object)) {
+      for (const n of namedParts(q.object)) edge(q.subject.value, n)
+      // C ≡ A ⊔ B: the named members are subclasses of C
+      const uo = q.object.termType === 'BlankNode' && g.object(q.object, `${OWL}unionOf`)
+      if (uo) for (const m of g.list(uo)) if (named(m)) edge(m.value, q.subject.value)
+    }
     if (p === `${OWL}disjointUnionOf` && named(q.subject)) for (const m of g.list(q.object)) if (named(m)) edge(m.value, q.subject.value)
   }
   // a union's type sits below the members' least common superclass; members
@@ -605,6 +628,72 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     }
     return and(cs)
   }
+  // Nominals: an individual a in a class expression is named in formulas by
+  // its reference value, x is a ⇔ ∃v (x has v ∧ v ≈ 'a'): its IRI for a type
+  // referred to by IRI, else the value of its type's one-property key. Until
+  // the reference schemes are known (keys and identification, below) a
+  // nominal is the placeholder { t: 'nominal', arg, ind }, and formulas with
+  // one wait (addFormula, deferred).
+  const nominal = (x, ind) => ({ t: 'nominal', arg: x, ind })
+  const hasNominal = (n) => !!n && typeof n === 'object' && (n.t === 'nominal' || ['arg', 'left', 'right', 'body'].some(k => n[k]?.t && hasNominal(n[k])) || (Array.isArray(n.args) && n.args.some(a => a?.t && hasNominal(a))))
+  let refsReady = false
+  const deferred = []
+  const rootTypeOf = (t) => { for (let i = 0; i < 1000; i++) { const st = subtypes.find(x => x.subId === t); if (!st) return t; t = st.superId } return t }
+  // the reference scheme of a root type: { f, e, v (role indexes), prop, iri }
+  function refSchemeOf(root) {
+    const ir = iriRef.find(([t]) => t === root)
+    if (ir) return { f: facts.find(x => x.id === ir[1]), e: 0, v: 1, iri: true }
+    for (const f of facts) {
+      if (f.roles.length !== 2 || !f.preferredUniqueness?.some(pu => pu.length === 1)) continue
+      const v = f.preferredUniqueness.find(pu => pu.length === 1)[0], e = 1 - v
+      if (f.roles[e].objectTypeId !== root) continue
+      const prop = [...factOfProp].find(([, ft]) => ft === f)?.[0]
+      return prop && dataProps.has(prop) ? { f, e, v, prop } : null
+    }
+    return null
+  }
+  function nominalAtom(x, ind) {
+    if (!named(ind)) throw new Unsupported('an anonymous individual in a class expression')
+    const sch = refSchemeOf(rootTypeOf(x.typeId))
+    if (!sch) throw new Unsupported(`the individual ${local(ind.value)}, whose type has no reference mode,`)
+    let c
+    if (sch.iri) c = { t: 'const', text: ind.value, quoted: true }
+    else {
+      const l = g.objects(ind, sch.prop).find(o => o.termType === 'Literal')
+      if (!l) throw new Unsupported(`the individual ${local(ind.value)}, which has no ${local(sch.prop)},`)
+      c = constOf(l)
+    }
+    const v = { typeId: sch.f.roles[sch.v].objectTypeId }
+    const args = []; args[sch.e] = x; args[sch.v] = v
+    return { t: 'exists', vars: [v], body: { t: 'and', args: [{ t: 'fact', factId: sch.f.id, args }, { t: 'vcmp', op: '≈', left: v, right: c }] } }
+  }
+  function resolveNominals(n) {
+    if (!n || typeof n !== 'object' || !n.t) return n
+    if (n.t === 'nominal') return nominalAtom(n.arg, n.ind)
+    const out = { ...n }
+    for (const k of ['arg', 'left', 'right', 'body']) if (n[k]?.t) out[k] = resolveNominals(n[k])
+    if (Array.isArray(n.args) && n.args.some(a => a?.t)) out.args = n.args.map(resolveNominals)
+    return out
+  }
+  // ∀x (x is a1 ∨ … ∨ x is an) about a root type referred to by IRI: a value
+  // range on its IRI value type (which only its reference mode uses)
+  function nominalValueRange(formula, deontic, on) {
+    if (formula.t !== 'forall' || formula.vars.length !== 1) return false
+    const x = formula.vars[0]
+    const ms = formula.body.t === 'nominal' ? [formula.body] : formula.body.t === 'or' ? formula.body.args : null
+    if (!ms?.length || !ms.every(m => m.t === 'nominal' && m.arg === x && named(m.ind))) return false
+    if (rootTypeOf(x.typeId) !== x.typeId) return false
+    const sch = refSchemeOf(x.typeId)
+    if (!sch?.iri) return false
+    const vt = objectTypes.find(o => o.id === sch.f.roles[sch.v].objectTypeId)
+    if (!vt || vt.valueRange) return false
+    vt.valueRange = [...new Set(ms.map(m => m.ind.value))].map(value => ({ type: 'single', value }))
+    if (deontic) vt.valueRangeDeontic = true
+    const ot = otById.get(x.typeId)
+    if (on) elNote(on, 'rewritten', `Its instances are the individuals ${ms.map(m => local(m.ind.value)).join(', ')} in the ontology (an enumeration, a nominal): read as a value range on the IRIs that refer to them.`)
+    note(`${ot?.name ?? x.typeId} is an enumeration of individuals: read as a value range on ${vt.name}.`)
+    return true
+  }
   // the atom of property expression e between x and a new variable y
   function stepOf(e, x) {
     const rr = roleOfExpr(e)
@@ -635,7 +724,15 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     if (io) return and(g.list(io).map(m => phi(m, x)))
     if (uo) return { t: 'or', args: g.list(uo).map(m => phi(m, x)) }
     if (co) return { t: 'not', arg: phi(co, x) }
-    if (g.object(e, `${OWL}oneOf`)) throw new Unsupported('an enumeration of individuals (a nominal)')
+    const one = g.object(e, `${OWL}oneOf`)
+    if (one) {
+      // an enumeration of individuals: x is one of them (each named through
+      // its reference value, resolveNominals)
+      const ms = g.list(one)
+      if (!ms.length) return { t: 'not', arg: { t: 'true' } }
+      if (ms.some(m => m.termType === 'Literal')) throw new Unsupported('an enumeration of literals as a class')
+      return ms.length === 1 ? nominal(x, ms[0]) : { t: 'or', args: ms.map(m => nominal(x, m)) }
+    }
     if (!g.has(e, TYPE, `${OWL}Restriction`)) throw new Unsupported('a class expression')
     const pe = g.object(e, `${OWL}onProperty`)
     if (!pe) throw new Unsupported('a restriction on several properties')
@@ -643,8 +740,12 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     const svf = g.object(e, `${OWL}someValuesFrom`), avf = g.object(e, `${OWL}allValuesFrom`), hv = g.object(e, `${OWL}hasValue`), self = g.value(e, `${OWL}hasSelf`)
     if (self === 'true') { const s = stepOf(pe, x); return { ...s.atom, args: s.atom.args.map(a => a === s.y ? x : a) } }
     if (hv) {
-      if (hv.termType !== 'Literal') throw new Unsupported('a value restriction to an individual (a nominal)')
       const s = stepOf(pe, x)
+      if (hv.termType !== 'Literal') {
+        // a value restriction to an individual: ∃y (x R y ∧ y is that individual)
+        if (s.vars) throw new Unsupported('a value restriction to an individual on a role of a fact type that is not objectified')
+        return { t: 'exists', vars: [s.y], body: and([s.atom, nominal(s.y, hv)]) }
+      }
       return { t: 'exists', vars: [s.y], body: and([s.atom, { t: 'vcmp', op: '≈', left: s.y, right: constOf(hv) }]) }
     }
     const plainStep = (s, c) => { if (s.vars && c && !(named(c) && (c.value === `${OWL}Thing` || reifiedFacts.get(c.value)?.id === s.atom.factId))) throw new Unsupported('a qualified restriction on a role of a fact type that is not objectified'); return s }
@@ -683,7 +784,19 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
 
   // ── reading class axioms as constraints ───────────────────────────────────
   let nCon = 0
-  const addFormula = (formula, what, deontic = false) => {
+  const addFormula = (formula, what, deontic = false, on = null) => {
+    if (hasNominal(formula)) {
+      if (!refsReady) { deferred.push(() => addFormula(formula, what, deontic, on)); return }
+      try {
+        if (nominalValueRange(formula, deontic, on)) return
+        formula = resolveNominals(formula)
+      } catch (err) {
+        if (!(err instanceof Unsupported)) throw err
+        leaveOut(err.message)
+        if (on) elNote(on, 'changed', `${what} is left out: ${err.message} has no reading in FBM.`)
+        return
+      }
+    }
     try {
       const c = constraintOfFormula(formula, { typeById, subtypes })
       constraints.push({ id: uid(`c_${++nCon}`), kind: 'constraint', ...c, ...(deontic ? { deontic: true } : {}) })
@@ -692,7 +805,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   // ∀x:C φ about one role of a fact type that C plays: mandatory, uniqueness,
   // frequency; else a constraint from the formula
   const atomOf = (n) => { while (n?.t === 'exists') n = n.body; return n?.t === 'fact' ? n : null }
-  function classAxiom(x, body, what, deontic = false) {
+  function classAxiom(x, body, what, deontic = false, on = null) {
     const parts = body.t === 'and' ? body.args : [body]
     for (const part of parts) {
       if (part.t === 'true') continue
@@ -721,7 +834,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
           if (part.op === '=') { mand(r); fr({ type: 'single', value: String(part.n) }); continue }
         }
       }
-      addFormula({ t: 'forall', vars: [x], body: part }, what, deontic)
+      addFormula({ t: 'forall', vars: [x], body: part }, what, deontic, on)
     }
     // a deontic mandatory role keeps an alethic one alethic
     function mand(r) { if (!r.mandatory) { r.mandatory = true; if (deontic) r.mandatoryDeontic = true } else if (!deontic) r.mandatoryDeontic = false }
@@ -789,7 +902,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
         const x = { typeId: t }
         const right = phi(q.object, x)
         const deo = !!extra?.deontic?.has(q.object.value)
-        if (named(q.subject)) classAxiom(x, right, `SubClassOf(${local(q.subject.value)}, …)`, deo)
+        if (named(q.subject)) classAxiom(x, right, `SubClassOf(${local(q.subject.value)}, …)`, deo, { cls: q.subject.value })
         else addFormula({ t: 'forall', vars: [x], body: { t: 'implies', left: phi(q.subject, x), right } }, 'A general class axiom', deo)
       } else if (p === `${OWL}equivalentClass` && named(q.subject) && !named(q.object)) {
         const c = find(q.subject.value), t = typeOfKey.get(c)
@@ -799,8 +912,9 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
         const io = g.object(q.object, `${OWL}intersectionOf`)
         const rest = io ? g.list(io).filter(m => !named(m)) : [q.object]
         if (!subtypes.some(st => st.subId === t)) {
-          const sup = typeOfExpr(rest[0])
-          if (!sup || sup === t) { addFormula({ t: 'forall', vars: [x], body: phi(q.object, x) }, `EquivalentClasses(${local(c)}, …)`); continue }
+          // a union or an enumeration lies below C, not above it
+          const sup = g.object(rest[0], `${OWL}unionOf`) || g.object(rest[0], `${OWL}oneOf`) ? null : typeOfExpr(rest[0])
+          if (!sup || sup === t) { addFormula({ t: 'forall', vars: [x], body: phi(q.object, x) }, `EquivalentClasses(${local(c)}, …)`, false, { el: ot }); continue }
           subtypes.push({ id: uid(`st_${t}_${sup}`), kind: 'subtype', subId: t, superId: sup, inheritsPreferredIdentifier: true })
         }
         // the rule ranges over the supertype
@@ -808,11 +922,23 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
         const def = and(rest.map(m => phi(m, sx)))
         if (asRule(`equiv:${c}`, 'definition', `${ot.name} is defined by a class expression (EquivalentClasses)`)) {
           ot.derivation = 'derived'
-          ot.derivationRule = formulaToRule(def, [[sx, 'subject']])
+          const ruleNote = { on: { el: ot }, severity: 'rewritten', text: `Defined in the ontology by a class expression (EquivalentClasses): a fully derived subtype, whose members its rule computes. The import can read it as a constraint instead.` }
+          if (hasNominal(def)) {
+            // named individuals: the rule waits for the reference schemes
+            deferred.push(() => {
+              try { ot.derivationRule = formulaToRule(resolveNominals(def), [[sx, 'subject']]) } catch (err) {
+                if (!(err instanceof Unsupported)) throw err
+                leaveOut(err.message)
+                delete ot.derivation
+                pend.splice(pend.indexOf(ruleNote), 1)
+                elNote({ el: ot }, 'changed', `Its definition in the ontology (EquivalentClasses) is left out: ${err.message} has no reading in FBM.`)
+              }
+            })
+          } else ot.derivationRule = formulaToRule(def, [[sx, 'subject']])
           note(`${ot.name} is defined by a class expression: a fully derived subtype.`)
-          elNote({ el: ot }, 'rewritten', `Defined in the ontology by a class expression (EquivalentClasses): a fully derived subtype, whose members its rule computes. The import can read it as a constraint instead.`)
+          pend.push(ruleNote)
         } else {
-          addFormula({ t: 'forall', vars: [sx], body: { t: 'iff', left: { t: 'type', typeId: t, arg: sx }, right: def } }, `EquivalentClasses(${local(c)}, …)`)
+          addFormula({ t: 'forall', vars: [sx], body: { t: 'iff', left: { t: 'type', typeId: t, arg: sx }, right: def } }, `EquivalentClasses(${local(c)}, …)`, false, { el: ot })
           note(`${ot.name} is defined by a class expression: read as a constraint on a stored subtype.`)
           elNote({ el: ot }, 'rewritten', `Defined in the ontology by a class expression (EquivalentClasses): a stored subtype with a constraint that its members are exactly those the expression gives.`)
         }
@@ -994,6 +1120,9 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     iriRef.push([ot.id, f.id])
     elNote({ el: ot }, 'rewritten', `The ontology gives ${ot.name} no key of functional, mandatory properties: its instances are referred to by their IRI (a reference mode).`)
   }
+  // formulas and rules that name individuals, now that reference schemes are known
+  refsReady = true
+  for (const fn of deferred.splice(0)) fn()
   if (iriRef.length) note(`${iriRef.length} entity type${iriRef.length === 1 ? ' has' : 's have'} no key of functional, mandatory properties: ${iriRef.length === 1 ? 'it is' : 'they are'} referred to by IRI (${iriRef.map(([t]) => otById.get(t)?.name).join(', ')}).`)
   // ── what a shapes graph says beyond OWL (shaclPlain.js) ───────────────────
   if (extra) {
@@ -1182,7 +1311,14 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
 // referred to by IRI, and read by readPopulationGraph.
 export function plainDataPopulation(state, schemaId, quads, plain, name) {
   const { graphContext: ctx } = exportOwl(state, { schemaId, name })
-  const full = (t) => t == null ? null : t.startsWith(':') ? ctx.base + t.slice(1) : t.replace(/^<|>$/g, '')
+  const full = (t) => {
+    if (t == null) return null
+    if (t.startsWith(':')) return ctx.base + t.slice(1)
+    // an element of another namespace: its prefix (pfx:Local)
+    const m = /^([A-Za-z][\w-]*):(.*)$/.exec(t)
+    if (m && ctx.prefixIri?.has(m[1])) return ctx.prefixIri.get(m[1]) + m[2]
+    return t.replace(/^<|>$/g, '')
+  }
   const { namedNode, literal, quad } = DataFactory
   const classes = new Map(plain.classes), props = new Map(plain.props.map(([p, f, rev]) => [p, { f, rev }]))
   const roleProps = new Map(plain.roleProps.map(([p, f, i]) => [p, { f, i }])), reifiedCls = new Map(plain.reifiedClasses)

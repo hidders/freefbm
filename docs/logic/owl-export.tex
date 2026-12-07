@@ -1371,7 +1371,25 @@ with these choices and simplifications, all named in the import log:
     disjointness of root types and gives nothing;
   \item annotation properties other than labels, comments and SKOS notes
     and definitions become custom properties of the elements they annotate;
-  \item nominals, individual axioms (\iri{owl:sameAs},
+  \item a nominal names an individual $a$ by its reference value: $x$ is
+    $a$ is $\exists v\,(\mathit{ref}(x, v) \wedge v \approx c_a)$, with
+    $c_a$ the IRI of $a$ for a type referred to by IRI and else the value
+    of its type's one-property key that $a$ has; so $C \sqsubseteq \exists
+    R.\{a\}$ (\iri{owl:hasValue}) is $\forall x\,(C(x) \rightarrow \exists
+    y\,(R(x, y) \wedge y \text{ is } a))$ and $C \sqsubseteq \forall
+    R.\{a_1, \ldots, a_n\}$ is $\forall x\,\forall y\,(C(x) \wedge R(x, y)
+    \rightarrow \bigvee_i y \text{ is } a_i)$, formula constraints, and a
+    definition naming individuals a derived subtype as any other; an
+    enumeration $C \equiv \{a_1, \ldots, a_n\}$ (or $C \sqsubseteq$) of a
+    root type referred to by IRI is a value range on its IRI value type.
+    OWL~1's class definitions written on the class itself
+    (\iri{owl:intersectionOf}, \iri{owl:unionOf}, \iri{owl:oneOf} with a
+    named subject, as in the Wine ontology) are read as
+    $\ax{EquivalentClasses}$; the named members of a union are subclasses
+    of the class it defines;
+  \item a nominal whose individual has no reference value (a type with a
+    key of several properties, or an individual without the key's value),
+    individual axioms (\iri{owl:sameAs},
     \iri{owl:differentFrom}, negative assertions) and the restrictions on
     role properties of a reified fact type that is not objectified other
     than a mandatory role are left out and counted in the log; import notes
@@ -1428,9 +1446,12 @@ Section~\ref{sec:shaclimport}, with these choices:
   \item $\iri{sh:equals}$, $\iri{sh:disjoint}$, $\iri{sh:lessThan}$ and
     $\iri{sh:lessThanOrEquals}$ become formulas, which recognise.js turns
     into equality, exclusion and value comparison constraints where it can;
-  \item string facets (\iri{sh:pattern}, lengths, languages), complex
-    paths, nominals and shapes about named nodes are left out and counted
-    in the log.
+  \item \iri{sh:hasValue} and \iri{sh:in} over individuals are nominals,
+    \iri{owl:hasValue} and \iri{owl:allValuesFrom} of an
+    \iri{owl:oneOf} on a property shape, the focus node's own
+    \iri{owl:oneOf} on a node shape;
+  \item string facets (\iri{sh:pattern}, lengths, languages) and complex
+    paths are left out and counted in the log.
 \end{itemize}
 File~\textrightarrow\ Import OWL ontology and SHACL shapes\ldots\ accepts
 a shapes file with no ontology beside it, and a \texttt{.data.ttl} beside
