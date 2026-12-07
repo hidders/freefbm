@@ -42,6 +42,8 @@ function withTouchedConstraints(s, d, touched) {
 }
 
 const ERD_MARGIN = 40
+// Add all ready selects what it added up to this many elements.
+const SELECT_ADDED_LIMIT = 60
 
 // The extent of the ERD table boxes a diagram draws, or null.
 function erdBounds(state, diagram) {
@@ -821,7 +823,8 @@ export function createDiagramSlice(set, get) {
     // (place.orm: placeOrmUnits), each constraint near what it constrains
     // (place.constraints: placeConstraintOccs), nothing else moves; with
     // touched, also the constraints the new fact types make ready. One undo
-    // step; the new elements are selected. Returns how many were added.
+    // step; the new elements are selected when there are at most
+    // SELECT_ADDED_LIMIT. Returns how many were added.
     addReadyElements(diagramId, { facts = [], subtypes = [], constraints = [] }, { place, touched = false } = {}) {
       const s0 = get()
       const d0 = s0.diagrams.find(d => d.id === diagramId)
@@ -868,7 +871,9 @@ export function createDiagramSlice(set, get) {
         const addedEls = (d2.occurrences ?? []).filter(o => !beforeOccIds.has(o.id) && !o.refModeOwnerOccId).map(o => o.schemaElementId)
         const addedCons = (d2.constraintOccurrences ?? []).filter(co => !before.has(co.id)).map(co => co.schemaConstraintId)
         const n = new Set([...addedEls, ...addedCons]).size + subtypes.filter(id => !(d0.subtypeOccurrences ?? []).includes(id) && (d2.subtypeOccurrences ?? []).includes(id)).length
-        set({ multiSelectedIds: [...new Set([...addedEls, ...addedCons])], selectedId: null, selectedKind: null, selectedRole: null, selectedUniqueness: null, isDirty: true })
+        // A few are selected, to show what came; hundreds would only weigh on drawing.
+        const added = [...new Set([...addedEls, ...addedCons])]
+        set({ multiSelectedIds: added.length <= SELECT_ADDED_LIMIT ? added : [], selectedId: null, selectedKind: null, selectedRole: null, selectedUniqueness: null, isDirty: true })
         return n
       } finally {
         set(st => ({ historyBatch: Math.max(0, (st.historyBatch ?? 1) - 1) }))
