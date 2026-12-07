@@ -199,6 +199,25 @@ export const VARIANTS = [
     },
   },
   {
+    name: 'namespaces',
+    // Two namespaces (docs/logic/namespaces.tex): the default one with an IRI
+    // of its own, the other below it, holding staff types, two fact types and
+    // a value type named as one of the default namespace's.
+    apply(file) {
+      const s = sch(file)
+      s.namespaces = [
+        { id: 'ns_univ', prefix: 'univ', label: 'University', colour: '#0072B2', iri: 'http://example.org/university#', description: 'Terms of the university.', source: { kind: 'created' } },
+        { id: 'ns_hr', prefix: 'hr', label: 'Human resources', colour: '#009E73', source: { kind: 'created' } },
+      ]
+      s.schemas[0].namespaceId = 'ns_univ'
+      for (const o of s.objectTypes) if (['ot_Staff', 'ot_Professor', 'ot_Lecturer'].includes(o.id)) o.namespaceId = 'ns_hr'
+      for (const f of s.factTypes) if (['f_hasOffice', 'f_hasName'].includes(f.id)) f.namespaceId = 'ns_hr'
+      const credits = s.objectTypes.find(o => o.id === 'ot_Credits')
+      s.objectTypes.push({ id: 'ot_hrCredits', kind: 'value', name: 'Credits', x: 0, y: 0, namespaceId: 'ns_hr', datatypeAssignment: credits.datatypeAssignment, schemaId: credits.schemaId })
+      return file
+    },
+  },
+  {
     name: 'no queries',
     // Older and imported files: external constraints over roles of several
     // fact types without the query the editor makes.

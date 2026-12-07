@@ -44,6 +44,7 @@ import { exportOwl } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
 import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
 import { addImportNote } from '../utils/importNotes.js'
+import { mkNamespace, prefixFrom } from '../utils/namespaces.js'
 
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#'
@@ -94,6 +95,20 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   const named = (t) => t?.termType === 'NamedNode'
   const local = (iri) => { const s = iri.replace(/^.*[#/]/, ''); try { return decodeURIComponent(s) } catch { return s } }
   const ontIri = g.subjects(TYPE, `${OWL}Ontology`)[0] ?? null
+  // Namespaces (utils/namespaces.js): an IRI's namespace is the IRI up to its
+  // last # or /; names are unique per namespace, so foaf:name and
+  // schema:name both stay "name". The default namespace is the one most of the
+  // declared classes and properties are in.
+  const nsKeyOf = (iri) => { const m = /^([a-z][\w+.-]*:.*[#/])[^#/]*$/i.exec(iri ?? ''); return m ? m[1] : '' }
+  const declaredKeys = new Map()
+  for (const q of quads) {
+    if (q.predicate.value !== TYPE || q.subject.termType !== 'NamedNode') continue
+    if (![`${OWL}Class`, `${RDFS}Class`, `${OWL}ObjectProperty`, `${OWL}DatatypeProperty`, `${RDFS}Datatype`].includes(q.object.value)) continue
+    const k = nsKeyOf(q.subject.value)
+    if (k) declaredKeys.set(k, (declaredKeys.get(k) ?? 0) + 1)
+  }
+  const defaultKey = [...declaredKeys].sort((a, b) => b[1] - a[1] || (a[0] === prefixes[''] ? -1 : b[0] === prefixes[''] ? 1 : 0))[0]?.[0] ?? ''
+  const nsOfIri = (iri) => nsKeyOf(iri) || defaultKey
   const labels = (s) => g.objects(s, LABEL).filter(o => o.termType === 'Literal')
   const langs = quads.filter(q => q.predicate.value === LABEL && q.object.language).map(q => q.object.language)
   const lang = !langs.length || langs.includes('en') ? 'en' : langs[0]
@@ -382,8 +397,15 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   // ── object types ───────────────────────────────────────────────────────────
   const objectTypes = [], facts = [], subtypes = [], constraints = []
   const typeOfKey = new Map()   // class key → type id (entity type or objectified fact type)
-  const usedNames = new Set()
-  const freshName = (n) => { let x = n, i = 2; while (usedNames.has(x)) x = `${n}${i++}`; usedNames.add(x); return x }
+  const usedNames = new Map()   // namespace → names
+  const freshName = (n, key = defaultKey) => {
+    if (!usedNames.has(key)) usedNames.set(key, new Set())
+    const used = usedNames.get(key)
+    let x = n, i = 2
+    while (used.has(x)) x = `${n}${i++}`
+    used.add(x)
+    return x
+  }
   const ends = new Map(repProps.map(p => [p, [endOf(p, 0), dataProps.has(p) ? null : endOf(p, 1)]]))
   for (const [p, [d, r]] of ends) {
     // the ends' types may be Thing, which reps now holds
@@ -392,7 +414,8 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   for (const c of reps) {
     if (objectifiedIris.has(c)) continue
     const node = c.startsWith('union:') || c === THING ? null : DataFactory.namedNode(c)
-    const ot = { id: uid(`ot_${nameOfKey(c)}`), kind: 'entity', name: freshName(nameOfKey(c)), ...(node ? { ...lexiconOf(node), ...docOf(node) } : {}) }
+    const key = node ? nsOfIri(c) : defaultKey
+    const ot = { id: uid(`ot_${nameOfKey(c)}`), kind: 'entity', name: freshName(nameOfKey(c), key), _ns: key, ...(node ? { ...lexiconOf(node), ...docOf(node) } : {}) }
     objectTypes.push(ot)
     typeOfKey.set(c, ot.id)
   }
@@ -425,7 +448,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   for (const d of datatypes) {
     const node = DataFactory.namedNode(d)
     const eq = g.object(node, `${OWL}equivalentClass`)
-    const vt = { id: uid(`vt_${local(d)}`), kind: 'value', name: freshName(labelOf(node) ?? local(d)), datatypeAssignment: xsType(eq ? baseOf(eq) : null), ...lexiconOf(node), ...docOf(node) }
+    const vt = { id: uid(`vt_${local(d)}`), kind: 'value', name: freshName(labelOf(node) ?? local(d), nsOfIri(d)), _ns: nsOfIri(d), datatypeAssignment: xsType(eq ? baseOf(eq) : null), ...lexiconOf(node), ...docOf(node) }
     const range = eq && eq.termType === 'BlankNode' ? valueRange(eq) : null
     if (range) vt.valueRange = range
     objectTypes.push(vt)
@@ -433,18 +456,18 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   }
   const verbOf = (p) => { const w = words(local(p)); return /^(has|is|get)$/i.test(w[0] ?? '') && w.length > 1 ? { verb: w[0].toLowerCase(), rest: w.slice(1) } : { verb: null, rest: w } }
   const vtBase = new Map(repProps.filter(p => dataProps.has(p)).map(p => [p, pascal(verbOf(p).rest)]))
-  const clash = (n) => [...vtBase.values()].filter(x => x === n).length > 1 || [...usedNames].includes(n)
+  const clash = (n, key) => [...vtBase].filter(([q, x]) => x === n && nsOfIri(q) === key).length > 1 || !!usedNames.get(key)?.has(n)
   const vtOfProp = new Map()
   for (const p of repProps.filter(x => dataProps.has(x))) {
     const ranges = members(p).flatMap(({ p: m }) => g.objects(m, `${RDFS}range`))
     const named0 = ranges.find(r => named(r) && vtOfDatatype.has(r.value))
     if (named0) { vtOfProp.set(p, vtOfDatatype.get(named0.value)); continue }
     let base = vtBase.get(p) || 'Value'
-    if (clash(base)) base = nameOfKey(ends.get(p)[0]).replace(/\s+/g, '') + base
+    if (clash(base, nsOfIri(p))) base = nameOfKey(ends.get(p)[0]).replace(/\s+/g, '') + base
     const r = ranges[0]
     let dt = r ? baseOf(r) : null
     if (!dt) dt = quads.find(q => q.predicate.value === p && q.object.termType === 'Literal')?.object.datatype?.value ?? null
-    const vt = { id: uid(`vt_${base}`), kind: 'value', name: freshName(base), datatypeAssignment: xsType(dt) }
+    const vt = { id: uid(`vt_${base}`), kind: 'value', name: freshName(base, nsOfIri(p)), _ns: nsOfIri(p), datatypeAssignment: xsType(dt) }
     const range = r && r.termType === 'BlankNode' ? valueRange(r) : null
     if (range) vt.valueRange = range
     objectTypes.push(vt)
@@ -484,6 +507,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   for (const p of repProps) {
     const [d, r] = ends.get(p)
     const f = newFact(uid(`f_${local(p)}`), [typeOfKey.get(d), dataProps.has(p) ? vtOfProp.get(p) : typeOfKey.get(r)])
+    f._ns = nsOfIri(p)
     const n0 = nameOfKey(d), n1 = dataProps.has(p) ? otById.get(vtOfProp.get(p))?.name : nameOfKey(r)
     f.readingParts = ['', withoutPlayers(readingText(p, dataProps.has(p)), n0, n1) || 'has', '']
     for (const { p: m, rev } of members(p)) if (m !== p) f.alternativeReadings.push({ roleOrder: rev ? [1, 0] : [0, 1], parts: ['', withoutPlayers(readingText(m, false), rev ? n1 : n0, rev ? n0 : n1) || 'has', ''] })
@@ -512,16 +536,17 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   for (const [c, ps] of reified) {
     const node = DataFactory.namedNode(c)
     const players = ps.map(p => dataProps.has(p) ? (() => {
-      const vt = { id: uid(`vt_${pascal(verbOf(p).rest)}`), kind: 'value', name: freshName(pascal(verbOf(p).rest)), datatypeAssignment: xsType(g.value(p, `${RDFS}range`)) }
+      const vt = { id: uid(`vt_${pascal(verbOf(p).rest)}`), kind: 'value', name: freshName(pascal(verbOf(p).rest), nsOfIri(p)), _ns: nsOfIri(p), datatypeAssignment: xsType(g.value(p, `${RDFS}range`)) }
       objectTypes.push(vt); otById.set(vt.id, vt); return vt.id
     })() : typeOfKey.get(find(g.value(p, `${RDFS}range`) ?? '')) ?? typeOfKey.get(thingNeeded()) ?? null)
     const f = newFact(uid(`f_${local(c)}`), players)
+    f._ns = nsOfIri(c)
     // a generic reading: "Student has enrolment with Course and …"
     f.readingParts = ['', ...ps.slice(1).map((p, i) => i === 0 ? `has ${words(local(c)).join(' ').toLowerCase()} with` : 'and'), '']
     ps.forEach((p, i) => { const l = labelOf(DataFactory.namedNode(p)); f.roles[i].roleName = l ?? local(p) })
     f.uniqueness.push({ id: `${f.id}_uc${players.map((_, i) => i + 1).join('')}`, roles: players.map((_, i) => i) })
     if (objectifiedIris.has(c)) {
-      f.objectified = true; f.objectifiedKind = 'entity'; f.objectifiedName = freshName(labelOf(node) ?? local(c))
+      f.objectified = true; f.objectifiedKind = 'entity'; f.objectifiedName = freshName(labelOf(node) ?? local(c), nsOfIri(c))
       typeOfKey.set(c, f.id)
     }
     Object.assign(f, docOf(node))
@@ -897,8 +922,8 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   }
   for (const ot of objectTypes) {
     if (ot.kind !== 'entity' || keyed.has(ot.id) || subtypes.some(st => st.subId === ot.id)) continue
-    const vtName = freshName(`${ot.name}IRI`)
-    const vt = { id: uid(`vt_${ot.name}IRI`), kind: 'value', name: vtName, datatypeAssignment: { profileId: 'xmlschema', datatypeId: 'xs:anyURI', params: {} } }
+    const vtName = freshName(`${ot.name}IRI`, ot._ns ?? defaultKey)
+    const vt = { id: uid(`vt_${ot.name}IRI`), kind: 'value', name: vtName, _ns: ot._ns ?? defaultKey, datatypeAssignment: { profileId: 'xmlschema', datatypeId: 'xs:anyURI', params: {} } }
     objectTypes.push(vt)
     const f = newFact(uid(`f_${ot.name}_IRI`), [ot.id, vt.id])
     f.readingParts = ['', 'has', '']
@@ -1058,11 +1083,32 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     reifiedClasses: [...reified].map(([c]) => [c, reifiedFacts.get(c).id]),
     iriRef,
   }
+  // the namespaces: one per IRI namespace the elements are in, prefixes from
+  // the file's declarations; an element of the default one names none
+  const nsKeys = [...new Set([...objectTypes, ...facts].map(x => x._ns ?? defaultKey))].filter(Boolean)
+  if (defaultKey) { const i = nsKeys.indexOf(defaultKey); if (i >= 0) nsKeys.splice(i, 1); nsKeys.unshift(defaultKey) }
+  const namespaces = []
+  const nsIdOf = new Map()
+  for (const k of nsKeys) {
+    const declared = Object.entries(prefixes).find(([pfx, i]) => pfx && i === k)?.[0]
+    const seg = k.replace(/[#/]+$/, '').split(/[/#:]/).reverse().map(x => x.replace(/\.(owl|rdf|ttl|xml|n3)$/i, '')).find(x => /^[A-Za-z]/.test(x) && !/^(www|ns|owl|rdf|ontology|vocab|terms?)$/i.test(x)) ?? 'ns'
+    const ns = mkNamespace({ prefix: declared, label: k === defaultKey ? (name || declared || seg) : (declared || seg), iri: k, source: { kind: 'owl' } }, namespaces)
+    if (!declared) ns.prefix = prefixFrom(seg, new Set(namespaces.map(n => n.prefix)))
+    namespaces.push(ns)
+    nsIdOf.set(k, ns.id)
+  }
+  for (const x of [...objectTypes, ...facts]) {
+    const k = x._ns ?? defaultKey
+    delete x._ns
+    if (k && k !== defaultKey && nsIdOf.has(k)) x.namespaceId = nsIdOf.get(k)
+  }
+  if (namespaces.length > 1) note(`${namespaces.length} namespaces: ${namespaces.map(n => `${n.prefix} (${n.iri})`).join(', ')}; a name is unique within its namespace.`)
   const model = {
     version: 2,
     schema: {
       language: lang,
-      schemas: [{ id: 'schema_owl', name, profile: 'orm2' }],
+      schemas: [{ id: 'schema_owl', name, profile: 'orm2', ...(nsIdOf.has(defaultKey) && { namespaceId: nsIdOf.get(defaultKey) }) }],
+      ...(namespaces.length && { namespaces }),
       objectTypes, factTypes: facts, subtypes, externalConstraints: constraints,
       ...(propertyDefinitions.length && { propertyDefinitions }),
     },

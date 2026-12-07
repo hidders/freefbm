@@ -16,7 +16,7 @@ import { parseFormulaText } from '../logic/formulaText.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
 import { asGraphical } from '../mapping/recognise.js'
 import { sparqlFormula, coreFormula, tidyCounts, canon, Unreadable } from './shapeFormulas.js'
-import { exportOwl } from '../export/owl.js'
+import { exportOwl, defaultOwlBase, namespaceIriBelow } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
 import { importPlainOwl, isPlainOntology } from './owlPlain.js'
 import { importPlainShacl, importPlainBoth, isShapesGraph, declaresVocabulary } from './shaclPlain.js'
@@ -155,12 +155,25 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
 
   const ontIri = g.subjects(TYPE, `${OWL}Ontology`)[0]?.value ?? null
   const ns = ont.prefixes[''] ?? (ontIri ? `${ontIri}#` : null)
-  const inNs = (t) => t?.termType === 'NamedNode' && (!ns || t.value.startsWith(ns))
   const localOf = (t) => t.value.replace(/^.*[#/]/, '')
   const lang = (ontIri && g.value(ontIri, `${FFBM}language`)) || 'en'
   const str = (s, p) => g.value(s, p)
   const literals = (s, p) => g.objects(s, p).filter(o => o.termType === 'Literal')
   const name = (ontIri && str(ontIri, LABEL)) || ''
+  // the model's namespaces (written when it has more than one, or its
+  // default has an IRI or a description): an element is in the one whose
+  // IRI its own IRI starts with (the longest)
+  const nsRecords = ont.quads.filter(q => q.predicate.value === `${FFBM}namespacePrefix`).map(q => q.subject).map(r => ({
+    id: str(r, `${FFBM}id`) ?? `ns_${localOf(r)}`,
+    prefix: str(r, `${FFBM}namespacePrefix`),
+    label: str(r, LABEL) ?? str(r, `${FFBM}namespacePrefix`),
+    iri: str(r, `${FFBM}namespaceIri`),
+    colour: str(r, `${FFBM}colour`),
+    description: str(r, `${RDFS}comment`),
+    isDefault: str(r, `${FFBM}defaultNamespace`) === 'true',
+  })).filter(n => n.prefix && n.iri)
+  const nsOfIri = (v) => nsRecords.filter(n => v.startsWith(n.iri)).sort((a, b) => b.iri.length - a.iri.length)[0] ?? null
+  const inNs = (t) => t?.termType === 'NamedNode' && (!ns || t.value.startsWith(ns) || !!nsOfIri(t.value))
 
   // labels per language: the model's language gives the name, the others its lexicon
   const labelsOf = (s) => {
@@ -463,10 +476,14 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     if (deonticShape(q.subject)) e.deontic = true
   }
   const unread = []
+  // a formula's names: prefixed names of the files' prefixes
+  const prefixOf = { ...shp.prefixes, ...ont.prefixes }
   const resolve = (tok, want) => {
-    if (!tok.startsWith(':') || !ns) return null
-    const m = /^(.*)!il_(\d+)$/.exec(tok.slice(1))
-    const iri = ns + (m ? m[1] : tok.slice(1))
+    const pm = /^([A-Za-z][\w-]*)?:(.*)$/.exec(tok)
+    const nsi = pm ? (pm[1] ? prefixOf[pm[1]] : ns) : null
+    if (!nsi) return null
+    const m = /^(.*)!il_(\d+)$/.exec(pm[2])
+    const iri = nsi + (m ? m[1] : pm[2])
     if (m) { const f = factOfHome.get(iri); return f ? { kind: 'fact', id: `${f.id}_il_${m[2]}` } : null }
     const t = otOfIri.get(iri), f = factOfHome.get(iri)
     if (want === 'fact' && f) return { kind: 'fact', id: f.id }
@@ -738,11 +755,26 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
   if (unread.length) warn(`${unread.length} constraint${unread.length === 1 ? ' is' : 's are'} checked by the shapes but not yet read back: ${unread.slice(0, 12).join(', ')}${unread.length > 12 ? ', …' : ''}.`)
   if (derived.length) warn(`The rules of ${derived.length} derived element${derived.length === 1 ? '' : 's'} could not be read back (their text is in the element's note): ${derived.map(x => x.name ?? x.objectifiedName ?? x.id).join(', ')}.`)
 
+  // each element in its namespace; the default namespace is the schema's
+  const namespaces = nsRecords.map(n => {
+    // an IRI the export made up (below the base) is not kept as the namespace's own
+    const made = n.isDefault ? n.iri === defaultOwlBase(name || 'Model') : n.iri === namespaceIriBelow(ns ?? '', n.prefix)
+    return { id: n.id, prefix: n.prefix, label: n.label, ...(n.colour && { colour: n.colour }), ...(!made && { iri: n.iri }),
+      ...(n.description && { description: n.description }), source: { kind: 'owl' } }
+  })
+  const defaultNs = nsRecords.find(n => n.isDefault) ?? null
+  if (nsRecords.length) {
+    for (const [iri, el] of [...otOfIri, ...factOfHome]) {
+      const n = nsOfIri(iri)
+      if (n && n !== defaultNs) el.namespaceId = n.id
+    }
+  }
   const model = {
     version: 2,
     schema: {
       language: lang,
-      schemas: [{ id: 'schema_owl', name: name || 'Schema', profile: 'orm2' }],
+      schemas: [{ id: 'schema_owl', name: name || 'Schema', profile: 'orm2', ...(defaultNs && { namespaceId: defaultNs.id }) }],
+      ...(namespaces.length && { namespaces }),
       objectTypes, factTypes: facts, subtypes, externalConstraints: constraints,
       ...(groups.length && { groups }),
       ...(propertyDefinitions.length && { propertyDefinitions }),
