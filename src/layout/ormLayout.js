@@ -269,6 +269,47 @@ export function prepareLayout(state, diagramId, opts = {}) {
     if (f?.objectified) for (const p of players(f)) addEdge(id, memberOf(p), 'role')
   }
   for (const st of subtypes) addEdge(memberOf(st.subId), memberOf(st.superId), 'subtype')
+  // A type or fact type that only constraints tie to the rest (a class defined as the
+  // complement of another, a range only a formula names) would be packed beside the
+  // whole diagram, far from what it is about: constraints join such parts, by one
+  // longer link each, to the member they constrain together with.
+  const satOwner = new Map()
+  for (const [id, list] of sats) for (const x of list) satOwner.set(x.fact.id, id)
+  const factMember = (fid) => {
+    const base = String(fid).split('_il_')[0]
+    if (collapsedFacts.has(base)) return collapsedFacts.get(base)
+    if (satOwner.has(base)) return satOwner.get(base)
+    if (isNode.has(base)) return base
+    return coreFacts.some(f => f.id === base) ? `f:${base}` : null
+  }
+  const find = new Map()
+  const root = (x) => { while (find.has(x) && find.get(x) !== x) x = find.get(x); return x }
+  const join = (a, b) => { const ra = root(a), rb = root(b); if (ra !== rb) find.set(ra, rb) }
+  for (const e of edges) join(e.a, e.b)
+  const drawnMember = (m) => m && (m.startsWith('f:') || nodeOf(m)) ? m : null
+  for (const c of state.constraints) {
+    if (c.schemaId && diagram.schemaId && c.schemaId !== diagram.schemaId) continue
+    const ms = []
+    for (const r of (c.roleSequences ?? []).flat()) if (r?.factId) ms.push(factMember(r.factId))
+    for (const m of (c.sequences ?? []).flat()) {
+      if (m?.kind === 'role') ms.push(factMember(m.factId))
+      else if (m?.kind === 'subtype') { const st = state.subtypes.find(x => x.id === m.subtypeId); if (st) ms.push(st.subId) }
+    }
+    if (c.constraintType === 'formula' && c.rule) {
+      const { facts: fs, types } = formulaElements(c.rule)
+      for (const fid of fs) ms.push(factMember(fid))
+      for (const t of types) ms.push(t)
+    }
+    const drawn = [...new Set(ms.map(drawnMember).filter(Boolean))]
+    for (let i = 1; i < drawn.length; i++) {
+      const a = drawn[0], b = drawn[i]
+      if (root(grp(a)) === root(grp(b))) continue
+      join(grp(a), grp(b))
+      const before = edges.length
+      addEdge(a, b, 'constraint')
+      if (edges.length > before) edges[edges.length - 1].len *= 1.5
+    }
+  }
   const below = subtypes.map(st => ({ sub: nodeOf(st.subId), sup: nodeOf(st.superId) })).filter(p => p.sub && p.sup && p.sub !== p.sup)
 
   return {
@@ -278,36 +319,60 @@ export function prepareLayout(state, diagramId, opts = {}) {
   }
 }
 
-// A tidy tree: each subtree as wide as its children side by side (leaves wrap into
-// rows), the supertype centred above. Sets rel: member id → its anchor (the entity
-// type's centre) relative to the tree's box centre. Returns the box size.
+// A tidy tree: siblings side by side under their supertype (leaves wrap into rows),
+// each subtree as close to the one before it as their outlines allow at every depth
+// (as Reingold and Tilford's trees do), so a small subtree sits next to the top of a
+// wide sibling instead of beyond its widest level, and the supertype is centred over
+// its first and last subtype. Sets rel: member id → its anchor (the entity type's
+// centre) relative to the tree's box centre. Returns the box size.
 const TREE_GAP_X = 28, TREE_GAP_Y = 64, TREE_ROW_W = 1100
 function layoutTree(root, kids, nodeById, rel) {
-  const place = new Map()   // id → box centre relative to the subtree's top-left
+  // A subtree: its members' box centres relative to its root's centre (x) and its top
+  // (y), and those boxes (l, r, t, b) as its outline.
   const lay = (id) => {
     const n = nodeById.get(id)
+    const own = { l: -n.w / 2, r: n.w / 2, t: 0, b: n.h }
+    const at = new Map([[id, { x: 0, y: n.h / 2 }]])
     const cs = kids.get(id) ?? []
-    if (!cs.length) { place.set(id, { x: n.w / 2, y: n.h / 2 }); return { w: n.w, h: n.h, members: [id] } }
-    const subs = cs.map(c => ({ c, ...lay(c) }))
-    // Rows of subtrees, wrapped at TREE_ROW_W.
+    if (!cs.length) return { at, rects: [own], l: own.l, r: own.r, h: n.h }
+    const subs = cs.map(c => lay(c))
+    // Rows of subtrees, wrapped at TREE_ROW_W or the widest subtree. A row of one
+    // subtree takes the next one too: links to lower rows split a row apart around
+    // them, which would put a lone wide subtree all on one side of its supertype.
+    const rowW = Math.max(TREE_ROW_W, ...subs.map(t => t.r - t.l))
     const rows = []
     let row = [], rw = 0
-    for (const s of subs) {
-      if (row.length && rw + TREE_GAP_X + s.w > TREE_ROW_W) { rows.push(row); row = []; rw = 0 }
-      rw += (row.length ? TREE_GAP_X : 0) + s.w
-      row.push(s)
+    for (const t of subs) {
+      const w = t.r - t.l
+      if (row.length > 1 && rw + TREE_GAP_X + w > rowW) { rows.push(row); row = []; rw = 0 }
+      rw += (row.length ? TREE_GAP_X : 0) + w
+      row.push(t)
     }
     rows.push(row)
-    // Rows top-down; the links to a lower row pass through a gap left in the middle
-    // of each row above it (rows are placed bottom-up, x relative to the supertype).
     const tops = []
     let y = n.h + TREE_GAP_Y
-    for (const r of rows) { tops.push(y); y += Math.max(...r.map(s => s.h)) + TREE_GAP_Y * 0.6 }
+    for (const r of rows) { tops.push(y); y += Math.max(...r.map(t => t.h)) + TREE_GAP_Y * 0.6 }
     const py = n.h / 2
-    const xs = rows.map(() => [])            // left edge of each subtree, by row
-    const links = []                          // { x, y } of lower rows' roots
+    const xs = rows.map(r => r.map(() => 0))   // each subtree's root x, by row
+    const links = []                            // { x, y } of lower rows' roots
+    // Places subtrees one by one from x0 towards dir (1 right, -1 left): each as near
+    // the ones before as their outlines allow.
+    const pack = (r, k, order, x0, dir) => {
+      const placed = []
+      for (const i of order) {
+        const t = r[i]
+        let x = dir > 0 ? x0 - t.l : x0 - t.r
+        for (const q of placed) for (const b of t.rects) for (const a of q.rects) {
+          if (a.t >= b.b + TREE_GAP_Y * 0.4 || b.t >= a.b + TREE_GAP_Y * 0.4) continue
+          if (dir > 0) x = Math.max(x, q.x + a.r + TREE_GAP_X - b.l)
+          else x = Math.min(x, q.x + a.l - TREE_GAP_X - b.r)
+        }
+        xs[k][i] = x
+        placed.push({ x, rects: t.rects })
+      }
+    }
     for (let k = rows.length - 1; k >= 0; k--) {
-      const r = rows[k], top = tops[k], bottom = top + Math.max(...r.map(s => s.h))
+      const r = rows[k], top = tops[k], bottom = top + Math.max(...r.map(t => t.h))
       // Where the links to lower rows cross this row's band.
       let a = Infinity, b = -Infinity
       for (const t of links) for (const yy of [top, bottom]) {
@@ -315,42 +380,38 @@ function layoutTree(root, kids, nodeById, rel) {
         const x = (t.x * (yy - py)) / (t.y - py)
         a = Math.min(a, x); b = Math.max(b, x)
       }
-      const widths = r.map(s => s.w)
+      const idx = r.map((_, i) => i)
       if (a > b) {
-        // Nothing passes: centred.
-        let x = -(widths.reduce((u, v) => u + v, 0) + TREE_GAP_X * (r.length - 1)) / 2
-        for (const s of r) { xs[k].push(x); x += s.w + TREE_GAP_X }
+        // Nothing passes: packed, the supertype centred over the first and last root.
+        pack(r, k, idx, 0, 1)
+        const mid = (xs[k][0] + xs[k][r.length - 1]) / 2
+        for (const i of idx) xs[k][i] -= mid
       } else {
         // Split the row into a left and a right part around [a, b].
+        const widths = r.map(t => t.r - t.l)
         const total = widths.reduce((u, v) => u + v, 0)
         let cut = 0, acc = 0
         while (cut < r.length && acc + widths[cut] / 2 < total / 2) acc += widths[cut++]
-        let x = a - TREE_GAP_X
-        for (let i = cut - 1; i >= 0; i--) { x -= r[i].w; xs[k][i] = x; x -= TREE_GAP_X }
-        x = b + TREE_GAP_X
-        for (let i = cut; i < r.length; i++) { xs[k][i] = x; x += r[i].w + TREE_GAP_X }
+        pack(r, k, idx.slice(0, cut).reverse(), a - TREE_GAP_X, -1)
+        pack(r, k, idx.slice(cut), b + TREE_GAP_X, 1)
       }
-      r.forEach((s, i) => { const p = place.get(s.c); links.push({ x: xs[k][i] + p.x, y: top + p.y }) })
+      r.forEach((t, i) => links.push({ x: xs[k][i], y: top + t.at.values().next().value.y }))
     }
-    let lo = -n.w / 2, hi = n.w / 2
-    rows.forEach((r, k) => r.forEach((s, i) => { lo = Math.min(lo, xs[k][i]); hi = Math.max(hi, xs[k][i] + s.w) }))
-    // Keep the supertype in the middle of the box.
-    const half = Math.max(-lo, hi)
-    const w = 2 * half
-    const members = [id]
-    rows.forEach((r, k) => r.forEach((s, i) => {
-      for (const m of s.members) { const p = place.get(m); place.set(m, { x: p.x + xs[k][i] + half, y: p.y + tops[k] }) }
-      members.push(...s.members)
+    const rects = [own]
+    rows.forEach((r, k) => r.forEach((t, i) => {
+      const dx = xs[k][i], dy = tops[k]
+      for (const [m, p] of t.at) at.set(m, { x: p.x + dx, y: p.y + dy })
+      for (const q of t.rects) rects.push({ l: q.l + dx, r: q.r + dx, t: q.t + dy, b: q.b + dy })
     }))
-    place.set(id, { x: w / 2, y: n.h / 2 })
-    return { w, h: y - TREE_GAP_Y * 0.6, members }
+    return { at, rects, l: Math.min(...rects.map(q => q.l)), r: Math.max(...rects.map(q => q.r)), h: y - TREE_GAP_Y * 0.6 }
   }
   const box = lay(root)
-  for (const m of box.members) {
-    const p = place.get(m), n = nodeById.get(m)
-    rel.set(m, { x: p.x - box.w / 2 - (n.offX ?? 0), y: p.y - box.h / 2 })
+  const w = box.r - box.l, cx = (box.l + box.r) / 2
+  for (const [m, p] of box.at) {
+    const n = nodeById.get(m)
+    rel.set(m, { x: p.x - cx - (n.offX ?? 0), y: p.y - box.h / 2 })
   }
-  return box
+  return { w, h: box.h }
 }
 
 // ── 3: placement ─────────────────────────────────────────────────────────────
