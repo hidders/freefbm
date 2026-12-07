@@ -43,6 +43,7 @@ import { formulaToRule } from '../logic/formulaToRule.js'
 import { exportOwl } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
 import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
+import { addImportNote } from '../utils/importNotes.js'
 
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#'
@@ -78,8 +79,15 @@ const idPart = (s) => s.replace(/[^\w]+/g, '_')
 // importPlainOwl({ quads, prefixes }) → { data, log, name, plain }: plain says
 // how the ontology's IRIs map to the schema, for reading individuals
 // (plainDataPopulation).
-export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
+export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstraints = null }) {
   const log = [...(extra?.log ?? [])]
+  // import notes on the elements, resolved at the end: on is { cls }, { prop } or { el }
+  const pend = []
+  const elNote = (on, severity, text) => pend.push({ on, severity, text })
+  // the axioms that may be read as rules or as constraints (the import
+  // dialog's choices): { key, kind, text, rule }
+  const choices = []
+  const asRule = (key, kind, text) => { const rule = !asConstraints?.has(key); choices.push({ key, kind, text, rule }); return rule }
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
   const g = new Graph(quads)
@@ -141,6 +149,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
     if (!individualsOf.has(q.subject.value)) continue
     if (q.object.termType === 'Literal') dataProps.add(p); else objProps.add(p)
     note(`The property ${local(p)} is not declared; it is read as ${q.object.termType === 'Literal' ? 'a data' : 'an object'} property from its use.`)
+    elNote({ prop: p }, 'rewritten', `The ontology does not declare the property ${local(p)}: it is read as ${q.object.termType === 'Literal' ? 'a data' : 'an object'} property from how its individuals use it.`)
   }
 
   // ── unions used as domains or ranges: new supertypes of their members ─────
@@ -159,6 +168,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
       ms.forEach(addClass)
       classSet.add(k)
       note(`The union of ${ms.map(m => local(m.value)).join(', ')} used as a domain or range is a new entity type, their supertype.`)
+      elNote({ cls: k }, 'rewritten', `Not a class of the ontology: the union of ${ms.map(m => local(m.value)).join(', ')}, used there as a domain or range, read as their supertype.`)
     }
   }
 
@@ -207,7 +217,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
   // ── the class hierarchy ───────────────────────────────────────────────────
   const parent = new Map()   // union-find over classes
   const find = (c) => { while (parent.has(c) && parent.get(c) !== c) c = parent.get(c); return c }
-  const merge = (a, b, why) => { const ra = find(a), rb = find(b); if (ra !== rb) { parent.set(rb, ra); note(`${local(a)} and ${local(b)} are one entity type (${why}).`) } }
+  const merge = (a, b, why) => { const ra = find(a), rb = find(b); if (ra !== rb) { parent.set(rb, ra); note(`${local(a)} and ${local(b)} are one entity type (${why}).`); elNote({ cls: a }, 'rewritten', `The classes ${local(a)} and ${local(b)} are one entity type here (${why}).`) } }
   for (const q of quads) if (q.predicate.value === `${OWL}equivalentClass` && classSet.has(q.subject.value) && classSet.has(q.object.value)) merge(q.subject.value, q.object.value, 'equivalent classes')
   const edges = new Set()
   const edge = (a, b) => { if (classSet.has(a) && classSet.has(b) && a !== b) edges.add(`${a}\n${b}`) }
@@ -236,6 +246,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
       classSet.delete(k)
       unionInstead.set(k, ms[0])
       warn(`The union of ${ms.map(local).join(', ')} spans several root types; ${local(ms[0])} is used instead.`)
+      elNote({ cls: ms[0] }, 'changed', `Used in place of the union of ${ms.map(local).join(', ')} as a domain or range: those classes have no common supertype, so the union is narrowed to this one.`)
     }
   }
   // cycles: one type
@@ -280,7 +291,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
 
   // ── Thing, when something has no domain or range ─────────────────────────
   const THING = 'thing:'
-  const thingNeeded = () => { if (!supsOf.has(THING)) { reps.push(THING); supsOf.set(THING, []); ancestors.set(THING, new Set([THING])) } return THING }
+  const thingNeeded = () => { if (!supsOf.has(THING)) { elNote({ cls: THING }, 'changed', 'Not a class of the ontology: the type of what properties without a domain or range relate.'); reps.push(THING); supsOf.set(THING, []); ancestors.set(THING, new Set([THING])) } return THING }
   const individualTypes = (node) => [...new Set(g.objects(node, TYPE).filter(t => classSet.has(t.value)).map(t => find(t.value)))]
   const leastCommon = (types) => {
     if (!types.length) return null
@@ -300,7 +311,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
     const a = repOf(q.object.value), b = repOf(q.subject.value)
     if (!propRep.has(a.rep) || !propRep.has(b.rep) || a.rep === b.rep) continue
     propRep.set(b.rep, { rep: a.rep, rev: (pr === `${OWL}inverseOf`) !== (a.rev !== b.rev) })
-    if (pr === `${OWL}equivalentProperty`) note(`The equivalent properties ${local(q.subject.value)} and ${local(q.object.value)} are one fact type.`)
+    if (pr === `${OWL}equivalentProperty`) { note(`The equivalent properties ${local(q.subject.value)} and ${local(q.object.value)} are one fact type.`); elNote({ prop: q.object.value }, 'rewritten', `The equivalent properties ${local(q.subject.value)} and ${local(q.object.value)} are this one fact type.`) }
   }
   const members = (rep) => [...propRep.keys()].filter(p => repOf(p).rep === rep).map(p => ({ p, rev: repOf(p).rev }))
   const repProps = [...propRep.keys()].filter(p => repOf(p).rep === p && !keyProps.has(p))
@@ -321,7 +332,10 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
     }
     if (stated.length) {
       const most = [...new Set(stated)].find(a => stated.every(b => below(a, b)))
-      if (!most) warn(`${local(rep)} has unrelated ${end === 0 ? 'domains' : 'ranges'} ${[...new Set(stated)].map(nameOfKey).join(', ')}; the first is used.`)
+      if (!most) {
+        warn(`${local(rep)} has unrelated ${end === 0 ? 'domains' : 'ranges'} ${[...new Set(stated)].map(nameOfKey).join(', ')}; the first is used.`)
+        elNote({ prop: rep }, 'changed', `${local(rep)} has unrelated ${end === 0 ? 'domains' : 'ranges'} (${[...new Set(stated)].map(nameOfKey).join(', ')}), which OWL reads as their intersection; only ${nameOfKey(stated[0])} is used.`)
+      }
       return most ?? stated[0]
     }
     if (!seen.has(rep)) {
@@ -337,8 +351,9 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
     for (const { p, rev } of members(rep)) for (const q of quads) if (q.predicate.value === p) nodes.push((end === 0) !== rev ? q.subject : q.object)
     const types = nodes.filter(n => n.termType !== 'Literal').map(individualTypes).filter(ts => ts.length).map(ts => ts.find(a => ts.every(b => below(a, b))) ?? ts[0])
     const lc = leastCommon(types)
-    if (lc) { note(`${local(rep)} has no ${end === 0 ? 'domain' : 'range'}: ${nameOfKey(lc)}, the most specific type of its individuals, is used.`); return lc }
+    if (lc) { note(`${local(rep)} has no ${end === 0 ? 'domain' : 'range'}: ${nameOfKey(lc)}, the most specific type of its individuals, is used.`); elNote({ prop: rep }, 'changed', `The ontology gives ${local(rep)} no ${end === 0 ? 'domain' : 'range'}: ${nameOfKey(lc)}, the most specific type its individuals share, is used.`); return lc }
     note(`${local(rep)} has no ${end === 0 ? 'domain' : 'range'}: the entity type Thing is used.`)
+    elNote({ prop: rep }, 'changed', `The ontology gives ${local(rep)} no ${end === 0 ? 'domain' : 'range'}: the entity type Thing is used.`)
     return thingNeeded()
   }
   const nameOfKey = (k) => k === THING ? 'Thing' : k.startsWith('union:') ? unionMembers.get(k).map(local).map(n => pascal(words(n))).join('Or') : (labelOf(DataFactory.namedNode(k)) ?? local(k))
@@ -492,6 +507,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
     facts.push(f)
     reifiedFacts.set(c, f)
     note(`${local(c)} has a key over ${ps.length} functional, mandatory properties of its own: it is read as a fact type of ${ps.length} roles${f.objectified ? ', objectified' : ''}.`)
+    elNote({ el: f }, 'rewritten', `The class ${local(c)} has a key over ${ps.length} functional, mandatory properties of its own (${ps.map(local).join(', ')}) and no others: it is read as a fact type of ${ps.length} roles${f.objectified ? ', objectified' : ''}.`)
   }
   // players of roles whose type became known only now (an objectified class as a range)
   for (const p of repProps) { const f = factOfProp.get(p); const [d, r] = ends.get(p); f.roles[0].objectTypeId ??= typeOfKey.get(d); if (!dataProps.has(p)) f.roles[1].objectTypeId ??= typeOfKey.get(r) }
@@ -691,9 +707,17 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
         }
         // the rule ranges over the supertype
         const sx = { typeId: subtypes.find(st => st.subId === t).superId }
-        ot.derivation = 'derived'
-        ot.derivationRule = formulaToRule(and(rest.map(m => phi(m, sx))), [[sx, 'subject']])
-        note(`${ot.name} is defined by a class expression: a fully derived subtype.`)
+        const def = and(rest.map(m => phi(m, sx)))
+        if (asRule(`equiv:${c}`, 'definition', `${ot.name} is defined by a class expression (EquivalentClasses)`)) {
+          ot.derivation = 'derived'
+          ot.derivationRule = formulaToRule(def, [[sx, 'subject']])
+          note(`${ot.name} is defined by a class expression: a fully derived subtype.`)
+          elNote({ el: ot }, 'rewritten', `Defined in the ontology by a class expression (EquivalentClasses): a fully derived subtype, whose members its rule computes. The import can read it as a constraint instead.`)
+        } else {
+          addFormula({ t: 'forall', vars: [sx], body: { t: 'iff', left: { t: 'type', typeId: t, arg: sx }, right: def } }, `EquivalentClasses(${local(c)}, …)`)
+          note(`${ot.name} is defined by a class expression: read as a constraint on a stored subtype.`)
+          elNote({ el: ot }, 'rewritten', `Defined in the ontology by a class expression (EquivalentClasses): a stored subtype with a constraint that its members are exactly those the expression gives.`)
+        }
       } else if (p === `${OWL}disjointWith` || (p === `${OWL}members` && g.has(q.subject, TYPE, `${OWL}AllDisjointClasses`)) || p === `${OWL}disjointUnionOf`) {
         const ms = p === `${OWL}disjointWith` ? [q.subject, q.object] : g.list(q.object)
         if (!ms.every(named)) { leaveOut('disjointness of class expressions'); continue }
@@ -711,6 +735,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
     } catch (err) {
       if (!(err instanceof Unsupported)) throw err
       leaveOut(err.message)
+      if (named(q.subject)) elNote({ cls: q.subject.value }, 'changed', `An axiom about ${local(q.subject.value)} is left out: ${err.message} has no reading in FBM.`)
     }
   }
   function commonSuper(ts) {
@@ -728,7 +753,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
       const x = { typeId: f.roles[0].objectTypeId }, y = { typeId: f.roles[1].objectTypeId }
       const z = end === 0 ? x : y
       addFormula({ t: 'forall', vars: [x, y], body: { t: 'implies', left: { t: 'fact', factId: f.id, args: [x, y] }, right: phi(e, z) } }, `The ${end === 0 ? 'domain' : 'range'} of ${local(rep)}`)
-    } catch (err) { if (!(err instanceof Unsupported)) throw err; leaveOut(err.message) }
+    } catch (err) { if (!(err instanceof Unsupported)) throw err; leaveOut(err.message); elNote({ prop: rep }, 'changed', `The ${end === 0 ? 'domain' : 'range'} of ${local(rep)} is left out: ${err.message} has no reading in FBM.`) }
   }
 
   // ── property axioms ────────────────────────────────────────────────────────
@@ -745,13 +770,20 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
     else if (p === TYPE && o === `${OWL}InverseFunctionalProperty`) uc(yi)
     else if (p === TYPE && ['SymmetricProperty', 'AsymmetricProperty', 'IrreflexiveProperty', 'ReflexiveProperty', 'TransitiveProperty'].some(k => o === OWL + k)) {
       const kind = { SymmetricProperty: 'symmetric', AsymmetricProperty: 'asymmetric', IrreflexiveProperty: 'irreflexive', ReflexiveProperty: 'reflexive', TransitiveProperty: 'transitive' }[local(o)]
-      if (kind === 'transitive') { (semi.get(f.id) ?? semi.set(f.id, []).get(f.id)).push({ kind: 'transitive', f }); continue }
-      if (kind === 'reflexive') note(`${local(q.subject.value)} is reflexive: read as a reflexive ring constraint (whoever plays it is related to itself).`)
+      if (kind === 'transitive' && asRule(`trans:${q.subject.value}`, 'transitive', `${local(q.subject.value)} is transitive`)) { (semi.get(f.id) ?? semi.set(f.id, []).get(f.id)).push({ kind: 'transitive', f }); continue }
+      if (kind === 'reflexive') { note(`${local(q.subject.value)} is reflexive: read as a reflexive ring constraint (whoever plays it is related to itself).`); elNote({ el: f }, 'changed', `${local(q.subject.value)} is reflexive in the ontology, which relates every individual to itself; read as a reflexive ring constraint, about those who play it.`) }
+      if (kind === 'transitive') elNote({ el: f }, 'rewritten', `${local(q.subject.value)} is transitive in the ontology: read as a transitive ring constraint, which its stored facts must meet.`)
       ring.set(f.id, [...(ring.get(f.id) ?? []), kind])
     } else if (p === `${RDFS}subPropertyOf` && named(q.object)) {
       const sup = roleOfExpr(q.object)
       if (!sup?.f) continue
-      ;(semi.get(sup.f.id) ?? semi.set(sup.f.id, []).get(sup.f.id)).push({ kind: 'sub', from: rr, to: sup })
+      if (asRule(`sub:${q.subject.value}>${q.object.value}`, 'subProperty', `${local(q.subject.value)} is a sub-property of ${local(q.object.value)}`)) (semi.get(sup.f.id) ?? semi.set(sup.f.id, []).get(sup.f.id)).push({ kind: 'sub', from: rr, to: sup })
+      else {
+        const a = { typeId: sup.f.roles[sup.x].objectTypeId }, b = { typeId: sup.f.roles[sup.y].objectTypeId }
+        const atom = (r) => { const args = []; args[r.x] = a; args[r.y] = b; return { t: 'fact', factId: r.f.id, args } }
+        addFormula({ t: 'forall', vars: [a, b], body: { t: 'implies', left: atom(rr), right: atom(sup) } }, `SubPropertyOf(${local(q.subject.value)}, ${local(q.object.value)})`)
+        elNote({ el: sup.f }, 'rewritten', `${local(q.subject.value)} is a sub-property of ${local(q.object.value)} in the ontology: read as a subset constraint, which the stored facts must meet.`)
+      }
     } else if (p === `${OWL}propertyDisjointWith` && named(q.object)) {
       const other = roleOfExpr(q.object)
       if (!other?.f) continue
@@ -760,8 +792,17 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
       addFormula({ t: 'forall', vars: [a, b], body: { t: 'not', arg: { t: 'and', args: [atom(rr), atom(other)] } } }, 'DisjointObjectProperties')
     } else if (p === `${OWL}propertyChainAxiom`) {
       const chain = g.list(q.object).map(roleOfExpr)
-      if (chain.some(c => !c?.f)) { leaveOut('a property chain through role properties'); continue }
-      ;(semi.get(f.id) ?? semi.set(f.id, []).get(f.id)).push({ kind: 'chain', chain, to: rr })
+      if (chain.some(c => !c?.f)) { leaveOut('a property chain through role properties'); elNote({ el: f }, 'changed', `A property chain into ${local(q.subject.value)} is left out: it runs through role properties of a reified class.`); continue }
+      const n = choices.filter(c => c.key.startsWith(`chain:${q.subject.value}:`)).length
+      if (asRule(`chain:${q.subject.value}:${n}`, 'chain', `${g.list(q.object).map(t => named(t) ? local(t.value) : `inverse of ${local(g.value(t, `${OWL}inverseOf`) ?? '?')}`).join(', then ')} gives ${local(q.subject.value)} (a property chain)`)) (semi.get(f.id) ?? semi.set(f.id, []).get(f.id)).push({ kind: 'chain', chain, to: rr })
+      else {
+        const [a, b] = rr.x === 1 ? [{ typeId: f.roles[1].objectTypeId }, { typeId: f.roles[0].objectTypeId }] : [{ typeId: f.roles[0].objectTypeId }, { typeId: f.roles[1].objectTypeId }]
+        const atom = (r, u, v) => { const args = []; args[r.x] = u; args[r.y] = v; return { t: 'fact', factId: r.f.id, args } }
+        const zs = chain.slice(0, -1).map(c => ({ typeId: c.f.roles[c.y].objectTypeId }))
+        const nodes = [a, ...zs, b]
+        addFormula({ t: 'forall', vars: [a, ...zs, b], body: { t: 'implies', left: and(chain.map((c, i) => atom(c, nodes[i], nodes[i + 1]))), right: atom(rr, a, b) } }, `A property chain into ${local(q.subject.value)}`)
+        elNote({ el: f }, 'rewritten', `A property chain into ${local(q.subject.value)} in the ontology: read as a constraint, which the stored facts must meet.`)
+      }
     }
   }
   for (const q of quads) {
@@ -799,6 +840,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
       }
     }
     f.derivation = 'semiDerived'
+    elNote({ el: f }, 'rewritten', `Gets facts from ${srcs.map(s => s.kind === 'transitive' ? 'its transitivity' : s.kind === 'sub' ? `the sub-property ${s.from.f.readingParts?.[1] ?? s.from.f.id}` : 'a property chain').join(', ')} in the ontology: a semi-derived fact type, whose rule adds the facts OWL infers. The import can read ${srcs.length === 1 ? 'it' : 'them'} as constraints instead.`)
     f.derivationRule = { extraVars: [], terms: {}, body: formulaToRule(parts.length === 1 ? parts[0] : { t: 'or', args: parts }, [[x, `role:${f.roles[0].id}`], [y, `role:${f.roles[1].id}`]]) }
     note(`${f.readingParts?.[1] ?? fid} gets facts from ${srcs.map(s => s.kind === 'transitive' ? 'its transitivity' : s.kind === 'sub' ? 'a sub-property' : 'a property chain').join(', ')}: a semi-derived fact type.`)
   }
@@ -845,6 +887,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
     ot.refModeName = 'IRI'
     facts.push(f)
     iriRef.push([ot.id, f.id])
+    elNote({ el: ot }, 'rewritten', `The ontology gives ${ot.name} no key of functional, mandatory properties: its instances are referred to by their IRI (a reference mode).`)
   }
   if (iriRef.length) note(`${iriRef.length} entity type${iriRef.length === 1 ? ' has' : 's have'} no key of functional, mandatory properties: ${iriRef.length === 1 ? 'it is' : 'they are'} referred to by IRI (${iriRef.map(([t]) => otById.get(t)?.name).join(', ')}).`)
   // ── what a shapes graph says beyond OWL (shaclPlain.js) ───────────────────
@@ -969,6 +1012,24 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
   note('The ORM2 schema is a closed, finite reading of the ontology: what it does not say is read as not holding.')
 
   // how the ontology's IRIs map to the schema, for the individuals
+  // the import notes, on the elements they are about
+  const elementOfNote = (on) => {
+    if (on.el) return on.el
+    if (on.cls) {
+      if (reifiedFacts.has(on.cls)) return reifiedFacts.get(on.cls)
+      const t = typeOfKey.get(find(on.cls))
+      return t && (objectTypes.find(o => o.id === t) ?? facts.find(f => f.id === t))
+    }
+    if (on.prop) {
+      if (!propRep.has(on.prop)) return null
+      return factOfProp.get(repOf(on.prop).rep) ?? null
+    }
+    return null
+  }
+  let nNotes = 0
+  for (const { on, severity, text } of pend) if (addImportNote(elementOfNote(on), severity, text)) nNotes++
+  if (nNotes) note(`${nNotes} import note${nNotes === 1 ? '' : 's'} on the elements say${nNotes === 1 ? 's' : ''} how the ontology was read (✎ on the diagram, the Inspector, and under Import in Problems).`)
+
   const plain = {
     classes: [...classSet].filter(c => typeOfKey.has(find(c))).map(c => [c, typeOfKey.get(find(c))]),
     props: [...propRep.keys()].filter(p => !keyProps.has(p) && factOfProp.has(repOf(p).rep)).map(p => [p, factOfProp.get(repOf(p).rep).id, repOf(p).rev]),
@@ -985,7 +1046,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
       ...(propertyDefinitions.length && { propertyDefinitions }),
     },
   }
-  return { data: model, log, name, plain }
+  return { data: model, log, name, plain, choices }
 }
 
 // The sample population of a plain ontology's individuals, for a schema

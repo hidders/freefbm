@@ -7,6 +7,7 @@
 import { useOrmStore } from '../store/ormStore'
 import { openModelFile } from '../import/openModelFile'
 import { openOwlFiles } from '../import/openOwlFiles'
+import { importOwl } from '../import/owl'
 
 const api = () => (typeof window !== 'undefined' ? window.electronAPI : null)
 
@@ -50,17 +51,22 @@ export async function importNormaModel() {
   catch (err) { alert(`Failed to import the NORMA model.${err?.message ? `\n${err.message}` : ''}`) }
 }
 
-// File › Import OWL ontology and SHACL shapes…: an ontology written by the
-// OWL export, with its shapes and data graph, becomes a new, unsaved model with
-// an import log (src/import/openOwlFiles.js).
+// File › Import OWL ontology and SHACL shapes…: an ontology (and its shapes and
+// data graph) becomes a new, unsaved model with an import log
+// (src/import/openOwlFiles.js); a plain ontology with axioms that may be rules
+// or constraints first opens the import dialog.
 export async function importOwlModel() {
   if (!api()?.openOwl) return
   if (!confirmDiscard('import an OWL ontology')) return
   const result = await api().openOwl()
   if (!result) return
   if (result.error) { alert(result.error); return }
-  try { openOwlFiles(result) }
-  catch (err) { alert(`Failed to import the ontology.${err?.message ? `\n${err.message}` : ''}`) }
+  try {
+    // axioms that may be rules or constraints: the import dialog asks (OwlImportDialog.jsx)
+    const first = importOwl({ ontology: result.content, shapes: result.shapes, data: result.data })
+    if (first.choices?.length) useOrmStore.setState({ owlImportDialog: { files: result, first } })
+    else openOwlFiles(result, { imported: first })
+  } catch (err) { alert(`Failed to import the ontology.${err?.message ? `\n${err.message}` : ''}`) }
 }
 
 // Resolves to true when the model was written.

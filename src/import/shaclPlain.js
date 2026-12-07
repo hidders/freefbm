@@ -505,9 +505,9 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
 // importPlainShacl({ quads, data }) → importPlainOwl's { data, log, name, plain }
 // for a shapes graph, data the data graph's quads (which tell data properties
 // from object properties where the shapes don't)
-export function importPlainShacl({ quads, data = [] }) {
+export function importPlainShacl({ quads, data = [], asConstraints = null }) {
   const onto = shapesAsOntology(quads, { data })
-  const res = importPlainOwl({ quads: onto.quads, extra: onto })
+  const res = importPlainOwl({ quads: onto.quads, extra: onto, asConstraints })
   res.log = res.log.map(e => ({ ...e, text: e.text.replace('a plain OWL ontology', 'a SHACL shapes graph').replace('a closed, finite reading of the ontology', 'a reading of the shapes graph') }))
   return res
 }
@@ -522,7 +522,7 @@ export function importPlainShacl({ quads, data = [] }) {
 // (sh:datatype xsd:date), and what both say (a functional property and
 // sh:maxCount 1) is one constraint. ontology and shapes may be the same quads
 // (one file holding both).
-export function importPlainBoth({ ontology, shapes, data = [], prefixes = {} }) {
+export function importPlainBoth({ ontology, shapes, data = [], prefixes = {}, asConstraints = null }) {
   const same = ontology === shapes
   // the ontology without shapes (a file may hold both)
   const shapeNodes = new Set(ontology.filter(q => q.predicate.value.startsWith(SH) || (q.predicate.value === TYPE && q.object.value.startsWith(SH))).map(q => `${q.subject.termType}:${q.subject.value}`))
@@ -564,7 +564,7 @@ export function importPlainBoth({ ontology, shapes, data = [], prefixes = {} }) 
   for (const q of ontology) if (!dropOnt.has(k(q))) push(q)
   for (const q of [...onto.quads, ...added]) if (!dropShp.has(k(q))) push(q)
   // the shapes' own ontology header is the ontology's when there is one
-  const res = importPlainOwl({ quads: merged.filter(q => !(q.subject.value === 'urn:freefbm:shapes')), prefixes, extra: { ...onto, name: undefined } })
+  const res = importPlainOwl({ quads: merged.filter(q => !(q.subject.value === 'urn:freefbm:shapes')), prefixes, extra: { ...onto, name: undefined }, asConstraints })
   res.log = res.log.filter(e => !/^The shapes graph is read as the ontology/.test(e.text))
   const n = dedupeConstraints(res.data)
   res.log.push({ level: 'note', text: `The ${same ? 'file holds an ontology and shapes' : 'ontology is read together with its shapes'}: the ontology gives the vocabulary, hierarchy and the axioms it states, the shapes add the constraints they check${n ? ` (${n} said by both, read once)` : ''}.` })
