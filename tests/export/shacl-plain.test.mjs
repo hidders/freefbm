@@ -72,3 +72,26 @@ test('severity Warning is deontic; deactivated shapes and string facets are left
   assert.ok(logged(/1 deactivated shape is left out/))
   assert.ok(logged(/Left out: the string constraint sh:pattern/))
 })
+
+test('SPARQL constraints use the prefixes sh:prefixes declares (also through owl:imports)', () => {
+  const ttl = `
+@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix ex: <http://example.org/p#> .
+ex: sh:declare [ sh:prefix "ex" ; sh:namespace "http://example.org/p#"^^xsd:anyURI ] .
+ex:Prefixes owl:imports ex: .
+ex:PersonShape a sh:NodeShape ; sh:targetClass ex:Person ;
+  sh:property [ sh:path ex:email ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:nick ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+  sh:sparql [ sh:prefixes ex:Prefixes ;
+    sh:select "SELECT $this ?other WHERE { $this ex:email ?e . ?other ex:email ?e . FILTER (!sameTerm($this, ?other)) }" ] ;
+  sh:sparql [ sh:prefixes ex: ;
+    sh:select "SELECT $this WHERE { FILTER NOT EXISTS { $this ex:nick ?n } }" ] .`
+  const { data, log } = importOwl({ ontology: ttl })
+  assert.ok(!log.some(e => /could not be read|sh:prefixes/.test(e.text)), log.map(e => e.text).join('\n'))
+  const sc = data.schema
+  const person = sc.objectTypes.find(o => o.name === 'Person')
+  const email = sc.factTypes.find(f => f.roles[0].objectTypeId === person.id && sc.objectTypes.find(o => o.id === f.roles[1].objectTypeId)?.name === 'Email')
+  assert.deepEqual(email.preferredUniqueness, [[1]], 'the key query names the reference mode')
+  const nick = sc.factTypes.find(f => f.roles[0].objectTypeId === person.id && sc.objectTypes.find(o => o.id === f.roles[1].objectTypeId)?.name === 'Nick')
+  assert.ok(nick.roles[0].mandatory || sc.externalConstraints.some(c => c.constraintType === 'formula'), 'the other query is read')
+})

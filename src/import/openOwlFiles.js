@@ -10,7 +10,9 @@ import { useOrmStore } from '../store/ormStore'
 import { layoutOrmDiagram } from '../layout/ormLayout'
 import { findRefMode } from '../utils/refMode'
 
-// diagrams with more elements than this start empty (auto layout takes long)
+// diagrams with more shapes than this start empty (auto layout takes long;
+// external constraints count too, as each is placed by a search: Pizza's 111
+// types and fact types with 566 constraints took over three minutes)
 const MAX_LAID_OUT = 250
 
 // imported: importOwl's result for these files when already computed (the
@@ -46,11 +48,11 @@ export function openOwlFiles({ path, content, shapes = null, data = null }, { im
   store.loadModel(full, null)
   const s = useOrmStore.getState()
   const diagram = s.diagrams.find(d => d.id === s.activeDiagramId) ?? s.diagrams[0]
-  const n = diagram?.occurrences?.length ?? 0
+  const n = (diagram?.occurrences?.length ?? 0) + (diagram?.constraintOccurrences?.length ?? 0)
   if (n > MAX_LAID_OUT) {
     // too large to lay out at once (and to read): start with an empty diagram
     s.applyDiagramLayout(diagram.id, { diagram: { ...diagram, occurrences: [], constraintOccurrences: [], subtypeOccurrences: [], subtypeEndpointOccs: {} } })
-    log.push({ level: 'note', text: `The schema has ${n} elements, too many for one diagram: the diagram starts empty. Grow (right of the diagram tabs) offers starting points and adds neighbours.` })
+    log.push({ level: 'note', text: `The schema has ${n} shapes (types, fact types and constraints), too many for one diagram: the diagram starts empty. Grow (right of the diagram tabs) offers starting points and adds neighbours.` })
   } else if (n) {
     try {
       // value types that only give reference modes are drawn in their entity types

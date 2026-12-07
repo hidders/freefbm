@@ -1209,9 +1209,17 @@ among the individuals; when there are none, or their
 only common superclass is \iri{owl:Thing}, it is a new entity type
 \emph{Thing}, the root of every type that has no named superclass, with
 a log entry. A union class expression as domain gets a new supertype of
-its members, placed below their least common superclass, also logged
-(members under different root types can share no supertype in \FBM; the
-first member is used then, with a warning). Ranges likewise.
+its members, placed below their least common superclass, also logged.
+Ranges likewise.
+
+\paragraph{Several root classes.} In \FBM\ a type belongs to one type
+hierarchy, while in OWL every class is below \iri{owl:Thing}. A class
+whose superclasses (or a union whose members) lie below two or more
+classes without superclasses of their own would have several root types;
+those root classes get the common supertype \emph{Thing} (the same new
+entity type as above), with a log entry and an import note naming them.
+Root classes that share no subclass stay apart, so their instances remain
+disjoint as \FBM\ root types are.
 
 \paragraph{Missing keys.} A class without an inherited or declared
 $\ax{HasKey}$ has no reference scheme. The import proposes one in this
