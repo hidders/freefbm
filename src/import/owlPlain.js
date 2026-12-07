@@ -272,6 +272,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   // a union's type sits below the members' least common superclass; members
   // under different root types get a common supertype Thing below
   const THING = 'thing:'
+  const listAnd = (ns) => ns.length < 2 ? ns.join('') : `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}`
   const nameOfKey = (k) => k === THING ? 'Thing' : k.startsWith('union:') ? unionMembers.get(k).map(local).map(n => pascal(words(n))).join('Or') : (labelOf(DataFactory.namedNode(k)) ?? local(k))
   const up = (c, seen = new Set()) => { if (seen.has(c)) return seen; seen.add(c); for (const e of edges) { const [a, b] = e.split('\n'); if (a === c) up(b, seen) } return seen }
   for (const [k, ms] of unionMembers) {
@@ -351,7 +352,25 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   }
 
   // ── Thing, when something has no domain or range ─────────────────────────
-  const thingNeeded = () => { if (!supsOf.has(THING)) { elNote({ cls: THING }, 'changed', 'Not a class of the ontology: the type of what properties without a domain or range relate.'); reps.push(THING); supsOf.set(THING, []); ancestors.set(THING, new Set([THING])) } return THING }
+  // OWL puts every class below owl:Thing, and a property whose domain or range
+  // is Thing may relate an instance of any class, so every root type goes
+  // below Thing (a type has one root, and the fact type's role must be
+  // playable by all of them)
+  let thingAll = false
+  const thingNeeded = () => {
+    if (thingAll) return THING
+    thingAll = true
+    const had = supsOf.has(THING)
+    if (!had) { reps.push(THING); supsOf.set(THING, []) }
+    const roots = reps.filter(c => c !== THING && !(supsOf.get(c) ?? []).length)
+    for (const c of roots) supsOf.set(c, [THING])
+    ancestors.clear()
+    reps.forEach(ancOf)
+    if (!had) elNote({ cls: THING }, 'changed', `Not a class of the ontology: the type of what properties without a domain or range relate, and the supertype of every root type (OWL puts every class below owl:Thing).`)
+    else if (roots.length) elNote({ cls: THING }, 'changed', `Also the supertype of every other root type, since a property without a domain or range relates instances of any class.`)
+    if (roots.length) note(`${roots.length} root type${roots.length === 1 ? '' : 's'} put below Thing, which a property without a domain or range needs: ${roots.slice(0, 6).map(nameOfKey).join(', ')}${roots.length > 6 ? ` and ${roots.length - 6} more` : ''}.`)
+    return THING
+  }
   const individualTypes = (node) => [...new Set(g.objects(node, TYPE).filter(t => classSet.has(t.value)).map(t => find(t.value)))]
   const leastCommon = (types) => {
     if (!types.length) return null
@@ -638,7 +657,8 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   const hasNominal = (n) => !!n && typeof n === 'object' && (n.t === 'nominal' || ['arg', 'left', 'right', 'body'].some(k => n[k]?.t && hasNominal(n[k])) || (Array.isArray(n.args) && n.args.some(a => a?.t && hasNominal(a))))
   let refsReady = false
   const deferred = []
-  const rootTypeOf = (t) => { for (let i = 0; i < 1000; i++) { const st = subtypes.find(x => x.subId === t); if (!st) return t; t = st.superId } return t }
+  // the type whose reference scheme identifies t's instances
+  const rootTypeOf = (t) => { for (let i = 0; i < 1000; i++) { const st = subtypes.find(x => x.subId === t); if (!st || st.inheritsPreferredIdentifier === false) return t; t = st.superId } return t }
   // the reference scheme of a root type: { f, e, v (role indexes), prop, iri }
   function refSchemeOf(root) {
     const ir = iriRef.find(([t]) => t === root)
@@ -911,6 +931,15 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
         const x = { typeId: t }
         const io = g.object(q.object, `${OWL}intersectionOf`)
         const rest = io ? g.list(io).filter(m => !named(m)) : [q.object]
+        // C ≡ A ⊔ B of named classes: A and B are subtypes of C, so C is not
+        // derived from them (a member defined over C would make a cycle): its
+        // subtypes cover it, a constraint
+        const uo = !io && g.object(q.object, `${OWL}unionOf`)
+        if (uo && g.list(uo).every(named)) {
+          addFormula({ t: 'forall', vars: [x], body: phi(q.object, x) }, `EquivalentClasses(${local(c)}, …)`, false, { el: ot })
+          elNote({ el: ot }, 'rewritten', `Defined in the ontology as the union of ${listAnd(g.list(uo).map(m => nameOfKey(find(m.value))))} (EquivalentClasses): those are its subtypes, and a constraint says that every ${ot.name} is one of them.`)
+          continue
+        }
         if (!subtypes.some(st => st.subId === t)) {
           // a union or an enumeration lies below C, not above it
           const sup = g.object(rest[0], `${OWL}unionOf`) || g.object(rest[0], `${OWL}oneOf`) ? null : typeOfExpr(rest[0])
@@ -1087,8 +1116,13 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     if (!t || !otById.has(t)) continue
     const parts = g.list(q.object).map(e => { const r = roleOfExpr(e); return r?.f ? { f: r.f, x: r.x, y: r.y } : null })
     if (parts.some(pt => !pt)) { leaveOut('a key over role properties'); continue }
-    const root = !subtypes.some(st => st.subId === t)
+    // a root of the ontology that the import put below Thing keeps its key as
+    // an identifier of its own
+    const ups = subtypes.filter(st => st.subId === t)
+    const belowThing = ups.length === 1 && ups[0].superId === typeOfKey.get(THING)
+    const root = !ups.length || belowThing
     const preferred = root && !keyed.has(t) && parts.every(pt => pt.f.roles[pt.x].objectTypeId === t && mandatoryOn(pt.f, pt.x) && uniqueOn(pt.f, pt.x))
+    if (preferred && belowThing) ups[0].inheritsPreferredIdentifier = false
     if (parts.length === 1) {
       const { f, x, y } = parts[0]
       if (!uniqueOn(f, y)) f.uniqueness.push({ id: `${f.id}_uc${y + 1}`, roles: [y] })

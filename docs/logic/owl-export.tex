@@ -1207,8 +1207,13 @@ shape with a property shape for $p$, counts as one). Without one, it is
 the least common named superclass of the stated types of $p$'s subjects
 among the individuals; when there are none, or their
 only common superclass is \iri{owl:Thing}, it is a new entity type
-\emph{Thing}, the root of every type that has no named superclass, with
-a log entry. A union class expression as domain gets a new supertype of
+\emph{Thing}, with a log entry. Since such a property may relate an
+instance of any class, as \iri{owl:Thing} contains every class, every
+type without a named superclass becomes a subtype of \emph{Thing}, so
+that its instances can play the property's role; \emph{Thing} is then
+the one root type, referred to by IRI, and a former root class with a key
+of its own keeps that key as its own preferred identifier (a subtype link
+that does not inherit the identifier). A union class expression as domain gets a new supertype of
 its members, placed below their least common superclass, also logged.
 Ranges likewise.
 
@@ -1219,7 +1224,8 @@ classes without superclasses of their own would have several root types;
 those root classes get the common supertype \emph{Thing} (the same new
 entity type as above), with a log entry and an import note naming them.
 Root classes that share no subclass stay apart, so their instances remain
-disjoint as \FBM\ root types are.
+disjoint as \FBM\ root types are, unless a property without a domain or
+range puts all of them below \emph{Thing} (above).
 
 \paragraph{Missing keys.} A class without an inherited or declared
 $\ax{HasKey}$ has no reference scheme. The import proposes one in this
@@ -1260,7 +1266,11 @@ constraints that the data must already meet:
 \begin{itemize}
   \item $\ax{EquivalentClasses}(C\ \varphi)$ with $\varphi$ a class
     expression: $C$ becomes a fully derived subtype with rule $\varphi$
-    (its members are then computed rather than stated);
+    (its members are then computed rather than stated), except when
+    $\varphi$ is a union $A_1 \sqcup \dots \sqcup A_n$ of named classes:
+    the $A_i$ are then subtypes of $C$ and a constraint says that they
+    cover $C$ (deriving $C$ from its own subtypes would make a cycle when
+    an $A_i$ is itself defined over $C$);
   \item property chains and transitivity: $r$ becomes a semi-derived fact
     type whose rule is the chain, or for a transitive $r$ the closure
     $[\TC_{x,y}\, r_0(x, y)](s, t)$ of its asserted part $r_0$;

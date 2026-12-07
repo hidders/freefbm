@@ -38,7 +38,15 @@ test('properties: readings, value types named after data properties, inverses as
 test('identification: keys of functional mandatory properties, else the IRI', () => {
   const nr = s.factTypes.find(f => f.roles[1].objectTypeId === ot('PersonNr').id)
   assert.deepEqual(nr.preferredUniqueness, [[1]])
-  assert.equal(ot('Department').refModeName, 'IRI')
+  // locatedIn has no domain or range: every root type goes below Thing, which
+  // is referred to by IRI; a root with a key keeps it as its own identifier
+  assert.equal(ot('Thing').refModeName, 'IRI')
+  const up = (t) => s.subtypes.filter(st => st.subId === ot(t).id)
+  assert.equal(up('Department')[0].superId, ot('Thing').id)
+  assert.notEqual(up('Department')[0].inheritsPreferredIdentifier, false)
+  assert.equal(up('Person')[0].superId, ot('Thing').id)
+  assert.equal(up('Person')[0].inheritsPreferredIdentifier, false)
+  assert.deepEqual(s.objectTypes.filter(o => o.kind === 'entity' && !s.subtypes.some(st => st.subId === o.id)).map(o => o.name), ['Thing'])
   const enrolKey = s.externalConstraints.find(c => c.isPreferredIdentifier && c.targetObjectTypeId === ot('Enrolment').id)
   assert.equal(enrolKey.sequences[0].length, 2)
 })
