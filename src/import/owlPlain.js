@@ -38,6 +38,7 @@
 
 import { DataFactory } from 'n3'
 import { Graph, constraintOfFormula } from './owl.js'
+import { sparqlFormula, tidyCounts } from './shapeFormulas.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
 import { exportOwl } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
@@ -77,8 +78,8 @@ const idPart = (s) => s.replace(/[^\w]+/g, '_')
 // importPlainOwl({ quads, prefixes }) → { data, log, name, plain }: plain says
 // how the ontology's IRIs map to the schema, for reading individuals
 // (plainDataPopulation).
-export function importPlainOwl({ quads, prefixes = {} }) {
-  const log = []
+export function importPlainOwl({ quads, prefixes = {}, extra = null }) {
+  const log = [...(extra?.log ?? [])]
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
   const g = new Graph(quads)
@@ -102,7 +103,7 @@ export function importPlainOwl({ quads, prefixes = {} }) {
     if (nt) out.note = nt
     return out
   }
-  const name = (ontIri && (labelOf(ontIri) ?? local(ontIri.value))) || 'Ontology'
+  const name = extra?.name ?? ((ontIri && (labelOf(ontIri) ?? local(ontIri.value))) || 'Ontology')
   const ids = new Set()
   const uid = (base) => { let id = idPart(base), n = 2; while (ids.has(id)) id = `${idPart(base)}_${n++}`; ids.add(id); return id }
   const left = new Map()   // what is left out → count
@@ -379,7 +380,10 @@ export function importPlainOwl({ quads, prefixes = {} }) {
       const v = g.value(f, XSD + fp)
       if (v != null) { out[side] = v; if (open) out[side === 'lower' ? 'lowerOpen' : 'upperOpen'] = true }
     }
-    return out.lower || out.upper ? [out] : null
+    if (!out.lower && !out.upper) return null
+    if (!out.upper) { delete out.upper; delete out.upperOpen; out.type = 'lower' }
+    else if (!out.lower) { delete out.lower; delete out.lowerOpen; out.type = 'upper' }
+    return [out]
   }
   const baseOf = (r) => named(r) ? r.value : g.value(r, `${OWL}onDatatype`) ?? (g.object(r, `${OWL}oneOf`) ? g.list(g.object(r, `${OWL}oneOf`))[0]?.datatype?.value : null)
   for (const d of datatypes) {
@@ -553,7 +557,7 @@ export function importPlainOwl({ quads, prefixes = {} }) {
         return { y: null, vars: vs.filter(v => v !== x), atom: { t: 'fact', factId: f.id, args: vs } }
       }
       const y = { typeId: rr.inv ? f.id : f.roles[rr.i].objectTypeId }
-      const link = { t: 'fact', factId: `${f.id}_il_${rr.i + 1}`, args: rr.inv ? [x, y] : [y, x] }
+      const link = { t: 'fact', factId: `${f.id}_il_${rr.i}`, args: rr.inv ? [x, y] : [y, x] }
       return { y, atom: link }
     }
     const y = { typeId: rr.f.roles[rr.y].objectTypeId }
@@ -617,16 +621,16 @@ export function importPlainOwl({ quads, prefixes = {} }) {
 
   // ── reading class axioms as constraints ───────────────────────────────────
   let nCon = 0
-  const addFormula = (formula, what) => {
+  const addFormula = (formula, what, deontic = false) => {
     try {
       const c = constraintOfFormula(formula, { typeById, subtypes })
-      constraints.push({ id: uid(`c_${++nCon}`), kind: 'constraint', ...c })
+      constraints.push({ id: uid(`c_${++nCon}`), kind: 'constraint', ...c, ...(deontic ? { deontic: true } : {}) })
     } catch (err) { warn(`${what} could not be read as a constraint (${err.message}); it is left out.`) }
   }
   // ∀x:C φ about one role of a fact type that C plays: mandatory, uniqueness,
   // frequency; else a constraint from the formula
   const atomOf = (n) => { while (n?.t === 'exists') n = n.body; return n?.t === 'fact' ? n : null }
-  function classAxiom(x, body, what) {
+  function classAxiom(x, body, what, deontic = false) {
     const parts = body.t === 'and' ? body.args : [body]
     for (const part of parts) {
       if (part.t === 'true') continue
@@ -634,7 +638,7 @@ export function importPlainOwl({ quads, prefixes = {} }) {
       if (part.t === 'exists' && part.body.t === 'fact' && part.body.args.filter(a => a === x).length === 1
         && part.body.args.every(a => a === x || part.vars.includes(a)) && part.vars.length === part.body.args.length - 1) {
         const f = facts.find(ft => ft.id === part.body.factId), i = part.body.args.indexOf(x)
-        if (f && f.roles[i].objectTypeId === x.typeId) { f.roles[i].mandatory = true; continue }
+        if (f && f.roles[i].objectTypeId === x.typeId) { mand(f.roles[i]); continue }
       }
       if (part.t === 'exists' && part.vars.length === 1 || part.t === 'count') {
         const atom = part.t === 'count' && part.body.t === 'fact' ? part.body : part.t === 'exists' && part.body.t === 'fact' ? part.body : null
@@ -642,18 +646,23 @@ export function importPlainOwl({ quads, prefixes = {} }) {
         const i = atom ? atom.args.indexOf(x) : -1
         if (f && f.roles.length === 2 && i >= 0 && f.roles[i].objectTypeId === x.typeId && atom.args[1 - i] === part.vars[0]) {
           const r = f.roles[i]
-          const uc = () => { if (!f.uniqueness.some(u => u.roles.length === 1 && u.roles[0] === i)) f.uniqueness.push({ id: `${f.id}_uc${i + 1}`, roles: [i] }) }
-          const fr = (range) => f.internalFrequency.push({ id: uid(`${f.id}_fr`), roles: [i], range: [range] })
-          if (part.t === 'exists') { r.mandatory = true; continue }
+          const uc = () => {
+            if (!f.uniqueness.some(u => u.roles.length === 1 && u.roles[0] === i)) f.uniqueness.push({ id: `${f.id}_uc${i + 1}`, roles: [i] })
+            if (deontic && !(f.deonticUniqueness ?? []).some(d => d.length === 1 && d[0] === i)) (f.deonticUniqueness ??= []).push([i])
+          }
+          const fr = (range) => f.internalFrequency.push({ id: uid(`${f.id}_fr`), roles: [i], range: [range], ...(deontic ? { deontic: true } : {}) })
+          if (part.t === 'exists') { mand(r); continue }
           if (part.op === '≤' && part.n === 1) { uc(); continue }
-          if (part.op === '=' && part.n === 1) { r.mandatory = true; uc(); continue }
+          if (part.op === '=' && part.n === 1) { mand(r); uc(); continue }
           if (part.op === '≤') { fr({ type: 'upper', upper: String(part.n) }); continue }
-          if (part.op === '≥') { r.mandatory = true; fr({ type: 'lower', lower: String(part.n) }); continue }
-          if (part.op === '=') { r.mandatory = true; fr({ type: 'single', value: String(part.n) }); continue }
+          if (part.op === '≥') { mand(r); fr({ type: 'lower', lower: String(part.n) }); continue }
+          if (part.op === '=') { mand(r); fr({ type: 'single', value: String(part.n) }); continue }
         }
       }
-      addFormula({ t: 'forall', vars: [x], body: part }, what)
+      addFormula({ t: 'forall', vars: [x], body: part }, what, deontic)
     }
+    // a deontic mandatory role keeps an alethic one alethic
+    function mand(r) { if (!r.mandatory) { r.mandatory = true; if (deontic) r.mandatoryDeontic = true } else if (!deontic) r.mandatoryDeontic = false }
   }
   const supersNamed = (c) => g.objects(DataFactory.namedNode(c), SUB).filter(named).map(t => t.value)
   for (const q of quads) {
@@ -665,8 +674,9 @@ export function importPlainOwl({ quads, prefixes = {} }) {
         if (!t) throw new Unsupported('a subclass axiom about no type of this ontology')
         const x = { typeId: t }
         const right = phi(q.object, x)
-        if (named(q.subject)) classAxiom(x, right, `SubClassOf(${local(q.subject.value)}, …)`)
-        else addFormula({ t: 'forall', vars: [x], body: { t: 'implies', left: phi(q.subject, x), right } }, 'A general class axiom')
+        const deo = !!extra?.deontic?.has(q.object.value)
+        if (named(q.subject)) classAxiom(x, right, `SubClassOf(${local(q.subject.value)}, …)`, deo)
+        else addFormula({ t: 'forall', vars: [x], body: { t: 'implies', left: phi(q.subject, x), right } }, 'A general class axiom', deo)
       } else if (p === `${OWL}equivalentClass` && named(q.subject) && !named(q.object)) {
         const c = find(q.subject.value), t = typeOfKey.get(c)
         if (!t) continue
@@ -837,6 +847,88 @@ export function importPlainOwl({ quads, prefixes = {} }) {
     iriRef.push([ot.id, f.id])
   }
   if (iriRef.length) note(`${iriRef.length} entity type${iriRef.length === 1 ? ' has' : 's have'} no key of functional, mandatory properties: ${iriRef.length === 1 ? 'it is' : 'they are'} referred to by IRI (${iriRef.map(([t]) => otById.get(t)?.name).join(', ')}).`)
+  // ── what a shapes graph says beyond OWL (shaclPlain.js) ───────────────────
+  if (extra) {
+    const imp = (l, r) => l.t === 'true' ? r : { t: 'implies', left: l, right: r }
+    for (const r of extra.residual ?? []) {
+      try {
+        const t = named(r.focus) ? typeOfKey.get(find(r.focus.value)) : typeOfExpr(r.focus)
+        if (!t) throw new Unsupported(`sh:${r.kind} about no type of this schema`)
+        const x = { typeId: t }
+        const guard = named(r.focus) ? { t: 'true' } : phi(r.focus, x)
+        const a = stepOf(r.p, x), b = stepOf(r.q, x)
+        if (a.vars || b.vars) throw new Unsupported(`sh:${r.kind} on a role of a fact type that is not objectified`)
+        let body
+        if (r.kind === 'equals' || r.kind === 'disjoint') {
+          const bAtom = { ...b.atom, args: b.atom.args.map(v => v === b.y ? a.y : v) }
+          body = { t: 'forall', vars: [a.y], body: r.kind === 'equals' ? { t: 'iff', left: a.atom, right: bAtom } : { t: 'not', arg: { t: 'and', args: [a.atom, bAtom] } } }
+        } else body = { t: 'forall', vars: [a.y, b.y], body: { t: 'implies', left: { t: 'and', args: [a.atom, b.atom] }, right: { t: 'vcmp', op: r.kind === 'lessThan' ? '<' : '≤', left: a.y, right: b.y } } }
+        addFormula({ t: 'forall', vars: [x], body: imp(guard, body) }, `${r.what ?? 'A shape'} (sh:${r.kind})`, r.deontic)
+      } catch (err) { if (!(err instanceof Unsupported)) throw err; leaveOut(err.message) }
+    }
+    if (extra.sparql?.length) {
+      const vocab = plainVocab()
+      for (const c of extra.sparql) {
+        try {
+          const focus = c.focus ? typeOfKey.get(find(c.focus)) ?? null : null
+          if (c.focus && !focus) throw new Error('its focus class is no type of this schema')
+          const f = positive(tidyCounts(sparqlFormula(c.select, { focus, vocab })))
+          if (f.t === 'forall' && f.vars.length === 1 && f.vars[0].typeId === focus) classAxiom(f.vars[0], f.body, c.what, c.deontic)
+          else addFormula(f, c.what, c.deontic)
+        } catch (err) { warn(`${c.what}: a SPARQL constraint could not be read (${err.message}); it is left out.`) }
+      }
+    }
+  }
+  // ¬∀v̄ ¬φ as ∃v̄ φ, ¬∃v̄ ¬φ as ∀v̄ φ (NOT EXISTS read back)
+  function positive(f) {
+    if (!f || typeof f !== 'object') return f
+    if (f.t === 'not' && (f.arg.t === 'forall' || f.arg.t === 'exists') && f.arg.body.t === 'not')
+      return { t: f.arg.t === 'forall' ? 'exists' : 'forall', vars: f.arg.vars, body: positive(f.arg.body.arg) }
+    if (f.t === 'not' && f.arg.t === 'not') return positive(f.arg.arg)
+    const out = { ...f }
+    for (const k of ['arg', 'body', 'left', 'right']) if (f[k] && typeof f[k] === 'object' && f[k].t) out[k] = positive(f[k])
+    if (Array.isArray(f.args) && f.args.every(a => a && typeof a === 'object' && a.t && !('typeId' in a))) out.args = f.args.map(positive)
+    return out
+  }
+  // the vocabulary shapeFormulas.js reads SPARQL queries with
+  function plainVocab() {
+    const factById = new Map(facts.map(f => [f.id, f]))
+    const into = new Map()   // value type → properties whose objects are its values
+    for (const p of propRep.keys()) {
+      const rr = factOfProp.get(repOf(p).rep)
+      if (!rr || !dataProps.has(repOf(p).rep)) continue
+      const v = rr.roles[1].objectTypeId
+      if (!into.has(v)) into.set(v, [])
+      into.get(v).push(p)
+    }
+    for (const [c, ps] of reified) ps.forEach((p, i) => { const v = reifiedFacts.get(c).roles[i].objectTypeId; if (otById.get(v)?.kind === 'value') { if (!into.has(v)) into.set(v, []); into.get(v).push(p) } })
+    const supsT = (t) => subtypes.filter(st => st.subId === t).map(st => st.superId)
+    const belowT = (a, b) => { const seen = new Set(); const go = (t) => t === b || (!seen.has(t) && (seen.add(t), supsT(t).some(go))); return a != null && go(a) }
+    return {
+      cls(iri) {
+        if (reified.has(iri) && !objectifiedIris.has(iri)) return null
+        const t = classSet.has(iri) || objectifiedIris.has(iri) ? typeOfKey.get(find(iri)) : null
+        return t ? { typeId: t } : null
+      },
+      prop(iri) {
+        if (!propRep.has(iri) || keyProps.has(iri)) return null
+        const { rep, rev } = repOf(iri)
+        const f = factOfProp.get(rep)
+        return f ? { factId: f.id, subj: rev ? 1 : 0, obj: rev ? 0 : 1 } : null
+      },
+      rho(iri) { for (const [c, ps] of reified) { const i = ps.indexOf(iri); if (i >= 0) return { factId: reifiedFacts.get(c).id, i } } return null },
+      players: (id) => factById.get(id)?.roles.map(r => r.objectTypeId) ?? [],
+      valueTypeOf(iris) {
+        for (const [v, ps] of into) if (ps.length === iris.length && iris.every(p => ps.includes(p))) return v
+        if (iris.length === 1) for (const [v, ps] of into) if (ps.includes(iris[0])) return v
+        return null
+      },
+      valuePropsOf: (v) => into.get(v) ?? [],
+      superOf: supsT,
+      below: belowT,
+    }
+  }
+
   // a stored fact type with no uniqueness constraint has the spanning one
   for (const f of facts) if (f.roles.length > 1 && !f.uniqueness.length) f.uniqueness.push({ id: `${f.id}_uc${f.roles.map((_, i) => i + 1).join('')}`, roles: f.roles.map((_, i) => i) })
 

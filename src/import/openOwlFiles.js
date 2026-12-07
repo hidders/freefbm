@@ -14,7 +14,7 @@ const MAX_LAID_OUT = 250
 
 export function openOwlFiles({ path, content, shapes = null, data = null }) {
   const store = useOrmStore.getState()
-  const { data: model, log, name, plain } = importOwl({ ontology: content, shapes })
+  const { data: model, log, name, plain } = importOwl({ ontology: content, shapes, data })
   let full = model
   if (plain) {
     // a plain ontology: its individuals (and the data graph's) are the sample population

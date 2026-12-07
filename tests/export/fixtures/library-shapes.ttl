@@ -1,0 +1,93 @@
+# A hand-written SHACL shapes graph (no OWL ontology beside it), for the plain
+# SHACL import (src/import/shaclPlain.js). Its data graph is
+# library-shapes.data.ttl.
+@prefix : <http://example.org/library#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://example.org/library/shapes> a owl:Ontology ; rdfs:label "Library (shapes)" .
+
+# an implicit class target: a class that is a shape
+:Member a rdfs:Class, sh:NodeShape ;
+  rdfs:comment "Someone who may borrow books." ;
+  sh:property [ sh:path :memberId ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ; sh:pattern "^M[0-9]+$" ] ;
+  sh:property [ sh:path :name ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path :email ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+  sh:property [ sh:path :phone ; sh:datatype xsd:string ; sh:maxCount 1 ] ;
+  sh:or ( [ sh:path :email ; sh:minCount 1 ] [ sh:path :phone ; sh:minCount 1 ] ) ;
+  # a key: no two members share a member id
+  sh:sparql [
+    a sh:SPARQLConstraint ;
+    sh:message "Two members have one member id." ;
+    sh:select """
+      PREFIX : <http://example.org/library#>
+      SELECT $this ?other WHERE {
+        $this :memberId ?id .
+        ?other :memberId ?id .
+        FILTER (!sameTerm($this, ?other))
+      }""" ] .
+
+:StaffMemberShape a sh:NodeShape ;
+  sh:targetClass :Staff ;
+  sh:class :Member ;
+  sh:property [ sh:path :worksAt ; sh:class :Branch ; sh:minCount 1 ; sh:maxCount 1 ] .
+
+:BranchShape a sh:NodeShape ;
+  sh:targetClass :Branch ;
+  sh:property [ sh:path :branchName ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path [ sh:inversePath :worksAt ] ; sh:minCount 1 ] ;
+  sh:sparql [ a sh:SPARQLConstraint ;
+    sh:select "SELECT $this ?other WHERE { ?other a <http://example.org/library#Branch> . FILTER (?other != $this) $this <http://example.org/library#branchName> ?a . ?other <http://example.org/library#branchName> ?b . FILTER (?a = ?b) }" ] .
+
+:BookShape a sh:NodeShape ;
+  sh:targetClass :Book ;
+  sh:property [ sh:path :isbn ; sh:datatype xsd:string ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path :title ; sh:datatype xsd:string ; sh:minCount 1 ] ;
+  sh:property [ sh:path :pages ; sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 1 ; sh:maxInclusive 5000 ] ;
+  sh:property [ sh:path :genre ; sh:datatype xsd:string ; sh:in ( "fiction" "non-fiction" "poetry" ) ] ;
+  sh:property [ sh:path :heldAt ; sh:class :Branch ; sh:minCount 1 ] ;
+  sh:sparql [ a sh:SPARQLConstraint ;
+    sh:select "SELECT $this ?other WHERE { ?other a <http://example.org/library#Book> . FILTER (?other != $this) $this <http://example.org/library#isbn> ?v . ?other <http://example.org/library#isbn> ?v . }" ] .
+
+:LoanShape a sh:NodeShape ;
+  sh:targetClass :Loan ;
+  sh:property [ sh:path :borrower ; sh:class :Member ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path :book ; sh:class :Book ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path :loanDate ; sh:datatype xsd:date ; sh:minCount 1 ; sh:maxCount 1 ; sh:lessThan :dueDate ] ;
+  sh:property [ sh:path :dueDate ; sh:datatype xsd:date ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:sparql [ a sh:SPARQLConstraint ;
+    sh:select "SELECT $this ?other WHERE { ?other a <http://example.org/library#Loan> . FILTER (?other != $this) $this <http://example.org/library#book> ?b . ?other <http://example.org/library#book> ?b . $this <http://example.org/library#loanDate> ?d . ?other <http://example.org/library#loanDate> ?e . FILTER (?d = ?e) }" ] .
+
+# a recommendation, not a rule: a member has at most 5 loans
+:LoanLimit a sh:NodeShape ;
+  sh:targetClass :Member ;
+  sh:severity sh:Warning ;
+  sh:property [ sh:path [ sh:inversePath :borrower ] ; sh:maxCount 5 ] .
+
+# staff may not borrow from the branch they work at
+:NoOwnBranch a sh:NodeShape ;
+  sh:targetClass :Staff ;
+  sh:property [ sh:path :favouriteBranch ; sh:class :Branch ; sh:maxCount 1 ; sh:disjoint :worksAt ] .
+
+# an old rule, switched off
+:OldRule a sh:NodeShape ;
+  sh:targetClass :Book ;
+  sh:deactivated true ;
+  sh:property [ sh:path :pages ; sh:minCount 1 ] .
+
+# each subject of reviewOf is a Review
+:ReviewSubjects a sh:NodeShape ; sh:targetSubjectsOf :reviewOf ; sh:class :Review .
+:ReviewShape a sh:NodeShape ;
+  sh:targetClass :Review ;
+  sh:property [ sh:path :reviewOf ; sh:class :Book ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path :writtenBy ; sh:class :Member ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path :stars ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:maxCount 1 ; sh:minInclusive 1 ; sh:maxInclusive 5 ] ;
+  sh:sparql [ a sh:SPARQLConstraint ;
+    sh:message "A member reviews a book only after borrowing it." ;
+    sh:select """SELECT $this WHERE {
+      $this <http://example.org/library#reviewOf> ?b ; <http://example.org/library#writtenBy> ?m .
+      FILTER NOT EXISTS { ?l <http://example.org/library#book> ?b ; <http://example.org/library#borrower> ?m . }
+    }""" ] .
