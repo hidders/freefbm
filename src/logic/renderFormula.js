@@ -74,7 +74,10 @@ function maxInScope(f, baseOf, scope = new Map(), max = new Map()) {
 export function renderFormula(formula, ctx, names = new Map()) {
   // A variable over the intersection of several types is named after all of
   // them, joined by &: Student&Employee.
-  const baseOf = (v) => v.typeIds?.length > 1 ? v.typeIds.map(ctx.typeName).join('&') : ctx.typeName(v.typeId)
+  // A namespace prefix (hr:Person, a name the schema has in two namespaces)
+  // stays on type atoms; variables drop it and get subscripts instead.
+  const varBase = (id) => ctx.typeName(id).replace(/^[A-Za-z][A-Za-z0-9_-]*:(?=\S)/, '')
+  const baseOf = (v) => v.typeIds?.length > 1 ? v.typeIds.map(varBase).join('&') : varBase(v.typeId)
   const max = maxInScope(formula, baseOf)
   const inScope = []            // [{ v, base, index }]
   const out = []
@@ -93,7 +96,10 @@ export function renderFormula(formula, ctx, names = new Map()) {
   }
   const unbind = (n) => { inScope.splice(inScope.length - n, n) }
 
-  const pushVar = (v) => push(nameOf(v), 'var')
+  // A variable carries its type's id (not for one over an intersection of
+  // types), so panels can underline it by namespace as they do its type.
+  const typeOfVar = (v) => (v?.typeIds?.length > 1 ? undefined : v?.typeId)
+  const pushVar = (v) => push(nameOf(v), 'var', typeOfVar(v) ? { typeId: typeOfVar(v) } : undefined)
 
   const wrapped = (f) => { push('('); render(f); push(')') }
 
@@ -170,7 +176,7 @@ export function renderFormula(formula, ctx, names = new Map()) {
         return
       }
       case 'type':
-        push(ctx.typeName(f.typeId), 'type'); push('('); pushVar(f.arg); push(')')
+        push(ctx.typeName(f.typeId), 'type', { typeId: f.typeId }); push('('); pushVar(f.arg); push(')')
         return
       case 'true':
         push('⊤', 'op')
@@ -235,7 +241,7 @@ export function renderFormula(formula, ctx, names = new Map()) {
         f.vars.forEach((v, i) => {
           if (k > 1 && i % k === 0) push(i ? ',(' : '(', 'punct', { sub: true })
           else if (i) push(',', 'punct', { sub: true })
-          bind(v); push(nameOf(v), 'var', { sub: true })
+          bind(v); push(nameOf(v), 'var', { sub: true, ...(typeOfVar(v) ? { typeId: typeOfVar(v) } : {}) })
           if (k > 1 && i % k === k - 1) push(')', 'punct', { sub: true })
         })
         push(' ')

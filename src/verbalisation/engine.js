@@ -52,7 +52,25 @@ export function verbalise(input, ctx, language, options = {}) {
   const phrase = makePhraser(ctx, language, names, trace, options.stats)
   const out = phrase('sentence', normalise(formula), {})
   if (!out) throw new Error('no rule applies')
-  return { ...linearise(out, language), trace, formula }
+  const lin = linearise(out, language)
+  return { ...lin, tokens: withTypeIds(lin.tokens, phrase.seen), trace, formula }
+}
+
+// Gives each name token (cls 'type') the id of the type it names, so panels
+// can mark names by namespace (NamespaceName.jsx): the longest name the
+// lexicon gave for a type that the token starts with (case forms and plurals
+// built by a language from the name still start with it, mostly). A token
+// naming several types (Course&Term) gets none.
+function withTypeIds(tokens, seen) {
+  if (!seen?.size) return tokens
+  const names = [...seen.keys()].sort((a, b) => b.length - a.length)
+  return tokens.map(t => {
+    if (t.cls !== 'type' || t.text.includes('&')) return t
+    const text = t.text.replace(/[₀-₉]+$/u, '')
+    const low = text.toLowerCase()
+    const n = names.find(n => low.startsWith(n.toLowerCase()))
+    return n ? { ...t, typeId: seen.get(n) } : t
+  })
 }
 
 // The helpers rules get (h.reading, h.typeLabel, …), for phrases built
@@ -64,7 +82,15 @@ export function phraseKit(ctx, language, env = {}) {
 function makePhraser(ctx, lang, names, trace, stats) {
   // Names come from the language's lexicon; subscripts (Course₁) from the
   // names the formula shows.
-  const lex = (typeId) => typeLexicon(ctx, typeId, lang.id)
+  // Every name the lexicon gives, with its type (see withTypeIds).
+  const seen = new Map()
+  const lex = (typeId) => {
+    const e = typeLexicon(ctx, typeId, lang.id)
+    for (const s of [e.name, e.plural, ...Object.values(e.forms ?? {})]) {
+      if (typeof s === 'string' && s && !seen.has(s)) seen.set(s, typeId)
+    }
+    return e
+  }
   const typeIdsOf = (v) => (v.typeIds?.length > 1 ? v.typeIds : [v.typeId])
   const baseName = (v) => typeIdsOf(v).map(t => lex(t).name).join('&')
   const subscript = (v) => (v.t === 'wild' ? '' : /[₀-₉]*$/u.exec(names.get(v) ?? '')[0])
@@ -149,6 +175,7 @@ function makePhraser(ctx, lang, names, trace, stats) {
     return h
   }
   phrase.helpers = helpers
+  phrase.seen = seen
 
   // The fact type (or implied link) of a fact atom.
   const factOf = (atom) => ctx.factById.get(atom.factId) ?? ctx.linkById?.get(atom.factId)

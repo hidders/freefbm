@@ -6,6 +6,7 @@ const MAX_HISTORY = 60
 function snapshot(state) {
   return JSON.stringify({
     schemas:        state.schemas,
+    namespaces:     state.namespaces,
     objectTypes:    state.objectTypes,
     facts:          state.facts,
     subtypes:       state.subtypes,

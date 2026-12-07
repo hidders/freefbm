@@ -1,6 +1,8 @@
 import { entityBounds } from '../components/ObjectTypeNode'
 import { factBounds, makeImplicitLinkFact } from '../components/FactTypeNode'
 import { getDiagramElements } from '../hooks/useDiagramElements'
+import { diagramNamespaceMarks } from './namespaces.js'
+import { DIAGRAM_FONT, measureDiagramText } from '../diagram/diagramFont.js'
 
 const PAD = 30
 
@@ -141,6 +143,31 @@ function withTextBounds(bounds, group) {
   return b
 }
 
+// The namespace legend (NamespaceLayer.jsx's, drawn on the canvas as HTML)
+// as SVG below the diagram's bottom left corner: { svg, height, width }, or
+// null when the diagram marks no namespaces.
+export function namespaceLegendSvg(store, x, y) {
+  const diagram = store.diagrams?.find(d => d.id === store.activeDiagramId)
+  if (!diagram) return null
+  const { objectTypes, facts } = getDiagramElements(store)
+  const marks = diagramNamespaceMarks(store, diagram, [...objectTypes, ...facts])
+  if (marks.style === 'off' || !marks.legend.length) return null
+  const ROW = 15, FS = 10, SW = 14
+  const font = DIAGRAM_FONT.replace(/'/g, '&apos;')
+  const parts = [`<text x="${x}" y="${y + FS}" style="font-family:${font};font-size:${FS}px;font-weight:700;fill:#333">Namespaces</text>`]
+  let width = measureDiagramText('Namespaces', FS, 700)
+  marks.legend.forEach(({ ns, marked, isDefault }, i) => {
+    const ry = y + 6 + (i + 1) * ROW
+    const label = `${ns.prefix}  ${ns.label}${isDefault ? ' (this schema)' : ''}`
+    width = Math.max(width, SW + 6 + measureDiagramText(label, FS))
+    parts.push(`<rect x="${x}" y="${ry - 9}" width="${SW}" height="10" rx="2.5" style="fill:${ns.colour};fill-opacity:${marked ? 1 : 0.35};stroke:rgba(0,0,0,0.25);stroke-width:0.5"/>`)
+    const rest = `${ns.label}${isDefault ? ' (this schema)' : ''}`
+    parts.push(`<text x="${x + SW + 6}" y="${ry}" style="font-family:${font};font-size:${FS}px;fill:#333"><tspan style="font-weight:700">${escapeHtml(ns.prefix)}</tspan><tspan dx="6">${escapeHtml(rest)}</tspan></text>`)
+  })
+  const height = 6 + (marks.legend.length + 1) * ROW
+  return { svg: `<g class="namespace-legend">${parts.join('')}</g>`, height, width }
+}
+
 export async function triggerPdfExport(store) {
   if (!window.electronAPI) return
 
@@ -167,6 +194,11 @@ export async function triggerPdfExport(store) {
   if (!diagramGroup) return
   bounds = withTextBounds(bounds, diagramGroup)
   if (!bounds) return
+
+  // The namespace legend goes below the diagram, at its left edge.
+  const legend = erd ? null : namespaceLegendSvg(store, bounds.minX + PAD, bounds.maxY)
+  if (legend) bounds = { ...bounds, maxY: bounds.maxY + legend.height + PAD / 2,
+    maxX: Math.max(bounds.maxX, bounds.minX + PAD + legend.width + PAD) }
 
   const { minX, minY, maxX, maxY } = bounds
   const vbW = maxX - minX
@@ -206,6 +238,7 @@ export async function triggerPdfExport(store) {
     `     width="${vbW}" height="${vbH}">`,
     defsStr,
     groupStr,
+    legend?.svg ?? '',
     `</svg>`,
   ].join('\n')
 

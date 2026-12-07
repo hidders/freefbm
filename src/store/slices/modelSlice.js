@@ -29,6 +29,7 @@ import { mkGroup, loadGroups, pruneGroups } from '../../utils/groups.js'
 import { mkPropertyDefinition, loadPropertyDefinitions, dropPropertyValues } from '../../utils/customProperties.js'
 import { loadMappings } from '../../mapping/mapping.js'
 import { compactMapping } from '../../mapping/sameModel.js'
+import { loadNamespaces } from '../../utils/namespaces.js'
 
 function readSidebar() {
   const dflt = { open: true, tab: 'browser', width: 270 }
@@ -870,6 +871,8 @@ export function createModelSlice(set, get) {
         viewLanguage: fileLanguage(d.schema?.language),
         languages: Array.isArray(d.schema?.languages) ? d.schema.languages.filter(l => typeof l === 'string') : [],
         propertyDefinitions: loadPropertyDefinitions(d.schema?.propertyDefinitions),
+        // a schema without a default namespace gets one (ormStore's set)
+        namespaces: loadNamespaces(d.schema?.namespaces),
         mappings,
         views,
         exchanges: loadExchanges(d.schema?.exchanges, mappingIds),
@@ -948,7 +951,7 @@ export function createModelSlice(set, get) {
         pan, zoom,
         mandatoryDotPosition, showReferenceMode, showRoleNames,
         showSequenceMembership, showConstraintQueries, objectTypeNameDisplay, removeNameCharacters,
-        showMinimap, minimapPos, languages, groups, propertyDefinitions, schemas, mappings, views, exchanges,
+        showMinimap, minimapPos, languages, groups, propertyDefinitions, schemas, namespaces, mappings, views, exchanges,
       } = state
       // Strip in-memory-only selection state; flush current pan/zoom + display settings into diagrams
       const cleanDiagrams = diagrams.map(({ multiSelectedIds: _, ...d }) => ({
@@ -979,6 +982,7 @@ export function createModelSlice(set, get) {
         version: 3,
         schema: {
           schemas,
+          ...(namespaces?.length && { namespaces }),
           objectTypes:          objectTypes.map(strip),
           factTypes:            facts.map(f => strip(f.implicitLinks ? { ...f, implicitLinks: f.implicitLinks.map(strip) } : f)),
           ...(base !== BASE_LANGUAGE && { language: base }),

@@ -8,6 +8,8 @@ import { layoutOrmDiagram } from '../layout/ormLayout'
 import { layoutMappingDiagram } from '../layout/mappingLayout'
 import { diagramCoverage } from '../utils/neighbourhood.js'
 import StartingPoints from './StartingPoints'
+import { createPortal } from 'react-dom'
+import { diagramNamespaceMarks } from '../utils/namespaces.js'
 
 export default function DiagramTabs() {
   const store = useOrmStoreIgnoring('pan', 'zoom')
@@ -343,6 +345,8 @@ export default function DiagramTabs() {
         )}
         {/* Growing mode: "+n" badges where neighbours are not shown, and how much of the schema is on a diagram. */}
         {activeDiagram && !mapping && <GrowSwitch diagram={activeDiagram} />}
+        {/* Namespace tabs or fills and their legend (NamespaceLayer.jsx). */}
+        {activeDiagram && !isErdDiagram(store, activeDiagram) && (store.namespaces?.length ?? 0) > 1 && <NamespacesSwitch diagram={activeDiagram} />}
         {/* A relational schema shows tables (an ERD), or in Advanced mode its logical (ORM2) view. */}
         {activeDiagram && isRelational && isErdDiagram(store, activeDiagram) && (
           <button title="Lay the tables out afresh (forgets the positions of moved tables)" className="ui-btn"
@@ -456,6 +460,69 @@ function FaceSwitch({ schemaId, logical }) {
             color: id === current ? '#fff' : 'var(--ink-3)',
           }}>{label}</div>
       ))}
+    </div>
+  )
+}
+
+
+// Namespaces switch: marks each shape's namespace with a tab on its corner or
+// a pale fill (docs/logic/namespaces.tex, Section sec:colour), with a legend.
+// Shown when the file has two or more namespaces.
+function NamespacesSwitch({ diagram }) {
+  const [open, setOpen] = useState(null)
+  const ref = useRef(null)
+  const objectTypes = useOrmStore(s => s.objectTypes)
+  const facts = useOrmStore(s => s.facts)
+  const namespaces = useOrmStore(s => s.namespaces)
+  const schemas = useOrmStore(s => s.schemas)
+  const marks = useMemo(() => {
+    const ids = new Set((diagram.occurrences ?? []).map(o => o.schemaElementId))
+    const els = [...objectTypes, ...facts].filter(e => ids.has(e.id))
+    return diagramNamespaceMarks({ namespaces, schemas }, diagram, els)
+  }, [objectTypes, facts, namespaces, schemas, diagram])
+  useEffect(() => {
+    if (!open) return
+    const close = (e) => { if (!ref.current?.contains(e.target)) setOpen(null) }
+    const esc = (e) => { if (e.key === 'Escape') setOpen(null) }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc) }
+  }, [open])
+  const on = marks.style !== 'off'
+  const setC = (patch) => useOrmStore.getState().setNamespaceColours(diagram.id, { style: marks.style, markDefault: marks.markDefault, ...patch })
+  const item = (label, checked, onClick, title) => (
+    <div role="menuitemcheckbox" aria-checked={checked} title={title} className="namespaces-menu-item"
+      onClick={() => { onClick(); setOpen(null) }}
+      style={{ display: 'flex', gap: 8, padding: '4px 12px', cursor: 'pointer', whiteSpace: 'nowrap' }}
+      onMouseEnter={e => { e.currentTarget.style.background = 'var(--bg-raised)' }}
+      onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}>
+      <span style={{ width: 12, flex: 'none' }}>{checked ? '✓' : ''}</span>{label}
+    </div>
+  )
+  return (
+    <div className="namespaces-switch" style={{ display: 'flex', alignItems: 'center', fontSize: 11, userSelect: 'none' }}>
+      <button className="ui-btn" aria-pressed={on}
+        title={on ? 'Stop marking namespaces on this diagram' : 'Mark the namespace of each shape on this diagram, with a legend'}
+        onClick={() => setC({ style: on ? 'off' : 'tab' })}
+        style={{ borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
+      >Namespaces</button>
+      <button className="ui-btn namespaces-style" aria-haspopup="menu" aria-expanded={!!open} title="How namespaces are marked"
+        onMouseDown={e => e.stopPropagation()}
+        onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setOpen(open ? null : { x: r.right, y: r.bottom + 4 }) }}
+        style={{ borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderLeft: 'none', padding: '0 5px' }}
+      ><span className="ui-caret">▾</span></button>
+      {open && createPortal(
+        <div ref={ref} role="menu" className="namespaces-menu" style={{ position: 'fixed', left: Math.max(8, open.x - 280), top: open.y, width: 280, zIndex: 1000,
+          background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 6, boxShadow: '0 6px 24px rgba(0,0,0,0.18)', padding: '4px 0', fontSize: 12, color: 'var(--ink-1)' }}>
+          {item('Tab on each shape', marks.style === 'tab', () => setC({ style: 'tab' }), 'A small tab in the namespace colour on the corner of each shape')}
+          {item('Fill', marks.style === 'fill', () => setC({ style: 'fill' }), 'A pale fill in the namespace colour (a group fill wins; such shapes get a tab)')}
+          {item('Off', marks.style === 'off', () => setC({ style: 'off' }), 'No marks; a name the diagram shows in two namespaces still gets a prefix tab')}
+          <div style={{ borderTop: '1px solid var(--border)', margin: '4px 0' }}/>
+          {item("Mark the schema's own namespace too", marks.markDefault, () => setC({ markDefault: !marks.markDefault }),
+            "Also mark the elements in this schema's default namespace")}
+          <div style={{ borderTop: '1px solid var(--border)', margin: '4px 0' }}/>
+          {item('Namespaces…', false, () => useOrmStore.getState().openNamespacesDialog(schemas.find(s => s.id === diagram.schemaId)?.namespaceId), 'Edit prefixes, labels and colours')}
+        </div>, document.body)}
     </div>
   )
 }

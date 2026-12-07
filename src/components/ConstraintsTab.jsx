@@ -9,6 +9,7 @@ import { negativeForm } from '../verbalisation/negative.js'
 import { useVerbalisation, openWorkbench } from '../verbalisation/workbench.js'
 import { activeRelationalFace } from '../relational/face'
 import RelationalConstraints from './RelationalConstraints'
+import { useNamespaceUnderline } from './NamespaceLayer'
 import { FONT_SCALES, usePanelFontScale, stepPanelFontScale, onPanelFontScaleKey } from '../utils/panelFontScale'
 
 // ── Constraints tab ─────────────────────────────────────────────────────────
@@ -208,6 +209,7 @@ function Entry({ e, ctx, view, negative, language }) {
 // A formula's verbalisation, positive or negative. Hovering shows the rules
 // that built it.
 export function Sentence({ formula, ctx, language, negative = false }) {
+  const nsMark = useNamespaceUnderline()
   const result = useMemo(() => {
     try { return verbalise(formula, ctx, language, { negative }) } catch (err) { return { error: err.message } }
   }, [formula, ctx, language, negative])
@@ -218,7 +220,7 @@ export function Sentence({ formula, ctx, language, negative = false }) {
     <div title={`Rules: ${result.trace.join(' › ')}`}
       style={{ fontSize: 13, lineHeight: 1.5, whiteSpace: 'pre-wrap', userSelect: 'text', marginBottom: 1 }}>
       {result.tokens.map((t, i) => (
-        <React.Fragment key={i}>{t.space ? ' ' : ''}<span style={SENTENCE_STYLE[t.cls]}>{t.text}</span></React.Fragment>
+        <React.Fragment key={i}>{t.space ? ' ' : ''}<NameSpan style={SENTENCE_STYLE[t.cls]} mark={nsMark(t.typeId)}>{t.text}</NameSpan></React.Fragment>
       ))}
     </div>
   )
@@ -294,7 +296,16 @@ function ToggleButton({ on, onClick, title, children }) {
   )
 }
 
+// A token, underlined in its namespace's colour when `mark` says so
+// (useNamespaceUnderline).
+export function NameSpan({ style, mark, children }) {
+  return mark
+    ? <span style={{ ...style, ...mark.style }} title={mark.title}>{children}</span>
+    : <span style={style}>{children}</span>
+}
+
 export function Formula({ formula, ctx }) {
+  const nsMark = useNamespaceUnderline()
   const tokens = useMemo(() => renderFormula(formula, ctx), [formula, ctx])
   return (
     <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap', userSelect: 'text' }}>
@@ -314,7 +325,7 @@ export function Formula({ formula, ctx }) {
               <sub style={{ ...TOKEN_STYLE[t.cls], fontSize: '0.75em' }}>{t.text}</sub>
               {!tokens[i + 1]?.sub && <span className="copy-only">{'}'}</span>}
             </React.Fragment>
-          : <span key={i} style={TOKEN_STYLE[t.cls]}>{t.text}</span>)}
+          : <NameSpan key={i} style={TOKEN_STYLE[t.cls]} mark={nsMark(t.typeId)}>{t.text}</NameSpan>)}
     </div>
   )
 }

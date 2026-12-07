@@ -27,13 +27,22 @@
 
 import { turtleString } from './owl.js'
 
+// The name a class gives the data nodes it names (:Room → Room, b:Room →
+// b-Room, so classes of two namespaces name their nodes apart).
+export function dataLocal(t) {
+  if (t.startsWith(':')) return t.slice(1)
+  const m = /^([A-Za-z][\w-]*):([^/]*)$/.exec(t)
+  if (m) return `${m[1]}-${m[2]}`
+  return t.replace(/^.*[#/:]/, '').replace(/>$/, '')
+}
+
 export function writePopulationGraph(ctx, data) {
-  const { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification } = ctx
+  const { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri = new Map() } = ctx
   const populations = data.populations ?? {}
   const factPopulations = data.factPopulations ?? {}
   const subtypeMappings = data.subtypeMappings ?? {}
   const nested = data.nestedEntityMappings ?? {}
-  const dataNs = `${base.replace(/#$/, '')}/data#`
+  const dataNs = `${base.replace(/[#/]$/, '')}/data#`
   const notes = []
   const triples = new Set()
   const out = []
@@ -42,8 +51,7 @@ export function writePopulationGraph(ctx, data) {
   // ── cells as nodes ────────────────────────────────────────────────────────
   const flat = (cell) => Array.isArray(cell) ? cell.flatMap(flat) : [cell]
   const enc = (v) => encodeURIComponent(String(v)).replace(/\./g, '%2E').replace(/[!'()*~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-  const local = (t) => t.startsWith(':') ? t.slice(1) : t.replace(/^.*[#/:]/, '')
-  const minted = (typeIri, cell) => `<${dataNs}${local(typeIri)}_${flat(cell).map(enc).join('.')}>`
+  const minted = (typeIri, cell) => `<${dataNs}${dataLocal(typeIri)}_${flat(cell).map(enc).join('.')}>`
   const classOf = (id) => iriOf.get(id) ?? info.get(id)?.cls
   const typeById = (id) => allOts.find(o => o.id === id) ?? allFacts.find(f => f.id === id && f.objectified)
   const key = (c) => JSON.stringify(c)
@@ -169,6 +177,7 @@ export function writePopulationGraph(ctx, data) {
     '',
     `@prefix : <${base}> .`,
     `@prefix data: <${dataNs}> .`,
+    ...[...prefixIri].map(([p, i]) => `@prefix ${p}: <${i}> .`),
     '@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .',
     '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .',
     '',
@@ -189,8 +198,14 @@ export function writePopulationGraph(ctx, data) {
 // tuple, and values are their lexical forms. Fully derived elements are left
 // out: FreeFBM derives them.
 export function readPopulationGraph(ctx, quads) {
-  const { base, iriOf, info, isClassId, otById, allSubtypes, identification } = ctx
-  const full = (t) => t == null ? null : t.startsWith(':') ? base + t.slice(1) : t.replace(/^<|>$/g, '')
+  const { base, iriOf, info, isClassId, otById, allSubtypes, identification, prefixIri = new Map() } = ctx
+  const full = (t) => {
+    if (t == null) return null
+    if (t.startsWith(':')) return base + t.slice(1)
+    const m = /^([A-Za-z][\w-]*):(.*)$/.exec(t)
+    if (m && prefixIri.has(m[1])) return prefixIri.get(m[1]) + m[2]
+    return t.replace(/^<|>$/g, '')
+  }
   const sp = new Map(), po = new Map(), typed = new Map()
   const k = (t) => t.termType === 'Literal' ? `"${t.value}"` : t.value
   const push = (m, key, v) => { if (!m.has(key)) m.set(key, []); m.get(key).push(v) }

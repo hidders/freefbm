@@ -20,6 +20,10 @@ const MAX_LAID_OUT = 250
 export function openOwlFiles({ path, content, shapes = null, data = null }, { imported = null, asConstraints = null } = {}) {
   const store = useOrmStore.getState()
   const { data: model, log, name, plain } = imported ?? importOwl({ ontology: content, shapes, data, asConstraints })
+  // the namespaces say which file they came from (the Namespaces… dialog)
+  const file = String(path ?? '').split(/[\\/]/).pop()
+  const at = new Date().toISOString()
+  for (const n of model.schema?.namespaces ?? []) n.source = { ...(n.source ?? { kind: 'owl' }), ...(file && { file }), at }
   let full = model
   if (plain) {
     // a plain ontology: its individuals (and the data graph's) are the sample population

@@ -21,6 +21,8 @@ import { mappingOfDiagram } from '../store/storeHelpers'
 import { useMappingRuleInfos, mappingRuleSections, mappingRuleOrphanCount } from './MappingRuleBrowser.jsx'
 import { isErdDiagram } from '../relational/erdBoxes.js'
 import { placeRevealed, placeOrmUnits } from '../layout/growPlacement.js'
+import { namespaceIdOf } from '../utils/namespaces.js'
+import { NamespaceSwatch } from './NamespacesDialog'
 
 const FONT = 'var(--font-ui)'
 
@@ -278,6 +280,24 @@ function GroupIcon({ group }) {
       <rect x={2.5} y={3.5} width={13} height={11} rx={2} fill={c.fill ?? '#ffffff'}
         stroke={stroke ?? 'var(--ink-muted)'} strokeWidth={stroke ? 2 : 1.2} strokeDasharray={stroke ? undefined : '2 1.5'}/>
     </svg>
+  )
+}
+
+// A namespace's heading inside a section of the Browser: swatch, prefix and
+// label; a click opens the namespace's settings.
+function NamespaceHeader({ ns, count, isDefault }) {
+  if (!ns) return null
+  return (
+    <div className="browser-namespace" data-ns={ns.prefix}
+      title={`${ns.label}${isDefault ? ", this schema's own namespace" : ''} · click for its settings`}
+      onClick={() => useOrmStore.getState().openNamespacesDialog(ns.id)}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px 2px 12px', fontSize: 10,
+        color: 'var(--ink-2)', borderBottom: '1px solid var(--border-soft)', cursor: 'pointer', fontFamily: FONT }}>
+      <NamespaceSwatch ns={ns} size={9} />
+      <span style={{ fontFamily: 'var(--font-mono)' }}>{ns.prefix}</span>
+      <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--ink-3)' }}>{ns.label}</span>
+      <span style={{ color: 'var(--ink-muted)', fontSize: 9 }}>{count}</span>
+    </div>
   )
 }
 
@@ -645,6 +665,7 @@ export default function SchemaBrowser() {
     selectedRmId, showOrphans, filter, onMenu: openRowMenu }) : [
     {
       title: 'Entity types',
+      nsGroup: true,
       items: showOrphans ? entityTypes.filter(el => isOrphaned(el.id)) : showReady ? [] : entityTypes,
       match: (el) => filter.test(el.label),
       renderRow: (el) => {
@@ -665,6 +686,7 @@ export default function SchemaBrowser() {
     },
     {
       title: 'Objectified fact types',
+      nsGroup: true,
       items: showOrphans ? nestedEntityTypes.filter(el => isOrphaned(el.id))
            : showReady   ? nestedEntityTypes.filter(el => {
                const neFact = store.facts.find(f => f.id === el.id)
@@ -699,6 +721,7 @@ export default function SchemaBrowser() {
     },
     {
       title: 'Value types',
+      nsGroup: true,
       items: showOrphans ? valueTypes.filter(el => isOrphaned(el.id)) : showReady ? [] : valueTypes,
       match: (el) => filter.test(el.label),
       renderRow: (el) => (
@@ -717,6 +740,7 @@ export default function SchemaBrowser() {
     },
     {
       title: 'Fact types',
+      nsGroup: true,
       items: showOrphans ? factTypes.filter(f => !f.isImpliedLink && isOrphaned(f.id))
            : showReady   ? factTypes.filter(f => !f.isImpliedLink && !inDiag(f.id) && factDepsStatus(f) === 'ready')
            : factTypes,
@@ -908,6 +932,27 @@ export default function SchemaBrowser() {
     // An empty schema just says so, without the lone "+ New group" row.
     .filter((s, _, all) => s.title !== 'Groups' || s.count > 0 || all.length > 1)
 
+  // Names of several namespaces in the schema: the element sections are
+  // grouped by namespace, the schema's default namespace first
+  // (docs/logic/namespaces.tex, Section sec:display).
+  const nsElById = new Map([...store.objectTypes, ...store.facts].map(e => [e.id, e]))
+  const nsDefaultId = (store.schemas ?? []).find(x => x.id === activeSchemaIdOf(store))?.namespaceId ?? null
+  const nsIdOfItem = (item) => namespaceIdOf(store, nsElById.get(item.factId ?? item.id) ?? item)
+  const nsUsed = new Set(!mapping && !rmView
+    ? [...store.objectTypes, ...store.facts.filter(f => !f._implicit)].map(e => namespaceIdOf(store, e)) : [])
+  const nsGrouping = nsUsed.size > 1
+  const nsGroups = (items) => {
+    const by = new Map()
+    for (const it of items) {
+      const k = nsIdOfItem(it)
+      if (!by.has(k)) by.set(k, [])
+      by.get(k).push(it)
+    }
+    const order = [nsDefaultId, ...(store.namespaces ?? []).map(n => n.id)]
+    return [...by.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b))
+      .map(k => [(store.namespaces ?? []).find(n => n.id === k) ?? null, by.get(k)])
+  }
+
   return (
     <>
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0,
@@ -1000,7 +1045,14 @@ export default function SchemaBrowser() {
             ) : sections.map(sec => (
               <div key={sec.title}>
                 <SectionHeader title={sec.title} count={sec.count ?? sec.items.length} total={sec.total} />
-                {sec.items.map(item => sec.renderRow(item))}
+                {nsGrouping && sec.nsGroup
+                  ? nsGroups(sec.items).map(([ns, items]) => (
+                    <React.Fragment key={ns?.id ?? '-'}>
+                      <NamespaceHeader ns={ns} count={items.length} isDefault={ns?.id === nsDefaultId} />
+                      {items.map(item => sec.renderRow(item))}
+                    </React.Fragment>
+                  ))
+                  : sec.items.map(item => sec.renderRow(item))}
               </div>
             ))}
           </div>

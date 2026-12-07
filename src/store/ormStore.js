@@ -3,6 +3,7 @@ import { useStoreWithEqualityFn } from 'zustand/traditional'
 import { EMPTY, stampSchemaIds, scopeToSchema } from './storeHelpers'
 import { refusedEdit } from '../mapping/pairLock'
 import { refreshInferredQueries } from '../logic/queryInference.js'
+import { ensureNamespaces } from '../utils/namespaces.js'
 import { createModelSlice } from './slices/modelSlice'
 import { createElementSlice } from './slices/elementSlice'
 import { createPopulationSlice } from './slices/populationSlice'
@@ -23,11 +24,22 @@ export { subtypeKindOf } from './storeHelpers'
 // not an edit of the model).
 const RELATIONAL_EDITS = ['addTableRule', 'updateTableRules', 'updateTableRule', 'deleteTableRule', 'addTableRuleColumn',
   'setTablePrimaryKey', 'addDerivedTable', 'addCarriedConstraint', 'formulaToGraphical', 'applyMappingRun', 'loadSampleRows', 'addSimpleConstraint', 'applyView', 'applyExchangeRun',
-  'setViewLanguage', 'addLanguage', 'setBaseLanguage']
+  'setViewLanguage', 'addLanguage', 'setBaseLanguage',
+  // namespaces name elements, they don't change what a schema says
+  'setElementNamespace', 'setSchemaNamespace', 'mergeNamespace']
 
 // The update with the inferred queries of external constraints brought up to
 // date (logic/queryInference.js) when it changes the constraints, facts or
 // subtypes: inferred queries follow the schema and are never saved.
+// The update with a default namespace for every schema that has none
+// (utils/namespaces.js), when it changes the schemas or the namespaces: a new
+// schema, whichever action made it, gets one named after it.
+function withNamespaces(prev, next, replace) {
+  if (!next || typeof next !== 'object' || !('schemas' in next || 'namespaces' in next)) return next
+  const patch = ensureNamespaces(replace ? next : { ...prev, ...next })
+  return patch ? { ...next, ...patch } : next
+}
+
 function withInferred(prev, next, replace) {
   if (!next) return next
   const touches = ['constraints', 'facts', 'subtypes'].some(k => k in next && next[k] !== prev[k])
@@ -48,7 +60,7 @@ export const useOrmStore = create((rawSet, get) => {
   // (opening a file, deleting a schema).
   const set = (partial, replace) => {
     const prev = get()
-    const next = stampSchemaIds(typeof partial === 'function' ? partial(prev) : partial, prev)
+    const next = withNamespaces(prev, stampSchemaIds(typeof partial === 'function' ? partial(prev) : partial, prev), replace)
     const refused = next && !replace && !(prev.historyBatch > 0) && !(prev.relationalEdits > 0)
       && !(next.schemas && next.schemas !== prev.schemas) ? refusedEdit(prev, next) : null
     if (refused) {

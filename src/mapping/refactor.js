@@ -21,7 +21,8 @@ import { identityRules } from './sameModel.js'
 // populations, factPopulations, idMap }.
 export function cloneSchema(state, schemaId, name) {
   const old = state.schemas.find(s => s.id === schemaId)
-  const schema = { ...mkSchema(name, old?.profile ?? 'orm2') }
+  // a new version speaks the same language: the same default namespace
+  const schema = { ...mkSchema(name, old?.profile ?? 'orm2'), ...(old?.namespaceId && { namespaceId: old.namespaceId }) }
   const inSchema = (x) => x.schemaId === schemaId
   const parts = {
     objectTypes: (state.objectTypes ?? []).filter(inSchema),

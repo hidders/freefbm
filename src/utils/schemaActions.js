@@ -29,9 +29,12 @@ export function schemaMenuState(state) {
     'schema:transform': !!sc,
     'schema:refactor': refactorable,
     'schema:derivedTable': !!sc && relational,
+    'schema:namespaces': true,
     'schema:delete': !!sc && (state.schemas?.length ?? 0) > 1,
   }
 }
+
+const sc0 = (st, id) => (st.schemas ?? []).find(x => x.id === id)
 
 export function runSchemaAction(action) {
   const st = useOrmStore.getState()
@@ -45,6 +48,7 @@ export function runSchemaAction(action) {
     case 'schema:transform':      return useOrmStore.setState({ transformDialog: { schemaId: id } })
     case 'schema:refactor':       return st.refactorSchema(id)
     case 'schema:derivedTable':   return st.addDerivedTable(id)
+    case 'schema:namespaces':     return useOrmStore.setState({ namespacesDialog: { namespaceId: sc0(st, id)?.namespaceId ?? null } })
     case 'schema:delete':         return confirmDeleteSchema(id)
   }
 }

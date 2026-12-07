@@ -71,7 +71,8 @@
 import { findRefMode, findCompositePI } from '../utils/refMode.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
-import { writePopulationGraph } from './owlData.js'
+import { writePopulationGraph, dataLocal } from './owlData.js'
+import { namespaceIdOf } from '../utils/namespaces.js'
 import { withDerivedPopulations } from '../logic/derivedPopulation.js'
 import { canonicalizePopulationData } from '../utils/populationValidation.js'
 import { formalise } from '../logic/constraintFormulas.js'
@@ -83,6 +84,11 @@ import { formulaShapes, constructQuery, Unsupported } from './formulaSparql.js'
 export const FFBM_NS = 'https://freefbm.org/ns/owl#'
 // the two directions of a derivation rule, in shape messages
 const TAG_TEXT = { missing: 'a derived fact is missing', extra: 'a fact that is not derived' }
+// Prefixes the export writes itself, which a namespace's prefix gives way to.
+const RESERVED_PREFIXES = new Set(['owl', 'rdf', 'rdfs', 'xsd', 'skos', 'ffbm', 'sh', 'shape', 'data', 'dash', 'xml'])
+// The local name of a prefixed name (:Person, b:Person).
+const lname = (t) => t.slice(t.indexOf(':') + 1)
+
 const SPARQL_PREFIXES = new Map([
   ['rdf', 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'], ['rdfs', 'http://www.w3.org/2000/01/rdf-schema#'],
   ['xsd', 'http://www.w3.org/2001/XMLSchema#'], ['owl', 'http://www.w3.org/2002/07/owl#'],
@@ -116,6 +122,13 @@ export function turtleString(s) {
 }
 const langTag = (l) => /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(l ?? '') ? `@${l}` : ''
 
+// The IRI of a namespace without one of its own: below the base, apart from
+// the shapes' and the data's namespaces.
+export function namespaceIriBelow(base, prefix) {
+  const p = ['data', 'shapes'].includes(prefix) ? `${prefix}-ns` : prefix
+  return `${base.replace(/[#/]$/, '')}/${p}#`
+}
+
 // The default base IRI for a schema name.
 export function defaultOwlBase(name) {
   const slug = String(name ?? 'model').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'model'
@@ -141,7 +154,42 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   const allSubtypes = (state.subtypes ?? []).filter(inSchema)
   const constraints = (state.constraints ?? []).filter(inSchema)
   const modelName = name || schema?.name || 'Model'
-  base = base || defaultOwlBase(modelName)
+  // Namespaces (utils/namespaces.js, docs/logic/namespaces.tex): the schema's
+  // default namespace is the base (its IRI when it has one); an element of
+  // another namespace gets that namespace's IRI, or one below the base, and
+  // its prefix.
+  const nsById = new Map((state.namespaces ?? []).map(n => [n.id, n]))
+  const defaultNsId = schema?.namespaceId ?? null
+  base = base || nsById.get(defaultNsId)?.iri || defaultOwlBase(modelName)
+  const baseStem = base.replace(/[#/]$/, '')
+  const nsPrefix = new Map()      // namespace id → Turtle prefix ('' for the base)
+  const prefixIri = new Map()     // prefix → namespace IRI, other than the base
+  const usedNamespaces = new Set([defaultNsId].filter(Boolean))
+  const pfxOfNs = (nsId) => {
+    if (!nsId || nsId === defaultNsId || !nsById.has(nsId)) return ''
+    if (nsPrefix.has(nsId)) return nsPrefix.get(nsId)
+    const ns = nsById.get(nsId)
+    const nsIri = ns.iri || namespaceIriBelow(base, ns.prefix)
+    let p = ''
+    if (nsIri !== base) {
+      p = [...prefixIri].find(([, i]) => i === nsIri)?.[0] ?? ''
+      if (!p) {
+        p = ns.prefix
+        while (RESERVED_PREFIXES.has(p) || prefixIri.has(p)) p = `${p}_`
+        prefixIri.set(p, nsIri)
+      }
+    }
+    nsPrefix.set(nsId, p)
+    usedNamespaces.add(nsId)
+    return p
+  }
+  const pfxOf = (el) => pfxOfNs(namespaceIdOf(state, el))
+  // a prefixed name written in full, or null
+  const expandIri = (t) => {
+    if (t.startsWith(':')) return base + t.slice(1)
+    const m = /^([A-Za-z][\w-]*):(.*)$/.exec(t)
+    return m && prefixIri.has(m[1]) ? prefixIri.get(m[1]) + m[2] : null
+  }
 
   const baseLang = state.baseLanguage ?? schema?.language ?? 'en'
   const viewLang = state.viewLanguage ?? baseLang
@@ -182,21 +230,24 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   }
 
   // ── IRIs ──────────────────────────────────────────────────────────────────
-  const usedLocals = new Set()
-  const mint = (want, fallback) => {
+  // local names are minted per namespace (pfx: its prefix, '' the base)
+  const usedLocals = new Map()
+  const mint = (want, fallback, pfx = '') => {
     let l = want || fallback
     if (/^[0-9]/.test(l)) l = `_${l}`
+    if (!usedLocals.has(pfx)) usedLocals.set(pfx, new Set())
+    const used = usedLocals.get(pfx)
     let out = l, n = 2
-    while (usedLocals.has(out)) out = `${l}${n++}`
-    usedLocals.add(out)
-    return out
+    while (used.has(out)) out = `${l}${n++}`
+    used.add(out)
+    return pfx ? `${pfx}:${out}` : out
   }
-  const iri = (local) => `:${local}`
+  const iri = (local) => (local.includes(':') ? local : `:${local}`)
 
   // classes and datatypes first, so they get the plain names
   const iriOf = new Map()   // element id → IRI
-  for (const o of ots) iriOf.set(o.id, iri(mint(pascalName(baseName(o)), o.kind === 'value' ? 'Value' : 'Entity')))
-  for (const f of objectified.values()) iriOf.set(f.id, iri(mint(pascalName(baseName(f, 'objectifiedName')), 'Fact')))
+  for (const o of ots) iriOf.set(o.id, iri(mint(pascalName(baseName(o)), o.kind === 'value' ? 'Value' : 'Entity', pfxOf(o))))
+  for (const f of objectified.values()) iriOf.set(f.id, iri(mint(pascalName(baseName(f, 'objectifiedName')), 'Fact', pfxOf(f))))
 
   // how each fact type is written
   const info = new Map()   // fact id → { mode, subj, obj, data, p, cls, rho[] }
@@ -206,7 +257,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     if (n === 1 && !objectified.has(f.id)) {
       if (!isClassId(players[0])) { listed('valueUnary', factLabel(f)); continue }
       const rd = readingsOf(f)[0]
-      const cls = iri(mint(pascalName(`${nameOfPlayer(players[0])} ${rd ? rd.parts.join(' ') : ''}`), 'Unary'))
+      const cls = iri(mint(pascalName(`${nameOfPlayer(players[0])} ${rd ? rd.parts.join(' ') : ''}`), 'Unary', pfxOf(f)))
       info.set(f.id, { mode: 'unary', cls, f })
     } else if (n === 2 && !objectified.has(f.id) && players.some(isClassId)) {
       const subj = isClassId(players[0]) ? 0 : 1, obj = 1 - subj
@@ -214,19 +265,19 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const objName = nameOfPlayer(players[obj])
       const want = rd ? camelName(`${rd.parts[1]} ${objName} ${rd.parts[2]}`) : camelName(`has ${objName}`)
       const label = (rd ? `${rd.parts[1]} ${nameOfPlayer(players[obj])} ${rd.parts[2]}` : `has ${nameOfPlayer(players[obj])}`).replace(/\s+/g, ' ').trim()
-      info.set(f.id, { mode: 'property', subj, obj, data: !isClassId(players[obj]), p: iri(mint(want, 'relates')), label, f })
+      info.set(f.id, { mode: 'property', subj, obj, data: !isClassId(players[obj]), p: iri(mint(want, 'relates', pfxOf(f))), label, f })
     } else {
       let clsName
       if (objectified.has(f.id)) clsName = iriOf.get(f.id)
       else {
         const rd = readingsOf(f)[0]
-        clsName = iri(mint(pascalName(rd ? readingText(f, rd, nameOfPlayer) : players.map(nameOfPlayer).join(' ')), 'Fact'))
+        clsName = iri(mint(pascalName(rd ? readingText(f, rd, nameOfPlayer) : players.map(nameOfPlayer).join(' ')), 'Fact', pfxOf(f)))
       }
-      const stem = lower1(clsName.slice(1))
+      const stem = lower1(lname(clsName))
       const labels = f.roles.map(r => r.roleName || nameOfPlayer(r.objectTypeId))
       const rho = f.roles.map((r, i) => {
         const dup = !r.roleName && labels.filter(l => l === labels[i]).length > 1
-        return iri(mint(`${stem}${pascalName(labels[i])}${dup ? i + 1 : ''}`, `${stem}Role${i + 1}`))
+        return iri(mint(`${stem}${pascalName(labels[i])}${dup ? i + 1 : ''}`, `${stem}Role${i + 1}`, pfxOf(f)))
       })
       info.set(f.id, { mode: 'reified', cls: clsName, rho, f, objectified: objectified.has(f.id) })
     }
@@ -385,7 +436,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   }
 
   // ── the shapes graph ──────────────────────────────────────────────────────
-  const sh = shapesBuilder(base)
+  const sh = shapesBuilder(base, prefixIri)
   // the range of a role as a shape: { class } or { datatype } or { nodeKind }
   const rangeOf = (playerId) => isClassId(playerId) ? { class: iriOf.get(playerId) }
     : shDatatype.has(playerId) ? { datatype: shDatatype.get(playerId) } : { nodeKind: 'sh:Literal' }
@@ -519,24 +570,24 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
         ['rdfs:domain', iriOf.get(players[fi.subj])], ['rdfs:range', iriOf.get(players[fi.obj])], ...rolePairs(f)])
       sh.subjects(fi.p, iriOf.get(players[fi.subj]), players[fi.subj])
       sh.vocabProp(fi.p)
-      sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, rangeOf(players[fi.obj]), `the values of ${fi.p.slice(1)}`)
+      sh.prop(iriOf.get(players[fi.subj]), { p: fi.p }, rangeOf(players[fi.obj]), `the values of ${lname(fi.p)}`)
       if (fi.data) sh.into(players[fi.obj], fi.p)
     } else if (fi.mode === 'reified') {
       f.roles.forEach((r, i) => {
         const data = !isClassId(r.objectTypeId)
         block(sections.properties, fi.rho[i], [['a', data ? 'owl:DatatypeProperty' : 'owl:ObjectProperty'],
           ['a', 'owl:FunctionalProperty'],
-          ['rdfs:label', turtleString(`role ${i + 1} (${r.roleName || nameOfPlayer(r.objectTypeId)}) of ${fi.cls.slice(1)}`)],
+          ['rdfs:label', turtleString(`role ${i + 1} (${r.roleName || nameOfPlayer(r.objectTypeId)}) of ${lname(fi.cls)}`)],
           ['ffbm:roleNumber', String(i + 1)],
           ['rdfs:domain', fi.cls], ['rdfs:range', iriOf.get(r.objectTypeId)], ...docPairs(r, r.id, false)])
-        ocAxiom(`${fi.cls} rdfs:subClassOf ${some({ p: fi.rho[i], data })} .`, `every ${fi.cls.slice(1)} node has role ${i + 1}`)
+        ocAxiom(`${fi.cls} rdfs:subClassOf ${some({ p: fi.rho[i], data })} .`, `every ${lname(fi.cls)} node has role ${i + 1}`)
         sh.subjects(fi.rho[i], fi.cls, f.id)
         sh.vocabProp(fi.rho[i])
         sh.prop(fi.cls, { p: fi.rho[i] }, { ...rangeOf(r.objectTypeId), minCount: 1, maxCount: 1 }, `role ${i + 1}: exactly one value`)
         if (data) sh.into(r.objectTypeId, fi.rho[i])
       })
     } else if (fi.mode === 'unary') {
-      ocAxiom(`${fi.cls} rdfs:subClassOf ${iriOf.get(f.roles[0].objectTypeId)} .`, `the player of ${fi.cls.slice(1)}`)
+      ocAxiom(`${fi.cls} rdfs:subClassOf ${iriOf.get(f.roles[0].objectTypeId)} .`, `the player of ${lname(fi.cls)}`)
       sh.nodeClass(fi.cls, iriOf.get(f.roles[0].objectTypeId), 'an instance of the unary is an instance of its player')
     }
   }
@@ -641,8 +692,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   for (const fi of info.values()) {
     if (fi.mode !== 'reified') continue
     const exprs = fi.rho.map((p, i) => ({ p, data: !isClassId(fi.f.roles[i].objectTypeId) }))
-    if (fi.objectified && identified.has(fi.f.id)) writeOcKey(fi.cls, exprs, `${fi.cls.slice(1)}: one node per fact (it has an identifier of its own)`)
-    else { writeOsKey(fi.cls, exprs, `${fi.cls.slice(1)}: one node per fact`); identified.add(fi.f.id) }
+    if (fi.objectified && identified.has(fi.f.id)) writeOcKey(fi.cls, exprs, `${lname(fi.cls)}: one node per fact (it has an identifier of its own)`)
+    else { writeOsKey(fi.cls, exprs, `${lname(fi.cls)}: one node per fact`); identified.add(fi.f.id) }
   }
   // entity types that inherit an identifier need nothing; the others have none
   const ownPI = (id) => identified.has(id) || (() => { const t = allOts.find(o => o.id === id); return !!t && !!(findRefMode(t, allFacts, allOts) || findCompositePI(t, allFacts, allOts, constraints)) })()
@@ -802,6 +853,29 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     if (!usedGroups.has(gi)) continue
     block(sections_meta, gi, [['rdfs:label', turtleString(g.name || 'Group')], ...docPairs(g, g.id)], 'group (its members say ffbm:inGroup; its colours are left out)')
   }
+  // the namespaces, when the schema uses more than its default one or the
+  // default has an IRI or a description: each a node of its own with its
+  // prefix, IRI, label, colour and description, so an import gives them back
+  // (an element's namespace is the one whose IRI its own IRI starts with)
+  const nsRecords = [...usedNamespaces].map(id => nsById.get(id)).filter(Boolean)
+  if (nsRecords.length > 1 || nsRecords.some(n => n.iri || n.description)) {
+    sections_meta.push('ffbm:namespacePrefix a owl:AnnotationProperty ;',
+      `    rdfs:comment ${turtleString('The prefix of a namespace of the model, which owns the names of the elements whose IRIs start with its ffbm:namespaceIri.')} .`,
+      'ffbm:namespaceIri a owl:AnnotationProperty .',
+      'ffbm:colour a owl:AnnotationProperty .',
+      'ffbm:defaultNamespace a owl:AnnotationProperty ;',
+      `    rdfs:comment ${turtleString("true on the model's default namespace, the base of this ontology.")} .`, '')
+    for (const n of nsRecords) {
+      const nsIri = n.id === defaultNsId ? base : prefixIri.get(nsPrefix.get(n.id))
+      block(sections_meta, iri(mint(`namespace${pascalName(n.prefix)}`, 'namespace')), [
+        ['rdfs:label', turtleString(n.label || n.prefix)], ['ffbm:id', turtleString(n.id)],
+        ['ffbm:namespacePrefix', turtleString(n.prefix)], ['ffbm:namespaceIri', turtleString(nsIri)],
+        ['ffbm:colour', n.colour ? turtleString(n.colour) : null], ['rdfs:comment', n.description ? turtleString(n.description) : null],
+        ['ffbm:defaultNamespace', n.id === defaultNsId ? 'true' : null],
+      ], 'namespace')
+    }
+    note(`${nsRecords.length} namespace${nsRecords.length > 1 ? 's' : ''}: ${nsRecords.map(n => `${n.prefix} (${n.id === defaultNsId ? base : prefixIri.get(nsPrefix.get(n.id))})`).join(', ')}.`)
+  }
   if (propDefs.length) note(`${propDefs.length} custom propert${propDefs.length > 1 ? 'ies are annotation properties' : 'y is an annotation property'}; values on elements are annotations, on constraints annotations of their axioms.`)
   if (usedGroups.size) note(`${usedGroups.size} group${usedGroups.size > 1 ? 's are' : ' is'} written with ffbm:inGroup on ${usedGroups.size > 1 ? 'their' : 'its'} members; colours are left out.`)
 
@@ -823,8 +897,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .',
     '@prefix skos: <http://www.w3.org/2004/02/skos/core#> .',
     `@prefix ffbm: <${FFBM_NS}> .`,
+    ...[...prefixIri].map(([p, i]) => `@prefix ${p}: <${i}> .`),
     '',
-    `<${base.replace(/#$/, '')}> a owl:Ontology ;`,
+    `<${baseStem}> a owl:Ontology ;`,
     `    rdfs:label ${turtleString(modelName)} ;`,
     `    ffbm:language ${turtleString(baseLang)} ;`,
     `    rdfs:comment ${turtleString('Exported from FreeFBM. Valid graphs are those that conform to the SHACL shapes exported with it.')} .`,
@@ -875,7 +950,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ...part('Metadata: custom properties and groups', sections_meta),
   ].join('\n').replace(/\n{3,}/g, '\n\n')
 
-  const shacl = sh.write({ modelName, date, ontology: `<${base.replace(/#$/, '')}>`, closedGraph, formulaOf: formulaTextOf })
+  const shacl = sh.write({ modelName, date, ontology: `<${baseStem}>`, closedGraph, formulaOf: formulaTextOf })
   if (closedGraph) report.push({ level: 'note', text: 'Closed graph: the shapes also refuse every triple outside the schema\'s vocabulary (any other property, a type that is not one of its classes) except labels and comments (rdfs:label, rdfs:comment), so the ontology is consistent with the whole graph.' })
   report.unshift({ level: 'note', text: `${ots.filter(o => o.kind === 'entity').length + objectified.size} entity types and objectified fact types, ${ots.filter(o => o.kind === 'value').length} value types and ${info.size} fact types written; ${ocCount} constraint axioms and ${sh.count() + (closedGraph ? 1 : 0)} shapes. Base IRI ${base}` })
   // the population as a data graph (option data: true for the state's own
@@ -899,11 +974,11 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
         }
       }
     }
-    dataGraph = writePopulationGraph({ base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification }, pop)
+    dataGraph = writePopulationGraph({ base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri }, pop)
     for (const t of dataGraph.notes) note(t)
   }
   // how the graph names things, for reading a data graph back (readPopulationGraph)
-  const graphContext = { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification }
+  const graphContext = { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri }
   return { ttl, shacl, report, base, derive, constructed, data: dataGraph?.ttl ?? null, dataUsed: dataGraph?.used ?? null, graphContext }
 
   // ── the formalised constraints, shape names and messages ──────────────────
@@ -1331,7 +1406,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   function sparqlCtx() {
     if (sparqlCtx.value) return sparqlCtx.value
     const XSD = 'http://www.w3.org/2001/XMLSchema#'
-    const fullIri = (t) => t.startsWith(':') ? `<${base}${t.slice(1)}>` : t.startsWith('xsd:') ? `<${XSD}${t.slice(4)}>` : t
+    const fullIri = (t) => t.startsWith('xsd:') ? `<${XSD}${t.slice(4)}>` : expandIri(t) ? `<${expandIri(t)}>` : t
     const valueProps = new Map()
     for (const fi of info.values()) {
       if (fi.mode === 'property' && fi.data) { const v = fi.f.roles[fi.obj].objectTypeId; valueProps.set(v, [...(valueProps.get(v) ?? []), fi.p]) }
@@ -1369,7 +1444,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     const ctx = sparqlCtx()
     const out = []
     const failed = []
-    const dataNs = `${base.replace(/#$/, '')}/data#`
+    const dataNs = `${baseStem}/data#`
     const elements = derivedEls.filter(x => derivationEntries(x.id).length)
     const reads = new Map()
     const collect = (f, acc) => {
@@ -1421,6 +1496,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       '',
       ...[...SPARQL_PREFIXES].map(([p, i]) => `PREFIX ${p}: <${i}>`),
       `PREFIX : <${base}>`,
+      ...[...prefixIri].map(([p, i]) => `PREFIX ${p}: <${i}>`),
       `PREFIX data: <${dataNs}>`,
       '',
       ...out,
@@ -1455,7 +1531,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
           if (ref.some(p => !isValueId(p.typeId))) throw new Unsupported('a composite reference scheme with an entity part')
           const parts = ref.map(p => atoms.find(a => a.t === 'fact' && a.factId === p.factId)?.args[p.roleIndex])
           if (!parts.length || parts.some(v => !v)) throw new Unsupported('a reference scheme the export cannot name nodes by')
-          mint.push({ v: e, ns: dataNs, local: iriOf.get(x.id).slice(1), parts })
+          mint.push({ v: e, ns: dataNs, local: dataLocal(iriOf.get(x.id)), parts })
           atoms.push({ t: 'type', typeId: x.id, arg: e })
         } else {
           // computed roles: their terms from this formula, else from the rule's other direction
@@ -1582,11 +1658,15 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
 // `<base>/shapes#`. SPARQL queries write IRIs in full, so the shapes need no
 // sh:prefixes.
 
-function shapesBuilder(base) {
+function shapesBuilder(base, prefixIri = new Map()) {
   const ontNs = base
-  const shapeNs = `${base.replace(/#$/, '')}/shapes#`
-  const full = (t) => t.startsWith(':') ? `<${ontNs}${t.slice(1)}>` : t
-  const local = (t) => t.startsWith(':') ? t.slice(1) : t.replace(/^.*[#/:]/, '')
+  const shapeNs = `${base.replace(/[#/]$/, '')}/shapes#`
+  const full = (t) => {
+    if (t.startsWith(':')) return `<${ontNs}${t.slice(1)}>`
+    const m = /^([A-Za-z][\w-]*):(.*)$/.exec(t)
+    return m && prefixIri.has(m[1]) ? `<${prefixIri.get(m[1])}${m[2]}>` : t
+  }
+  const local = dataLocal
   const nodes = new Map()          // class IRI → { cls, classes, props: Map, sparql }
   const subjects = new Map()       // property → { domain }
   const allow = new Map()          // subject class id → Set of properties
@@ -1655,10 +1735,10 @@ function shapesBuilder(base) {
         else if (e.data) lines.push(`$this ${full(e.p)} ?v${i} . ?other ${full(e.p)} ?w${i} . FILTER (?v${i} = ?w${i})`)
         else lines.push(`$this ${full(e.p)} ?v${i} . ?other ${full(e.p)} ?v${i} .`)
       })
-      const names = exprs.map(e => local(e.p) + (e.inv ? ' (inverse)' : '')).join(', ')
+      const names = exprs.map(e => lname(e.p) + (e.inv ? ' (inverse)' : '')).join(', ')
       const q = {
         why, meta, checks: checks?.length ? [...checks] : null,
-        message: `Another ${local(cls)} has the same ${names}.`,
+        message: `Another ${lname(cls)} has the same ${names}.`,
         select: `SELECT $this ?other WHERE {\n      ${lines.join('\n      ')}\n    }`,
       }
       keys.set(text, q)
@@ -1835,6 +1915,7 @@ function shapesBuilder(base) {
         '@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .',
         '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .',
         `@prefix ffbm: <${FFBM_NS}> .`,
+        ...[...prefixIri].map(([p, i]) => `@prefix ${p}: <${i}> .`),
         '',
         `<${shapeNs.replace(/#$/, '')}> a owl:Ontology ;`,
         `    rdfs:label ${turtleString(`${modelName} (shapes)`)} ;`,

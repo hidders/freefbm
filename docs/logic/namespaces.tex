@@ -1,0 +1,621 @@
+\documentclass[11pt]{amsart}
+\usepackage{geometry}
+\geometry{a4paper}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage[dvipsnames]{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{calc}
+\renewcommand{\arraystretch}{1.2}
+\emergencystretch=3em
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+% ── Notation of FBM logic (fbm-logic.tex) ────────────────────────────────────
+\newcommand{\FBM}{FBM logic}
+\newcommand{\pop}{\mathcal{P}}
+
+% ── New in this document ─────────────────────────────────────────────────────
+\newcommand{\NS}{\mathcal{N}}
+\newcommand{\qn}[2]{\ensuremath{\mathsf{#1}{:}\mathit{#2}}}   % qualified name
+\newcommand{\nm}[1]{\ensuremath{\mathit{#1}}}
+\newcommand{\iri}[1]{\texttt{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\unverified}{\textsuperscript{\textcolor{BrickRed}{[unverified]}}}
+
+\title{Namespaces in FBM schemas: a design note}
+\author{Jan Hidders}
+\date{December 2026 (draft, design only; revised 7 December: namespace colours and settings)}
+
+\begin{document}
+\maketitle
+
+\setcounter{tocdepth}{1}
+\tableofcontents
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Goal}
+
+Two companies merge and want to integrate their databases. Before touching
+the data they compare their conceptual schemas, as ORM2 (FBM) schemas in one
+FreeFBM file. Both speak of \nm{Customer}, \nm{Order} and \nm{Product}, but
+company~A's customers include prospects who never ordered, and company~B's
+products are sold items only, not services. The same word names related but
+different concepts, and the comparison has to keep them apart while saying
+precisely how they relate.
+
+This note proposes \emph{namespaces} for that. A namespace is what decides
+what a name means:
+\begin{enumerate}
+  \item the same name may occur in different namespaces, and then means
+        different things;
+  \item within a namespace a name always means the same thing, wherever it
+        is used;
+  \item a concept belongs to exactly one namespace; a concept of another
+        namespace may be related to it (equivalent, included, overlapping,
+        disjoint), but is not the same concept.
+\end{enumerate}
+None of FreeFBM's present notions gives these three properties. Diagrams are
+views and say nothing about meaning; groups and custom properties are labels
+that any element may carry several of, and they do not scope names. The
+nearest notion is the schema, and Section~\ref{sec:schema} explains why
+namespaces should nevertheless be separate from schemas.
+
+The same need comes from outside: OWL and RDF vocabularies are namespaced
+by IRI, and FreeFBM's OWL import (Stage~5 of \code{owl-export.tex}) at present
+reads only local names, so that \iri{foaf:name} and \iri{schema:name} collide
+and are told apart by renaming. Section~\ref{sec:owl} relates the proposal to
+IRIs, and Section~\ref{sec:sql} to SQL schemas, which FreeFBM already reads
+(\code{sqlSchema} on imported tables).
+
+This is a design note only: it fixes vocabulary, makes a proposal and lists
+the decisions to take. Nothing here is implemented.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{What FreeFBM has now}\label{sec:now}
+
+\begin{itemize}
+  \item \textbf{Elements are identified by ids, not names.} Object types,
+        fact types, constraints and subtype links carry internal ids, and
+        every reference (role players, constraint sequences, rule trees,
+        mapping patterns) uses ids. Names and readings are labels for people:
+        they appear on diagrams, in sentences and formulas, in OWL IRIs and
+        SQL names. So namespaces are about \emph{display and meaning}, not
+        about how the file links elements together.
+  \item \textbf{Schemas} (\code{schemas[]}, elements carrying \code{schemaId})
+        hold several ORM2 or relational schemas in one file. Validation asks
+        object type names and predicate readings to be unique per schema. Each
+        schema has its own population: a schema is a universe of discourse.
+  \item \textbf{Mappings} between two schemas are rules $\varphi \Leftrightarrow
+        \psi$ over patterns of each side (\code{schema-mappings.tex}); view
+        mappings are one-way rules. Mappings relate the populations of two
+        universes. Same-model mappings hold \emph{unchanged pairs}
+        (\code{mapping.unchanged}): elements of the new version that are the
+        old one's, recognised by kind and name.
+  \item \textbf{Two-schema displays} already meet the problem: view rules
+        write a type whose name occurs in both schemas as ``Artist (source)'' and
+        ``Artist (target)'' (\code{schemaRolesOf}), and mapping diagrams tint
+        elements by side.
+  \item \textbf{FBM's root types are disjoint.} The roots of entity type
+        hierarchies are implicitly pairwise disjoint, and each entity type has
+        one root. This matters in Section~\ref{sec:equiv}: two root types
+        \qn{A}{Customer} and \qn{B}{Customer} in one schema can never share an
+        instance.
+\end{itemize}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Namespaces and schemas}\label{sec:schema}
+
+The simplest proposal is that a schema \emph{is} a namespace: names are
+already unique per schema, and in the merger each company's schema is its
+own namespace. What it lacks is only that names are qualified where two
+schemas meet. This proposal keeps that as the common case, but makes the
+namespace a notion of its own, because schema and namespace answer different
+questions:
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+ & \textbf{schema} & \textbf{namespace} \\
+\midrule
+answers & which facts are recorded together & what a name means \\
+owns & a population (a universe of discourse) & names \\
+an element is in & exactly one & exactly one \\
+related to another by & mappings (two populations) & equivalence etc., inside a schema or across a mapping \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Three situations need them apart:
+\begin{itemize}
+  \item \textbf{One schema, several vocabularies.} An integrated schema built
+        during the merger uses A's \nm{Customer} and B's \nm{Customer} side by
+        side, in one population. An OWL ontology uses FOAF, PROV and its own
+        terms. The schema is one; the namespaces are several.
+  \item \textbf{One vocabulary, several schemas.} Two versions of A's schema,
+        a schema and the relational schema generated from it, or A's
+        operational schema and A's reporting schema all speak about A's
+        \nm{Customer}. The concept is one; the schemas are several.
+  \item \textbf{Standard vocabularies.} Value types such as dates, amounts
+        and ISO country codes mean the same in every schema of the file.
+\end{itemize}
+
+\begin{definition}
+A \emph{namespace} is a record $\langle \mathit{id}, \mathit{prefix},
+\mathit{iri}, \mathit{label}, \mathit{description}\rangle$, kept in the file's
+\code{namespaces[]}. The prefix is short and unique in the file (\code{a},
+\code{b}, \code{foaf}); the IRI is optional; the label is a name for people,
+possibly per language (``Company A''). Every element (object type, fact type,
+and through its fact type every role and reading) has a \code{namespaceId}.
+Each schema has a \emph{default namespace}, where its new elements go; a
+schema made by Generate tables, Guess ORM2 or Refactor keeps the namespace of
+the elements it derives from, unless the user chooses otherwise.
+\end{definition}
+
+The qualified name of an element is \qn{prefix}{name}, for example
+\qn{a}{Customer}. Uniqueness, now per schema, becomes \emph{per namespace and
+per schema}: within one schema two elements may share a name only when their
+namespaces differ. Whether names should also be unique per namespace
+\emph{across} schemas is the subject of the next section.
+
+Constraints and subtype links have no names of their own that need scoping
+(a constraint's optional name is a label); they belong to their schema only.
+Derived elements belong to a namespace like stored ones.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Identity: one name, one concept}\label{sec:identity}
+
+Property~(2) says that \qn{a}{Customer} means the same in every schema that
+uses it. Since FreeFBM's elements belong to one schema each (and each schema
+has its own population), two schemas that both have \qn{a}{Customer} have
+two elements with one meaning. What does ``the same meaning'' commit them to?
+
+It cannot mean that their populations are equal: A's operational database and
+A's marketing database both record customers of A, but not necessarily the
+same ones. It should mean that their \emph{instances are comparable}: a
+customer of one is a customer of the other if and only if they are the same
+customer, and both schemas can tell which customer it is in the same way.
+For FBM this is the reference scheme.
+
+\begin{definition}
+Two elements of different schemas with the same qualified name are
+\emph{twins}. Twins are \emph{consistent} when
+\begin{itemize}
+  \item for object types: they are of the same kind, and their preferred
+        identifiers are twins (fact types with twin players and the same
+        role pattern), recursively down to value types; value types have
+        the same datatype (up to a profile's equivalent types);
+  \item for fact types: they have the same arity and twin players role by
+        role (readings may differ, as they are labels).
+\end{itemize}
+\end{definition}
+
+A validation category \emph{Namespaces} would report twins that are not
+consistent: a name used for things that cannot be the same. Consistency
+asks nothing of constraints, mandatory roles or other fact types: one
+schema may know more about \qn{a}{Customer} than another. Twins of a
+relational schema are its tables' entity types and columns' fact types, read
+through encoding~B, so a table \code{a.customer} is a twin of the ORM2 type
+\qn{a}{Customer} only when it is keyed by the same identifier.
+
+Twins give mappings their obvious part for free. A mapping between two schemas
+that share a namespace has an \emph{implicit correspondence} for each pair of
+consistent twins, written as the identity rule that
+\code{withImplicitRules} already writes for unchanged pairs. What this rule
+means depends on how the two populations relate, and that is the user's
+choice, per mapping:
+\begin{itemize}
+  \item \emph{same universe} (versions of one schema, a schema and its
+        tables, Refactor): the identity rule $\Leftrightarrow$, as now;
+  \item \emph{parts of one universe} (two departments): no rule, but the
+        instances of twins may be joined and their populations unioned; a
+        later integration step uses this.
+\end{itemize}
+Same-model mappings now pair elements by name (\code{compactMapping} with
+\code{infer}); with namespaces they pair by qualified name, which is what the
+name matching was standing in for.
+
+\begin{remark}
+OWL takes the same view: an IRI denotes one thing everywhere, and two
+ontologies that use the same IRI speak about the same class, with no
+equivalence axiom needed. An OWL class has no reference scheme, so
+consistency there is a matter of the ontologies' axioms not contradicting
+each other.
+\end{remark}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Equivalence and its weaker forms}\label{sec:equiv}
+
+Property~(3) says that \qn{a}{Customer} and \qn{b}{Customer} are two
+concepts, however close. The interesting part of the merger is how they
+relate: equal, one included in the other, overlapping, or disjoint. Where
+that is said depends on whether the two live in one universe or two.
+
+\subsection*{Across two schemas: mappings}
+
+With A's schema and B's schema as they are, the two populations are
+separate, and the relation between the concepts is a mapping. The rule
+\[
+  \qn{a}{Customer}(x) \wedge \mathit{taxNr}(x, \$t)
+  \;\Leftrightarrow\;
+  \qn{b}{Customer}(y) \wedge \mathit{vatNr}(y, \$t)
+\]
+says that A and B have the same customers, matched on a shared value. Weaker
+relations are one-way rules ($\Rightarrow$, view mappings), and constraint
+accounting and the equivalence summary already say what each side keeps of
+the other's constraints. Two things are new:
+\begin{itemize}
+  \item a mapping only states correspondences when the two sides share a
+        value to match on (a tax number, an email address). When they
+        don't, the match is \emph{data}: a fact type ``\qn{a}{Customer} is
+        \qn{b}{Customer}'', which belongs in a third schema
+        (below);
+  \item ``overlapping'' and ``disjoint'' are statements about pairs of
+        populations that a rule $\varphi \Leftrightarrow \psi$ cannot make.
+        They are constraints of the integrated universe, so they too lead to
+        a third schema.
+\end{itemize}
+
+\subsection*{Inside one schema: constraints}
+
+The integrated schema~$I$ is one universe in which both companies' concepts
+live. Since root types are disjoint, \qn{a}{Customer} and \qn{b}{Customer}
+can only share instances when they lie in one hierarchy. The natural
+construction gives them a common supertype in the integration namespace:
+
+\begin{center}
+\qn{i}{Customer}
+\quad with subtypes \quad \qn{a}{Customer}, \quad \qn{b}{Customer},
+\end{center}
+each subtype keeping its own preferred identifier (A's customer number, B's
+customer code), which FreeFBM supports as subtypes with an identifier of
+their own (\code{subtypeMappings}). The relation is then a constraint
+between the two subtype links, all of them graphical constraints FreeFBM
+has:
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+relation & constraint in $I$ \\
+\midrule
+equivalent & equality between the two subtype links \\
+A's included in B's & subset from A's link to B's \\
+overlapping & none (the default) \\
+disjoint & exclusion between the two links \\
+together all of them & inclusive-or (or exclusive-or with disjoint) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The fact type ``\qn{a}{Customer} is the same customer as
+\qn{b}{Customer}'' is not needed here: an instance of \qn{i}{Customer} that is
+in both subtypes \emph{is} that match, and the supertype's identifier (a
+surrogate, or one of the two) says how instances are known in $I$. Fact
+types follow the same pattern: \qn{a}{places} and \qn{b}{orders} between the
+two customer and order types are two fact types, and an equality or subset
+between their role pairs (through the supertypes) says how they relate.
+
+The mappings from $A$ to $I$ and $B$ to $I$ are then plain (twins, by
+Section~\ref{sec:identity}), and FreeFBM's existing machinery answers the
+merger's questions: does $I$ keep each company's constraints (accounting)?
+Can every customer of A be found again in $I$ (the equivalence summary)?
+
+\subsection*{Equivalent or the same?}
+
+Jan's message asks whether ``is equivalent'' is really ``is the same''. In
+FBM the meaning of a schema is its set of legal populations, so inside one
+schema an equality constraint between two types already makes them
+indistinguishable: in every legal population they have the same instances.
+The difference is in what the constraint can be \emph{changed into}. As two
+concepts with an equality, the merger can later learn that A's customers
+include prospects and weaken the equality to a subset; as one concept with
+two names, that discovery means splitting the concept, and everything said
+about it has to be sorted between the two halves. The proposal therefore keeps
+sameness for one name (Section~\ref{sec:identity}) and offers only
+equivalence between different names, at least at first. A later \emph{alias}
+(a second qualified name for one element, as SBVR lets a concept have several
+designations in different vocabularies\unverified) can be added if real models
+ask for it.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Showing qualified names}\label{sec:display}
+
+Qualified names everywhere would clutter diagrams and sentences, and in a file
+with one namespace nothing changes. The rule proposed is:
+\emph{qualify a name only where it is ambiguous in the current scope}, where
+the scope is
+\begin{itemize}
+  \item on a diagram: the elements it shows (a mapping diagram shows both
+        sides);
+  \item in the Constraints tab, the Inspector and validation messages: the
+        schema in view, or both schemas of a mapping;
+  \item in a mapping rule, a view rule or a formula: the schemas it reads.
+\end{itemize}
+A namespace may also give its elements a colour, which is often the lighter
+way to tell a few namespaces apart (Section~\ref{sec:colour}).
+
+Proposed forms:
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+where & form \\
+\midrule
+diagram & \nm{Customer} with a small prefix tag \code{a:} above the name, only when ambiguous \\
+formula & \qn{a}{Customer}$(x)$; predicate names \qn{a}{places}$(x, y)$ \\
+sentence & ``each Customer (A) places some Order (A)'', the namespace's label in brackets, as view rules now write ``Artist (source)'' \\
+browser & grouped by namespace when a schema has several \\
+SQL & the namespace's SQL schema, \code{a.customer} (Section~\ref{sec:sql}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The bracketed label in sentences follows the verbalisation's languages (the
+label is per language, like a type's name), and the existing ``(source)'' and
+``(target)'' become the special case of a mapping whose two sides share a
+namespace.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Namespace colours and settings}\label{sec:colour}
+
+With two or three namespaces, as in the merger, a colour per namespace tells
+names apart at a glance, before any prefix is read. This section proposes
+where the colour is set, how it is drawn, and how it is turned off.
+
+\subsection*{Which channel}
+
+Colour on the diagram is already taken by several things, and a namespace
+colour must not be mistaken for any of them:
+\begin{itemize}
+  \item \emph{groups} recolour their members through NORMA's colour roles
+        (outline, fill, text, graphics, constraint, \ldots), and a model
+        imported from NORMA may use all of them;
+  \item the shapes themselves keep NORMA's colours (dark blue object types,
+        black role boxes, purple constraints);
+  \item FreeFBM's own cues: the selection (orange), problems (red), picking
+        tints while a constraint is built, and the side tints of mapping
+        diagrams.
+\end{itemize}
+Colouring the fill (background) or the name text (foreground) would compete
+with the groups' fill and text channels: an element in a group and a
+namespace could show only one of the two, and pale fills under 7~pt text, or
+coloured text itself, are hard to read. The proposal is therefore a channel
+of its own, a \emph{namespace tab}: a small rounded tag on the shape's top
+left corner, filled with the namespace's colour. It holds the prefix when the
+name is ambiguous on the diagram (Section~\ref{sec:display}) and is a plain
+swatch otherwise. Object types (rectangles and ellipses alike) and
+objectified fact types carry it at the corner of their outline, fact types at
+the left end of their row of role boxes, beside the uniqueness bars rather
+than over them. Groups and namespaces then show together: a group colours the
+shape, the tab says the namespace.
+
+For a diagram that uses no group fills, a pale fill in the namespace colour
+is offered as a second style, since it is the stronger cue on a large
+diagram; where a group gives a fill, the group's wins and the tab is drawn
+instead. The styles are \emph{Tab} (default), \emph{Fill} and \emph{Off}.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=1mm,y=1mm,font=\sffamily\scriptsize,
+  ot/.style={draw=blue!60!black,rounded corners=1.5mm,minimum width=20mm,minimum height=8mm,line width=0.6pt},
+  tab/.style={rounded corners=0.8mm,inner sep=0.9mm,font=\sffamily\scriptsize\bfseries,text=white}]
+  % A's customer and B's customer under the integration supertype
+  \node[ot] (ic) at (35,30) {\textbf{Customer}};
+  \node[ot] (ac) at (12,8) {\textbf{Customer}};
+  \node[ot] (bc) at (58,8) {\textbf{Customer}};
+  \node[tab,fill=gray!70,anchor=south west] at ($(ic.north west)+(0.5,-1.6)$) {i};
+  \node[tab,fill=cyan!60!blue,anchor=south west] at ($(ac.north west)+(0.5,-1.6)$) {a};
+  \node[tab,fill=teal!80!black,anchor=south west] at ($(bc.north west)+(0.5,-1.6)$) {b};
+  \draw[->,purple!70!black,line width=1.2pt] (ac.north) -- (ic.south west);
+  \draw[->,purple!70!black,line width=1.2pt] (bc.north) -- (ic.south east);
+  \node[draw=purple!70!black,circle,inner sep=0.8mm,line width=0.6pt] (eq) at (35,15) {$=$};
+  \draw[purple!70!black,dashed] (eq) -- (23,19.5);
+  \draw[purple!70!black,dashed] (eq) -- (47,19.5);
+  % legend
+  \node[draw=gray,fill=white,rounded corners=1mm,anchor=north west,align=left,inner sep=1.5mm] at (78,36)
+   {\textbf{Namespaces}\\[1mm]
+    \tikz\fill[cyan!60!blue,rounded corners=0.5mm] (0,0) rectangle (2.5mm,2mm); \ a\quad Company A\\
+    \tikz\fill[teal!80!black,rounded corners=0.5mm] (0,0) rectangle (2.5mm,2mm); \ b\quad Company B\\
+    \tikz\fill[gray!70,rounded corners=0.5mm] (0,0) rectangle (2.5mm,2mm); \ i\quad Integration};
+\end{tikzpicture}
+\caption{The merger's integrated schema with namespace tabs and the legend.
+Three names \emph{Customer} on one diagram, so each tab shows its prefix;
+the equality between the two subtype links says the two companies have the
+same customers.}
+\end{figure}
+
+\subsection*{The legend and the switch}
+
+\begin{itemize}
+  \item \textbf{Switch.} A \emph{Namespaces} button in the bar right of the
+        diagram tabs (beside Auto layout and Grow), pressed when colours are
+        shown, with a $\blacktriangledown$ for the style (Tab, Fill, Off) and
+        ``Mark the schema's own namespace too'' (off by default, so a schema
+        that mostly uses its own names marks only the others). Saved per
+        diagram (\code{diagram.namespaceColours}: style and markDefault).
+        It starts on for a diagram that shows names of two or more
+        namespaces, and off otherwise, so a file with one namespace looks as
+        it does now.
+  \item \textbf{Legend.} While the switch is on, a small panel in a corner
+        of the canvas (movable, like the minimap) lists the namespaces the
+        diagram shows: swatch, prefix and label. Hovering a row highlights
+        that namespace's elements and dims the rest; clicking it opens the
+        namespace's settings. The PDF export draws the legend too.
+\end{itemize}
+
+\subsection*{Elsewhere in the interface}
+
+\begin{itemize}
+  \item \textbf{Text panels.} In the Constraints tab, the rule editors and
+        the Mappings tab, a name of a marked namespace gets a thin underline
+        in its colour; the bracketed qualifier of Section~\ref{sec:display}
+        stays for names that are ambiguous, since a colour does not copy into
+        plain text and not every reader sees it.
+  \item \textbf{Browser and Inspector.} The Browser's namespace headings carry
+        the swatch. The Inspector of an element has a \emph{Namespace} row: a
+        select of the file's namespaces, each with its swatch, and
+        \emph{Edit namespace\ldots}, which opens the settings below.
+  \item \textbf{Mapping diagrams.} They tint each side. When the two sides
+        are in different namespaces (the usual case), the side tints are
+        drawn in the two namespace colours, so the two cues agree; when they
+        share one, the side tints stay as now.
+\end{itemize}
+
+\subsection*{The namespace settings}
+
+A \emph{Namespaces\ldots} dialog (Schema menu, the schema strip's
+\code{+} menu, the Inspector's \emph{Edit namespace\ldots}, a legend row)
+lists the file's namespaces on the left, and shows the chosen one's settings
+on the right:
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+field & content \\
+\midrule
+Prefix & short, unique in the file (\code{a}, \code{foaf}); used in qualified names \\
+Label & per language, like an element's name (``Company A'', ``Bedrijf A'') \\
+Colour & a swatch from the palette below, or any colour \\
+IRI & optional; filled in by an OWL or SHACL import, used by the OWL export \\
+Description & informal text, as an element's definition \\
+Source & read-only: made in FreeFBM, or imported (OWL/SHACL file and its prefix declaration, the SQL schema of a DDL script, a NORMA model), with the file name and date \\
+Used by & the schemas using it, how many elements each, and which have it as their default namespace \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+It also has \emph{New namespace}, \emph{Merge into\ldots} (moves the
+elements of one namespace into another, refused where that makes two names
+clash) and \emph{Delete} (only when nothing uses it). Changes are undoable.
+A namespace with no colour gets the next one of a small palette when it is
+made: colours that are easy to tell apart, also for colour-blind readers,
+leaving out FreeFBM's constraint purple, selection orange and problem red,
+for instance blue, sky blue, bluish green and yellow from the Okabe--Ito
+set, then grey; the user can change it. The colour is saved in the file. The
+OWL export writes it as an \code{ffbm:} annotation only, so it comes back on
+import, and the NORMA export could write a colour group per namespace so that
+NORMA shows the same colours.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{OWL and RDF}\label{sec:owl}
+
+Namespaces are native to OWL, so the export and import become more faithful:
+\begin{itemize}
+  \item \textbf{Export.} An element's IRI is its namespace's IRI followed by
+        the local name the export mints now; a namespace without an IRI uses
+        the base IRI of the schema (now \iri{http://example.org/freefbm/<name>\#}).
+        Each namespace is a Turtle prefix. Elements of a namespace whose IRI
+        is an existing vocabulary (FOAF) are written as references to it, and
+        their axioms in the schema's ontology are axioms about those terms.
+        FreeFBM's own namespaces for shapes (\iri{<base>/shapes\#}) and data
+        (\iri{<base>/data\#}) stay as they are.
+  \item \textbf{Import.} Each IRI namespace of the imported classes and
+        properties (the IRI up to its last \code{\#} or \code{/}) becomes a
+        namespace, with the file's prefix as its prefix. Local names that
+        now collide (\iri{dcat:title} and \iri{dcterms:title}) keep their
+        names in their own namespaces, instead of being renamed. Two files
+        imported into one FreeFBM file that use the same IRI give twins, as
+        OWL means.
+  \item \textbf{Equivalence.} An \iri{owl:equivalentClass} between named
+        classes of different namespaces is the equality of
+        Section~\ref{sec:equiv}, and the import has to give both classes a
+        common root, as it now does with \nm{Thing} for root classes that some class lies below together.
+        \iri{rdfs:subClassOf} and \iri{owl:disjointWith} across namespaces are
+        subtype links and exclusions as now. \iri{owl:sameAs} is about
+        individuals and has no part here.
+\end{itemize}
+The round trip export~$\to$~import would then keep namespaces, as it keeps
+\code{ffbm:id} now.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{SQL schemas and NORMA}\label{sec:sql}
+
+\textbf{SQL.} SQL's schemas are namespaces of tables. The DDL import already
+keeps each table's SQL schema (\code{sqlSchema}) and makes a diagram per SQL
+schema; with namespaces it would make one namespace per SQL schema, its
+prefix the SQL schema's name. In the other direction Generate tables could
+put a namespace's tables in a SQL schema of that name, and the exports would
+qualify table names (they don't yet). Names unique per namespace then matches
+SQL's names unique per SQL schema.
+
+\textbf{NORMA.} A NORMA model has one namespace. The NORMA export would write
+qualified names only where needed, as \nm{A\_Customer}, listing them in the
+export report, and the import puts everything in the schema's default
+namespace.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Open questions}\label{sec:open}
+
+\begin{enumerate}
+  \item \textbf{Standard value types.} Should the file start with a
+        namespace \code{std} for value types whose meaning is their datatype
+        (Date, Integer, a code list such as ISO country codes), shared by
+        every schema so that they never need mapping? Value types with units
+        or conventions (Money in a currency, a company's own codes) would stay
+        in their company's namespace. \emph{Recommendation:} yes, but only
+        for value types the user puts there; the importers put a value type
+        there only when it is a bare datatype.
+  \item \textbf{Fact types and their players.} May a fact type sit in a
+        namespace other than its players'? \emph{Recommendation:} yes. The
+        integration schema has to state facts about A's and B's types (``a
+        Customer of A is the same customer as a Customer of B''), and OWL
+        properties are routinely in another namespace than their domains.
+        A fact type's default namespace is its schema's default.
+  \item \textbf{Twins across schemas.} Should two schemas be allowed to use
+        one name for inconsistent elements (a warning), or should that be an
+        error? \emph{Recommendation:} a warning in a category of its own,
+        since a mismatch is often the very thing a merger analysis finds.
+  \item \textbf{Default meaning of twins in a mapping.} Same universe
+        (identity rules) or parts of one universe (no rules)?
+        \emph{Recommendation:} same universe for same-model mappings and for
+        Generate/Guess (as now), parts of one universe otherwise, with a
+        per-mapping switch.
+  \item \textbf{Aliases.} Is one concept with names in several namespaces
+        needed? \emph{Recommendation:} not at first (Section~\ref{sec:equiv}).
+  \item \textbf{Display.} Is ``qualify only when ambiguous'' right, and are
+        the bracketed labels in sentences acceptable? An alternative is a
+        possessive (``A's Customer''), which reads better in English but not
+        in every view language.
+  \item \textbf{Integration helper.} Should FreeFBM offer an ``Integrate
+        schemas\ldots'' action that builds the third schema of
+        Section~\ref{sec:equiv} from two schemas and a list of matched
+        concepts (common supertypes, subtypes keeping their identifiers, and
+        mappings from each side)? \emph{Recommendation:} yes, once namespaces
+        exist; it turns the merger analysis into accounting and equivalence
+        questions FreeFBM already answers.
+\end{enumerate}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Recommendations and stages}\label{sec:plan}
+
+\begin{enumerate}
+  \item \textbf{Data model.} \code{namespaces[]} in the file, a
+        \code{namespaceId} on object and fact types, a default namespace per
+        schema; older files get one namespace per schema, named after it, so
+        nothing changes for them. Names unique per namespace and schema.
+  \item \textbf{Display.} Qualified names where ambiguous, in diagrams,
+        formulas, sentences and messages; the Inspector shows and sets an
+        element's namespace; the Browser groups by namespace.
+  \item \textbf{Colours and settings.} The Namespaces\ldots\ dialog,
+        namespace tabs, the switch and the legend
+        (Section~\ref{sec:colour}); they can come with stage~2.
+  \item \textbf{Twins.} The Namespaces validation category, and pairing by
+        qualified name in same-model mappings and implicit correspondences.
+  \item \textbf{OWL.} Namespaces as IRI prefixes in the export and import.
+  \item \textbf{SQL.} Namespaces as SQL schemas in the DDL import, Generate
+        tables and the exports.
+  \item \textbf{Integration.} The ``Integrate schemas\ldots'' helper of
+        open question~7.
+\end{enumerate}
+Stages 1--4 give the merger use case its vocabulary; stages 5--6 make the
+imports and exports keep it; stage~7 is where the analysis itself gets
+easier. The logic needs no change: a namespace qualifies the names of
+predicates and types, and \FBM's formulas already refer to elements, not
+to names.
+
+\end{document}

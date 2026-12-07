@@ -18,6 +18,8 @@ import { IMPORT_NOTE_SEVERITY } from '../utils/importNotes.js'
 import { MappingTints, MappingRules, AccountingBadges } from './MappingLayer'
 import { layoutMappingDiagram } from '../layout/mappingLayout'
 import { GrowBadges } from './GrowBadges'
+import { NamespaceTabs, NamespaceLegend } from './NamespaceLayer'
+import { diagramNamespaceMarks, paleOf } from '../utils/namespaces.js'
 import ContextMenu from './ContextMenu'
 import ConstraintMemberLabels from './ConstraintMemberLabels'
 import QueryAtoms from './QueryAtoms'
@@ -531,6 +533,15 @@ export default function Canvas() {
   const visibleNotes = activeDiagram?.notes ?? []
   // A relational schema's diagram may be drawn as a read-only ERD instead.
   const erd = isErdDiagram(store, activeDiagram)
+  // Namespace tabs, fills and legend (NamespaceLayer.jsx).
+  const nsMarks = React.useMemo(() => (activeDiagram && !erd
+      ? diagramNamespaceMarks(store, activeDiagram, [...visibleOts, ...visibleFacts]) : null),
+    [store.namespaces, store.schemas, activeDiagram, erd, visibleOts, visibleFacts])
+  const nsFillOf = (el) => {
+    if (nsMarks?.style !== 'fill') return undefined
+    const m = nsMarks.marks.get(el.id)
+    return m?.marked ? paleOf(m.ns.colour) : undefined
+  }
 
   // ── Note inline editing ──────────────────────────────────────────────────
   const [noteEditing, setNoteEditing] = useState(null)  // { noteId, text } | null
@@ -1521,6 +1532,7 @@ export default function Canvas() {
             return (
             <g key={f.occurrenceId ?? f.id} opacity={factOpacity < 1 ? factOpacity : 1} style={factOpacity <= 0.2 ? { pointerEvents: 'none' } : undefined}>
             <FactTypeNode fact={f} occurrenceId={f.occurrenceId} onDragStart={handleDragStart}
+              nsFill={nsFillOf(f)}
               dimObjectification={!!(f.objectified && dimMode?.dimObjectification)}
               dimInnerFact={!!(f.objectified && dimMode?.dimInnerFact)}
               dimInternalConstraints={!!store.noteConnectorDraft || (rsIds != null && rsIds.has(f.id))}
@@ -1571,6 +1583,7 @@ export default function Canvas() {
             <g key={ot.occurrenceId ?? ot.id} opacity={otOpacity < 1 ? otOpacity : 1} style={otOpacity <= 0.2 ? { pointerEvents: 'none' } : undefined}>
             <ObjectTypeNode objectType={ot}
               occurrenceId={ot.occurrenceId}
+              nsFill={nsFillOf(ot)}
               onDragStart={handleDragStart}
               mousePos={mousePos}
               isShared={sharedIds.has(ot.id)}
@@ -1604,6 +1617,7 @@ export default function Canvas() {
           <g opacity={qd ? 0.2 : 1} style={qd ? { pointerEvents: 'none' } : undefined}>
           <ValidationBadges store={store} visibleOts={visibleOts} visibleFacts={visibleFacts} visibleConstraints={visibleConstraints} visibleSubtypes={visibleSubtypes}/>
           <ImportNoteBadges store={store} visibleOts={visibleOts} visibleFacts={visibleFacts} visibleConstraints={visibleConstraints} visibleSubtypes={visibleSubtypes}/>
+          <NamespaceTabs marks={nsMarks} elements={[...visibleFacts, ...visibleOts]}/>
           </g>
           </g>{/* end previewDim wrapper */}
           {/* Mapping diagrams: rules as nodes linked to their elements */}
@@ -1803,6 +1817,7 @@ export default function Canvas() {
       {/* Minimap overlay */}
       <EmptyDiagramMark/>
       <Minimap/>
+      <NamespaceLegend marks={nsMarks}/>
 
       {/* Context menu — rendered via portal at document.body to escape all stacking contexts */}
       {contextMenu && createPortal(

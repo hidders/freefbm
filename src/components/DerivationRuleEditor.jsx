@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { NamespaceName } from './NamespaceLayer'
 import { readingItems } from '../logic/atomReading.js'
 import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
@@ -439,7 +440,7 @@ export default function DerivationRuleEditor({ otId, factId, constraintId, seque
       }
       case 'type':
         body = <>
-          <span style={TOKEN_STYLE.type}>{ctx.typeName(n.typeId)}</span>{'('}
+          <NamespaceName id={n.typeId} style={TOKEN_STYLE.type}>{ctx.typeName(n.typeId)}</NamespaceName>{'('}
           {varPicker(path, n.arg, scope, n.typeId, (id) => replace(path, { ...n, arg: id }), false, (id) => ({ ...n, arg: id }))}{')'}
         </>
         break
