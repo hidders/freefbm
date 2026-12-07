@@ -2,6 +2,8 @@ import React, { useState, useRef, useCallback, useLayoutEffect, useEffect } from
 import { useOrmStore, useOrmStoreIgnoring, useScopedStore } from '../store/ormStore'
 import { openDeleteFromSchema, schemaDeletionIds } from '../utils/deleteSelection'
 import { activeSchemaIdOf } from '../store/storeHelpers'
+import { namespaceIdOf } from '../utils/namespaces'
+import { NamespaceSwatch } from './NamespacesDialog'
 import { activeRelationalFace } from '../relational/face'
 import RelationalInspector, { selectedRmObject } from './RelationalInspector'
 import { NAME_STYLES } from '../verbalisation/nameStyle.js'
@@ -1249,6 +1251,36 @@ function DatatypeField({ assignment, onSet }) {
 }
 
 // ── Entity / Value inspector ──────────────────────────────────────────────────
+// The namespace an object type or fact type is in (utils/namespaces.js), with
+// the file's namespaces to choose from and Edit namespace… (NamespacesDialog).
+function NamespaceRow({ el }) {
+  const namespaces = useOrmStore(s => s.namespaces ?? [])
+  const nsId = useOrmStore(s => namespaceIdOf(s, el))
+  const ns = namespaces.find(n => n.id === nsId)
+  if (!ns) return null
+  const choose = (id) => {
+    const clashes = useOrmStore.getState().setElementNamespace([el.id], id)
+    if (clashes.length) alert(`“${clashes[0].name}” is already a name in that namespace.`)
+  }
+  return (
+    <Row>
+      <Label>Namespace</Label>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <NamespaceSwatch ns={ns} size={12}/>
+        <select value={nsId} onChange={e => choose(e.target.value)}
+          style={{ flex: 1, minWidth: 0, fontSize: 12, padding: '2px 4px', border: '1px solid var(--border)',
+            borderRadius: 3, background: 'var(--bg-raised)', color: 'var(--ink-2)' }}>
+          {namespaces.map(n => <option key={n.id} value={n.id}>{n.label} ({n.prefix})</option>)}
+        </select>
+        <button onClick={() => useOrmStore.setState({ namespacesDialog: { namespaceId: nsId } })}
+          style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--accent)', fontSize: 11, whiteSpace: 'nowrap' }}>
+          Edit namespace…
+        </button>
+      </div>
+    </Row>
+  )
+}
+
 function ObjectTypeInspector({ ot }) {
   const store = useScopedStore()
 
@@ -1274,6 +1306,7 @@ function ObjectTypeInspector({ ot }) {
         <TInput value={ot._fb?.name != null ? '' : ot.name} placeholder={ot._fb?.name}
           onChange={v => store.updateObjectType(ot.id, { name: v })}/>
       </Row>
+      <NamespaceRow el={ot}/>
       {ot.kind === 'entity' && (
         compositePiFact ? (
           <>
@@ -3276,6 +3309,7 @@ function FactInspector({ fact }) {
       {!fact.objectified && <InspectorTitle>Fact Type ({fact.arity}-ary)</InspectorTitle>}
       <ImportNotesSection kind="facts" el={fact}/>
       {!fact.objectified && <ValidationErrorStrip elementId={fact.id} store={store}/>}
+      <NamespaceRow el={fact}/>
       {/* Arity control — hidden for nested entity types (rendered above Properties instead) */}
       {!fact.objectified && <Row>
         <Label>Arity</Label>

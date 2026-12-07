@@ -293,6 +293,8 @@ function buildMenu(win) {
         { id: 'schema:refactor',       label: 'Refactor derived elements…', click: schemaAction('schema:refactor') },
         { id: 'schema:derivedTable',   label: 'Add derived table',      click: schemaAction('schema:derivedTable') },
         { type: 'separator' },
+        { id: 'schema:namespaces',     label: 'Namespaces…',            click: schemaAction('schema:namespaces') },
+        { type: 'separator' },
         { id: 'schema:delete',         label: 'Delete schema…',         click: schemaAction('schema:delete') },
       ],
     },

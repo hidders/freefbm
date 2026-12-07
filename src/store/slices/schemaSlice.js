@@ -9,6 +9,7 @@ import { generateRelational, withViewChoices } from '../../relational/rmap.js'
 import { runMapping, withRunApplied } from '../../mapping/runMapping.js'
 import { carryLost } from './mappingSlice.js'
 import { numberInvented } from '../../mapping/exchanges.js'
+import { mkNamespace, PREFIX_RE, namespaceUsage, namespaceClashes, pinDefault, unusedNamespaceIds } from '../../utils/namespaces.js'
 
 // Several schemas in one file (workbench plan, step 2). The schemas are listed
 // in `schemas`; elements and diagrams point to theirs with `schemaId`. The
@@ -30,6 +31,98 @@ export const createSchemaSlice = (set, get) => ({
     set(s => ({ schemas: [...s.schemas, schema], diagrams: [...s.diagrams, d], isDirty: true }))
     get().setActiveDiagram(d.id)
     return schema.id
+  },
+
+  // ── Namespaces (utils/namespaces.js; the Namespaces… dialog) ──────────────
+  // Each is one undo step. Returns the new namespace's id.
+  addNamespace(fields = {}) {
+    const ns = mkNamespace(fields, get().namespaces ?? [])
+    set(s => ({ namespaces: [...(s.namespaces ?? []), ns], isDirty: true }))
+    return ns.id
+  },
+
+  // Changes a namespace's prefix, label, colour, IRI or description. Returns
+  // an error message (and changes nothing) for a prefix that is not one or is
+  // taken.
+  updateNamespace(id, patch) {
+    const nss = get().namespaces ?? []
+    if (!nss.some(n => n.id === id)) return 'No such namespace'
+    if ('prefix' in patch) {
+      const p = (patch.prefix ?? '').trim()
+      if (!PREFIX_RE.test(p)) return 'A prefix starts with a letter and holds only letters, digits, _ and -'
+      if (nss.some(n => n.id !== id && n.prefix === p)) return `The prefix “${p}” is taken`
+      patch = { ...patch, prefix: p }
+    }
+    const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => ['prefix', 'label', 'colour', 'iri', 'description'].includes(k)))
+    set(s => ({
+      namespaces: s.namespaces.map(n => {
+        if (n.id !== id) return n
+        const out = { ...n, ...clean }
+        for (const k of ['iri', 'description']) if (k in clean && !String(clean[k] ?? '').trim()) delete out[k]
+        if ('label' in clean && !String(clean.label ?? '').trim()) out.label = out.prefix
+        return out
+      }),
+      isDirty: true,
+    }))
+    return null
+  },
+
+  // Deletes a namespace nothing uses. Returns false otherwise.
+  deleteNamespace(id) {
+    if (namespaceUsage(get(), id).used) return false
+    set(s => ({ namespaces: (s.namespaces ?? []).filter(n => n.id !== id), isDirty: true }))
+    return true
+  },
+
+  // Puts the elements `ids` (object and fact types) in namespace `nsId`.
+  // Returns the names that would then clash (and changes nothing), else [].
+  setElementNamespace(ids, nsId) {
+    const st = get()
+    if (!(st.namespaces ?? []).some(n => n.id === nsId)) return []
+    const clashes = namespaceClashes(st, { ids, nsId })
+    if (clashes.length) return clashes
+    const want = new Set(ids)
+    const put = (el) => (want.has(el.id) ? { ...el, namespaceId: nsId } : el)
+    set(s => ({ objectTypes: s.objectTypes.map(put), facts: s.facts.map(put), isDirty: true }))
+    return []
+  },
+
+  // Makes `nsId` the default namespace of a schema, where its new elements
+  // go. Its elements stay in the namespaces they are in.
+  setSchemaNamespace(schemaId, nsId) {
+    const st = get()
+    const sc = st.schemas.find(x => x.id === schemaId)
+    if (!sc || sc.namespaceId === nsId || !(st.namespaces ?? []).some(n => n.id === nsId)) return
+    const known = new Set((st.namespaces ?? []).map(n => n.id))
+    set(s => ({
+      objectTypes: pinDefault(s.objectTypes, schemaId, sc.namespaceId, known),
+      facts: pinDefault(s.facts, schemaId, sc.namespaceId, known),
+      schemas: s.schemas.map(x => (x.id === schemaId ? { ...x, namespaceId: nsId } : x)),
+      isDirty: true,
+    }))
+  },
+
+  // Moves every element of namespace `fromId` into `intoId` (and makes it the
+  // default where `fromId` was), then deletes `fromId`. Returns the names that
+  // would then clash (and changes nothing), else [].
+  mergeNamespace(fromId, intoId) {
+    const st = get()
+    if (fromId === intoId || !(st.namespaces ?? []).some(n => n.id === intoId)) return []
+    const clashes = namespaceClashes(st, { fromId, nsId: intoId })
+    if (clashes.length) return clashes
+    const known = new Set((st.namespaces ?? []).map(n => n.id))
+    const defaultOf = new Map(st.schemas.map(x => [x.id, x.namespaceId]))
+    const move = (el) => {
+      const own = el.namespaceId && known.has(el.namespaceId) ? el.namespaceId : defaultOf.get(el.schemaId)
+      return own === fromId ? { ...el, namespaceId: intoId } : el
+    }
+    set(s => ({
+      objectTypes: s.objectTypes.map(move), facts: s.facts.map(move),
+      schemas: s.schemas.map(x => (x.namespaceId === fromId ? { ...x, namespaceId: intoId } : x)),
+      namespaces: s.namespaces.filter(n => n.id !== fromId),
+      isDirty: true,
+    }))
+    return []
   },
 
   renameSchema(id, name) {
@@ -113,6 +206,11 @@ export const createSchemaSlice = (set, get) => ({
       }
       set(st => ({
         schemas: st.schemas.filter(x => x.id !== id), diagrams: st.diagrams.filter(d => !dropped(d)),
+        // the namespaces only this schema used go with it
+        namespaces: (st.namespaces ?? []).filter(n => !unusedNamespaceIds({
+          ...st, schemas: st.schemas.filter(x => x.id !== id),
+          objectTypes: st.objectTypes.filter(x => !owned(x)), facts: st.facts.filter(x => !owned(x)),
+        }).includes(n.id) || !namespaceUsage(st, n.id).used),
         mappings: (st.mappings ?? []).filter(m => !goneMappings.has(m.id)),
         views: (st.views ?? []).filter(v => v.sourceSchemaId !== id && v.targetSchemaId !== id),
         ...(gone.size ? {

@@ -3,6 +3,7 @@ export { findRefMode, vtNameFromLabel } from '../utils/refMode.js'
 import { readingLabel } from '../logic/atomReading.js'
 import { findRefMode } from '../utils/refMode.js'
 import { queryElements } from '../logic/query.js'
+import { mkNamespace } from '../utils/namespaces.js'
 
 // ── pan animation ─────────────────────────────────────────────────────────────
 export let _panAnimId = null
@@ -1070,6 +1071,7 @@ export function loadSchemas(raw, collections) {
       id: x.id,
       name: typeof x.name === 'string' && x.name.trim() ? x.name : 'Schema',
       profile: SCHEMA_PROFILES.includes(x.profile) ? x.profile : 'orm2',
+      ...(typeof x.namespaceId === 'string' && x.namespaceId && { namespaceId: x.namespaceId }),
       ...(x.sql && typeof x.sql === 'object' && { sql: x.sql }),
       ...(Array.isArray(x.uncarried) && x.uncarried.length && { uncarried: x.uncarried }),
     }))
@@ -1084,10 +1086,13 @@ export function loadSchemas(raw, collections) {
 
 // ── empty model ───────────────────────────────────────────────────────────────
 export const EMPTY = () => {
-  const schema = mkSchema('Schema')
+  const ns = mkNamespace({ label: 'Schema' })
+  const schema = { ...mkSchema('Schema'), namespaceId: ns.id }
   const d = mkDiagram('Main', schema.id)
   return {
     schemas:         [schema],
+    // Namespaces (utils/namespaces.js): the owners of names; each schema has a default one.
+    namespaces:      [ns],
     objectTypes:     [],
     facts:           [],
     subtypes:        [],

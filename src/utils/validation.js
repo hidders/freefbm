@@ -15,6 +15,7 @@ import { plainParts } from '../verbalisation/hyphenBinding.js'
 import { mappingRuleIssues, mappingCoverageIssues, valuesText } from '../mapping/mappingIssues.js'
 import { tableRuleIssues } from '../relational/derivedTables.js'
 import { readingName } from '../mapping/mapping.js'
+import { namespaceIdOf } from './namespaces.js'
 
 export const VALIDATION_CATEGORIES = {
   factTypeDefinition: {
@@ -918,14 +919,14 @@ export function runValidation(state, enabledCategories) {
   // ── Naming ───────────────────────────────────────────────────────────────────
   if (enabledCategories.has('naming')) {
     // ObjectTypeDuplicateNameError — object type names (entity, value, nested
-    // entity) must be unique within their schema; schemas in one file may
-    // reuse names. Keyed by schema and name; the message shows the name.
+    // entity) must be unique within their schema and namespace; schemas and namespaces
+    // may reuse names (utils/namespaces.js). Keyed by schema, namespace and name; the message shows the name.
     // key → [{ elementId, elementKind }]
     const globalNameMap = {}
     for (const ot of objectTypes) {
       const name = ot.name?.trim()
       if (!name) continue
-      const key = `${ot.schemaId ?? ''}\u0000${name}`
+      const key = `${ot.schemaId ?? ''}\u0000${namespaceIdOf(state, ot) ?? ''}\u0000${name}`
       if (!globalNameMap[key]) globalNameMap[key] = []
       globalNameMap[key].push({ elementId: ot.id, elementKind: ot.kind === 'value' ? 'value' : 'entity' })
     }
@@ -933,12 +934,12 @@ export function runValidation(state, enabledCategories) {
       if (!f.objectified) continue
       const name = f.objectifiedName?.trim()
       if (!name) continue
-      const key = `${f.schemaId ?? ''}\u0000${name}`
+      const key = `${f.schemaId ?? ''}\u0000${namespaceIdOf(state, f) ?? ''}\u0000${name}`
       if (!globalNameMap[key]) globalNameMap[key] = []
       globalNameMap[key].push({ elementId: f.id, elementKind: 'fact' })
     }
     for (const [key, entries] of Object.entries(globalNameMap)) {
-      const name = key.slice(key.indexOf('\u0000') + 1)
+      const name = key.slice(key.lastIndexOf('\u0000') + 1)
       if (entries.length > 1) {
         for (const { elementId, elementKind } of entries) {
           errors.push({
@@ -992,7 +993,7 @@ export function runValidation(state, enabledCategories) {
 
       // Collect for cross-fact check (a), within the fact type's schema
       for (const sig of Object.keys(localSigs)) {
-        const key = `${f.schemaId ?? ''}\u0000${sig}`
+        const key = `${f.schemaId ?? ''}\u0000${namespaceIdOf(state, f) ?? ''}\u0000${sig}`
         if (!globalSigMap[key]) globalSigMap[key] = []
         globalSigMap[key].push(f.id)
       }
@@ -1000,7 +1001,7 @@ export function runValidation(state, enabledCategories) {
 
     // (a) Cross-fact duplicates: same signature appears in two or more fact types
     for (const [key, factIds] of Object.entries(globalSigMap)) {
-      const sig = key.slice(key.indexOf('\u0000') + 1)
+      const sig = key.slice(key.lastIndexOf('\u0000') + 1)
       if (factIds.length > 1) {
         for (const fid of factIds) {
           errors.push({
