@@ -1,10 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useOrmStore } from '../store/ormStore'
 import { computeOtSize } from './ObjectTypeNode'
 import { nestedFactBounds, ROLE_W, ROLE_H, ROLE_GAP } from './FactTypeNode'
 import { DIAGRAM_FONT, measureDiagramText } from '../diagram/diagramFont.js'
 import { groupStyle } from '../utils/groups.js'
-import { inkOn } from '../utils/namespaces.js'
+import { inkOn, underlineNamespaceOf } from '../utils/namespaces.js'
 import { NamespaceSwatch } from './NamespacesDialog'
 
 // Namespaces on a diagram (docs/logic/namespaces.tex, Section sec:colour):
@@ -137,4 +137,44 @@ export function NamespaceLegend({ marks }) {
       ))}
     </div>
   )
+}
+
+// Names in text panels (Constraints tab, rule editors, Mappings tab): a thin
+// underline in the colour of the name's namespace when it is marked
+// (`underlineNamespaceOf`). Gives (typeId) → { style, title } or null; the
+// underline is a cue only, so copied text stays the same.
+export function useNamespaceUnderline() {
+  const namespaces = useOrmStore(s => s.namespaces)
+  const schemas = useOrmStore(s => s.schemas)
+  const objectTypes = useOrmStore(s => s.objectTypes)
+  const facts = useOrmStore(s => s.facts)
+  const diagrams = useOrmStore(s => s.diagrams)
+  const activeDiagramId = useOrmStore(s => s.activeDiagramId)
+  return useMemo(() => {
+    if ((namespaces?.length ?? 0) < 2) return () => null
+    const state = { namespaces, schemas }
+    const diagram = (diagrams ?? []).find(d => d.id === activeDiagramId)
+    const byId = new Map([...(objectTypes ?? []), ...(facts ?? [])].map(e => [e.id, e]))
+    const cache = new Map()
+    return (id) => {
+      if (!id) return null
+      if (cache.has(id)) return cache.get(id)
+      const ns = underlineNamespaceOf(state, byId.get(id), diagram)
+      const mark = ns ? {
+        style: { textDecorationLine: 'underline', textDecorationColor: ns.colour,
+          textDecorationThickness: '1.5px', textUnderlineOffset: '0.2em', textDecorationSkipInk: 'none' },
+        title: `${ns.label || ns.prefix} (${ns.prefix})`,
+      } : null
+      cache.set(id, mark)
+      return mark
+    }
+  }, [namespaces, schemas, objectTypes, facts, diagrams, activeDiagramId])
+}
+
+// A type's name in a rule editor, underlined as useNamespaceUnderline says.
+export function NamespaceName({ id, style, children }) {
+  const mark = useNamespaceUnderline()(id)
+  return mark
+    ? <span style={{ ...style, ...mark.style }} title={mark.title}>{children}</span>
+    : <span style={style}>{children}</span>
 }

@@ -552,25 +552,34 @@ export function sideTokens(side, ctx) {
   side = asSide(side)
   const names = variableNames(side, ctx)
   const out = []
-  const push = (text, kind = 'plain') => out.push({ text, kind })
+  const push = (text, kind = 'plain', typeId) => out.push(typeId ? { text, kind, typeId } : { text, kind })
   const vname = (id) => names.get(id) ?? '□'
+  // Each variable's type, so panels can underline it by namespace.
+  const varType = new Map()
+  const collect = (x) => {
+    if (Array.isArray(x)) return x.forEach(collect)
+    if (!x || typeof x !== 'object') return
+    for (const v of x.vars ?? []) if (v?.id && v.typeId) varType.set(v.id, v.typeId)
+    Object.values(x).forEach(collect)
+  }
+  collect(side)
   const atom = (a) => {
     if (a.t === 'fact') {
       const f = ctx.factById.get(a.factId)
       if (!f) { push('□', 'op'); return }
       readingItems(f).forEach((it, k, all) => {
         if (it.text) push(k === 0 ? `${it.text} ` : k === all.length - 1 ? ` ${it.text}` : ` ${it.text} `, 'reading')
-        else push(vname(a.args[it.role]), 'var')
+        else push(vname(a.args[it.role]), 'var', varType.get(a.args[it.role]))
       })
     } else if (a.t === 'type') {
-      push(ctx.otById.get(a.typeId)?.name ?? '□', 'type'); push('('); push(vname(a.arg), 'var'); push(')')
+      push(ctx.otById.get(a.typeId)?.name ?? '□', 'type', a.typeId); push('('); push(vname(a.arg), 'var', varType.get(a.arg)); push(')')
     } else if (a.t === 'bind') {
-      push(vname(a.v), 'var'); push(' ≈ ', 'op'); push(`$${a.y || '□'}`, 'fv')
+      push(vname(a.v), 'var', varType.get(a.v)); push(' ≈ ', 'op'); push(`$${a.y || '□'}`, 'fv')
     } else if (a.t === 'const') {
-      push(vname(a.v), 'var'); push(' ≈ ', 'op'); push(`'${a.text ?? ''}'`, 'const')
+      push(vname(a.v), 'var', varType.get(a.v)); push(' ≈ ', 'op'); push(`'${a.text ?? ''}'`, 'const')
     } else if (a.t === 'rel') {
       const tb = ctx.tableById.get(a.tableId)
-      push(tb?.name ?? '□', 'type'); push('(')
+      push(tb?.name ?? '□', 'type', a.tableId); push('(')
       const cols = (tb?.columns ?? []).filter(c => a.args?.[c.fact.id])
       cols.forEach((c, i) => {
         if (i) push(', ')
@@ -580,7 +589,7 @@ export function sideTokens(side, ctx) {
         else if (arg.k === 'opt') push(`$${arg.y || '□'}?`, 'fv')
         else if (arg.k === 'const') push(`'${arg.text ?? ''}'`, 'const')
         else if (arg.k === 'absent') push('−', 'op')
-        else if (arg.k === 'var') push(vname(arg.v), 'var')
+        else if (arg.k === 'var') push(vname(arg.v), 'var', varType.get(arg.v))
       })
       if (cols.length < (tb?.columns.length ?? 0)) push(cols.length ? ', …' : '…')
       push(')')

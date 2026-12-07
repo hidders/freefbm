@@ -11,6 +11,7 @@ import { handleTextPanelKey, hasTextSelection } from '../utils/textPanel.js'
 import { TOKEN_STYLE } from './ConstraintsTab.jsx'
 import { VarSelect, ConstInput, btn, selectStyle, sectionLabel } from './DerivationRuleEditor.jsx'
 import { PatternText, IssueList, MAPPING_TOKEN_STYLE } from './MappingFormula.jsx'
+import { NamespaceName } from './NamespaceLayer'
 import { tableRulesOf, tableRuleAsMapping, checkTableRule, bodyFrontier, TABLE_RULE_KINDS } from '../relational/derivedTables.js'
 
 // ── Mapping rule editor ─────────────────────────────────────────────────────
@@ -269,7 +270,7 @@ function RuleEditor({ mapping, rule, onUpdate, table = null, tableRule = null })
       }
       case 'type':
         body = <>
-          <span style={TOKEN_STYLE.type}>{ctx.otById.get(n.typeId)?.name ?? '?'}</span>{'('}
+          <NamespaceName id={n.typeId} style={TOKEN_STYLE.type}>{ctx.otById.get(n.typeId)?.name ?? '?'}</NamespaceName>{'('}
           {varPicker(side, path, n.arg, scope, n.typeId, (id) => replace(side, path, { ...n, arg: id }), (id) => ({ ...n, arg: id }))}{')'}
         </>
         break
@@ -287,7 +288,7 @@ function RuleEditor({ mapping, rule, onUpdate, table = null, tableRule = null })
         const tb = ctx.tableById.get(n.tableId)
         const cols = (tb?.columns ?? []).filter(c => n.args?.[c.fact.id])
         body = tb ? <>
-          <span style={TOKEN_STYLE.type}>{tb.name}</span>{'('}
+          <NamespaceName id={n.tableId} style={TOKEN_STYLE.type}>{tb.name}</NamespaceName>{'('}
           {cols.map((c, i) => (
             <React.Fragment key={c.fact.id}>{i > 0 && ', '}
               <span style={TOKEN_STYLE.reading}>{c.name}: </span>{colArg(side, path, n, c, scope)}

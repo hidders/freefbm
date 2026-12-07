@@ -1,5 +1,6 @@
 import React from 'react'
-import { TOKEN_STYLE } from './ConstraintsTab.jsx'
+import { TOKEN_STYLE, NameSpan } from './ConstraintsTab.jsx'
+import { useNamespaceUnderline } from './NamespaceLayer'
 
 // Token styles of mapping patterns (mapping.js sideTokens): frontier
 // variables $y stand out from the local variables.
@@ -11,9 +12,10 @@ export const MAPPING_TOKEN_STYLE = {
 
 // A pattern, or a whole rule φ ⟺ ψ, as coloured text that copies as it reads.
 export function PatternText({ tokens, style }) {
+  const nsMark = useNamespaceUnderline()
   return (
     <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap', ...style }}>
-      {tokens.map((t, i) => <span key={i} style={MAPPING_TOKEN_STYLE[t.kind]}>{t.text}</span>)}
+      {tokens.map((t, i) => <NameSpan key={i} style={MAPPING_TOKEN_STYLE[t.kind]} mark={nsMark(t.typeId)}>{t.text}</NameSpan>)}
     </span>
   )
 }

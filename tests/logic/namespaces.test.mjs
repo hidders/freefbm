@@ -118,3 +118,32 @@ test('qualified names: prefix in formulas, label in sentences, only where ambigu
   assert.match(text, /a:Customer\(Customer₁\)/)
   assert.match(text, /b:Customer\(Customer₂\)/)
 })
+
+import { underlineNamespaceOf } from '../../src/utils/namespaces.js'
+import { verbalise } from '../../src/verbalisation/engine.js'
+import fs from 'fs'
+import { englishLibrary } from '../../src/verbalisation/languages/english.js'
+import { compileLanguage } from '../../src/verbalisation/rules.js'
+const english = compileLanguage(fs.readFileSync(new URL('../../src/verbalisation/languages/english.vr', import.meta.url), 'utf8'), englishLibrary)
+import { renderFormula } from '../../src/logic/renderFormula.js'
+
+test('underlines: names outside the schema default, none when colours are off', () => {
+  const s = state()
+  const [o1, o2] = s.objectTypes
+  assert.equal(underlineNamespaceOf(s, o1, null), null)
+  assert.equal(underlineNamespaceOf(s, o2, null).prefix, 'b')
+  assert.equal(underlineNamespaceOf(s, o2, { namespaceColours: { style: 'off' } }), null)
+  assert.equal(underlineNamespaceOf(s, o1, { namespaceColours: { style: 'tab', markDefault: true } }).prefix, 'a')
+  assert.equal(underlineNamespaceOf({ ...s, namespaces: s.namespaces.slice(0, 1) }, o2, null), null)
+})
+
+test('name tokens carry their type id, in formulas and sentences', () => {
+  const s = { ...state(), facts: [] }
+  const ctx = makeContext(s)
+  const x = mkVar('o2')
+  const f = { t: 'forall', vars: [x], body: { t: 'type', typeId: 'o2', arg: x } }
+  assert.equal(renderFormula(f, ctx).find(t => t.cls === 'type').typeId, 'o2')
+  const { tokens } = verbalise({ t: 'exists', vars: [x], body: { t: 'type', typeId: 'o2', arg: x } }, ctx, english)
+  const named = tokens.filter(t => t.cls === 'type')
+  assert.ok(named.length && named.every(t => t.typeId === 'o2'), JSON.stringify(tokens))
+})

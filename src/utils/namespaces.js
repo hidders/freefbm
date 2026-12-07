@@ -252,3 +252,20 @@ export function diagramNamespaceMarks(state, diagram, elements) {
     .map(ns => ({ ns, count: count.get(ns.id), marked: markDefault || ns.id !== defaultId, isDefault: ns.id === defaultId }))
   return { style, markDefault, explicit, defaultId, marks, legend, shown: shownNs.size }
 }
+
+// The namespace whose colour underlines an element's name in the text panels
+// (Constraints tab, rule editors, Mappings tab; namespaces.tex Section
+// sec:colour): an element outside its schema's default namespace, or inside
+// it when the active diagram marks the default too; none while the active
+// diagram's namespace colours are off, or with only one namespace.
+export function underlineNamespaceOf(state, el, diagram) {
+  const nss = state.namespaces ?? []
+  if (!el || nss.length < 2) return null
+  const set = diagram?.namespaceColours
+  if (set?.style === 'off') return null
+  const ns = namespaceOf(state, el)
+  if (!ns) return null
+  const sc = (state.schemas ?? []).find(s => s.id === el.schemaId)
+  if (ns.id === sc?.namespaceId && !set?.markDefault) return null
+  return ns
+}
