@@ -327,7 +327,13 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
         case 'node': if (!deactivated(o)) parts.push(intersectOrThing(nodeParts(o))); break
         case 'property': if (!deactivated(o)) parts.push(...propertyParts(o, { top, focus, shape })); break
         case 'and': case 'or': case 'not': case 'xone': parts.push(opExpr(k.slice(SH.length), o)); break
-        case 'hasValue': case 'in': throw new Skip('a shape that names individuals (a nominal)')
+        case 'hasValue': case 'in': {
+          // the focus node is one of the individuals named (owl:oneOf)
+          const ms = k.endsWith('hasValue') ? [o] : g.list(o)
+          if (!ms.every(named)) throw new Skip('a shape that names literals or blank nodes as its focus nodes')
+          parts.push(node([[`${OWL}oneOf`, list(ms)]]))
+          break
+        }
         case 'nodeKind': case 'closed': case 'ignoredProperties': case 'message': case 'severity': case 'name': case 'description':
         case 'targetClass': case 'targetSubjectsOf': case 'targetObjectsOf': case 'targetNode': case 'deactivated': case 'sparql': case 'order': case 'group':
         case 'prefixes': case 'select':
@@ -366,12 +372,17 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
       for (const c of g.objects(ps, `${SH}class`)) valueParts.push(c)
       for (const m of g.objects(ps, `${SH}node`)) valueParts.push(intersectOrThing(nodeParts(m)))
       for (const k of ['and', 'or', 'not', 'xone']) for (const o of g.objects(ps, SH + k)) valueParts.push(opExpr(k, o))
-      if (g.object(ps, `${SH}in`)) throw new Skip('a value list of individuals (a nominal)')
+      const inList = g.object(ps, `${SH}in`)
+      if (inList) {
+        const ms = g.list(inList)
+        if (!ms.every(named)) throw new Skip('a value list of literals for an object property')
+        valueParts.push(node([[`${OWL}oneOf`, list(ms)]]))
+      }
     }
     for (const v of valueParts) parts.push(restriction(pa, [[`${OWL}allValuesFrom`, v]]))
     const hv = g.object(ps, `${SH}hasValue`)
     if (hv) {
-      if (hv.termType !== 'Literal') throw new Skip('a value restriction to an individual (a nominal)')
+      if (hv.termType === 'BlankNode') throw new Skip('a value restriction to a blank node')
       parts.push(restriction(pa, [[`${OWL}hasValue`, hv]]))
     }
     const qs = g.object(ps, `${SH}qualifiedValueShape`)
