@@ -13,9 +13,11 @@ import { findRefMode } from '../utils/refMode'
 // diagrams with more elements than this start empty (auto layout takes long)
 const MAX_LAID_OUT = 250
 
-export function openOwlFiles({ path, content, shapes = null, data = null }) {
+// imported: importOwl's result for these files when already computed (the
+// import dialog's first run); asConstraints: the axioms to read as constraints
+export function openOwlFiles({ path, content, shapes = null, data = null }, { imported = null, asConstraints = null } = {}) {
   const store = useOrmStore.getState()
-  const { data: model, log, name, plain } = importOwl({ ontology: content, shapes, data })
+  const { data: model, log, name, plain } = imported ?? importOwl({ ontology: content, shapes, data, asConstraints })
   let full = model
   if (plain) {
     // a plain ontology: its individuals (and the data graph's) are the sample population

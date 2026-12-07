@@ -131,7 +131,9 @@ export function parseReadingTemplate(text, arity) {
 }
 
 // ── the import ──────────────────────────────────────────────────────────────
-export function importOwl({ ontology, shapes = null, data = null }) {
+// asConstraints: keys of axioms (the result's choices) to read as constraints
+// rather than rules, the import dialog's choice
+export function importOwl({ ontology, shapes = null, data = null, asConstraints = null }) {
   const log = []
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
@@ -142,12 +144,12 @@ export function importOwl({ ontology, shapes = null, data = null }) {
   if (isPlainOntology(ont.quads)) {
     const dataQuads = () => data ? parseRdf(data).quads : []
     // a shapes graph on its own (shaclPlain.js)
-    if (isShapesGraph(ont.quads) && !declaresVocabulary(ont.quads)) return importPlainShacl({ quads: ont.quads, data: dataQuads() })
+    if (isShapesGraph(ont.quads) && !declaresVocabulary(ont.quads)) return importPlainShacl({ quads: ont.quads, data: dataQuads(), asConstraints })
     // an ontology and shapes, in two files or in one (stage 5d)
-    if (shp.quads.length && isPlainOntology(shp.quads)) return importPlainBoth({ ontology: ont.quads, shapes: shp.quads, data: dataQuads(), prefixes: ont.prefixes })
-    if (isShapesGraph(ont.quads)) return importPlainBoth({ ontology: ont.quads, shapes: ont.quads, data: dataQuads(), prefixes: ont.prefixes })
+    if (shp.quads.length && isPlainOntology(shp.quads)) return importPlainBoth({ ontology: ont.quads, shapes: shp.quads, data: dataQuads(), prefixes: ont.prefixes, asConstraints })
+    if (isShapesGraph(ont.quads)) return importPlainBoth({ ontology: ont.quads, shapes: ont.quads, data: dataQuads(), prefixes: ont.prefixes, asConstraints })
     // an ontology (owlPlain.js)
-    return importPlainOwl({ quads: ont.quads, prefixes: ont.prefixes })
+    return importPlainOwl({ quads: ont.quads, prefixes: ont.prefixes, asConstraints })
   }
   const g = new Graph([...ont.quads, ...shp.quads])
 

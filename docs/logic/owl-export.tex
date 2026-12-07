@@ -1260,7 +1260,8 @@ constraints that the data must already meet:
     constraints.
 \end{itemize}
 The import's default is the list above, and the import dialog shows it per
-axiom so the user can switch an axiom between constraint and rule. These
+axiom so the user can switch an axiom between constraint and rule
+(Section~\ref{sec:importdialog}). These
 are the only places where the import keeps something of OWL's inference,
 and it does so as FBM derivation rules, which the user sees as such.
 
@@ -1480,6 +1481,46 @@ coverage variants with the problems their populations have, and ATOP without
 schema errors; \texttt{tests/export/fixtures/library.ttl} is an ontology for
 the hand-written shapes graph, and \texttt{shop.owl} an ontology in RDF/XML.
 
+\subsection{The import dialog and import notes}
+\label{sec:importdialog}
+
+When a plain import (Sections~\ref{sec:plainimport}--\ref{sec:plainboth})
+meets axioms of Section~\ref{sec:rules}, File~\textrightarrow\ Import OWL
+ontology and SHACL shapes\ldots\ first opens a dialog
+(\texttt{OwlImportDialog.jsx}) listing them by kind, each with a
+Rule\,|\,Constraint switch, rules by default:
+\begin{itemize}
+  \item $\ax{EquivalentClasses}(C\ \varphi)$: as a rule a fully derived
+    subtype $C$; as a constraint a stored $C$ with
+    $\forall x\,(C(x) \leftrightarrow \varphi(x))$;
+  \item a transitive $r$: as a rule a semi-derived $r$ with its closure;
+    as a constraint a transitive ring constraint;
+  \item $\ax{SubObjectPropertyOf}(s\ r)$: as a rule a semi-derived $r$
+    that adds $s$'s facts; as a constraint
+    $\forall x y\,(s(x, y) \rightarrow r(x, y))$, a subset constraint;
+  \item a property chain into $r$: as a rule a semi-derived $r$ that adds
+    the chain's facts; as a constraint $\forall \bar x\,(\mathit{chain}
+    \rightarrow r)$.
+\end{itemize}
+A rule makes FreeFBM compute what OWL would infer; a constraint asks the
+population to state it already (an ontology's individuals then usually
+break it, since they state only what OWL need not infer). The import
+(\texttt{importOwl}'s \texttt{asConstraints}) returns the axioms as
+\texttt{choices}, keyed by the axiom (\texttt{equiv:}$C$,
+\texttt{trans:}$r$, \texttt{sub:}$s$\texttt{>}$r$,
+\texttt{chain:}$r$\texttt{:}$i$).
+
+What the plain imports adapt is also kept on the elements as import notes
+(\texttt{src/utils/importNotes.js}, as for NORMA files): \emph{rewritten}
+for a reading with the same meaning (a reference mode by IRI, a union as a
+new supertype, classes that are one type, a reified class read as a fact
+type, a rule or constraint of the table above, an undeclared property read
+from its use) and \emph{changed} where the reading differs (the type
+Thing, a missing domain or range taken from the individuals, unrelated
+domains narrowed to one, a reflexive property read as a ring constraint, an
+axiom left out). They show as a badge on the diagram, in the Inspector and
+under Import in the Problems panel; the import log counts them.
+
 \subsection{FreeFBM's own files}
 \label{sec:roundtrip}
 
@@ -1690,8 +1731,8 @@ The plan, in the order of the workbench's other exports:
     (done: FreeFBM's own files, Section~\ref{sec:roundtrip}; plain OWL,
     Section~\ref{sec:plainimport}; plain SHACL,
     Section~\ref{sec:plainshacl}; both together and RDF/XML,
-    Section~\ref{sec:plainboth}; an import dialog and import notes are
-    still to come).
+    Section~\ref{sec:plainboth}; the import dialog and import notes,
+    Section~\ref{sec:importdialog}).
   \item A property-based check in the style of
     \texttt{rmap-property-check.mjs}: random schemas and legal and
     mutated populations, export, SHACL validation (pySHACL) against

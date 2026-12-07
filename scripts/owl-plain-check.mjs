@@ -8,12 +8,14 @@
 // annotations, axiom annotations, shapes), so that its plain reading is tested.
 // With --shapes, the stripped shapes graph is imported instead of the ontology
 // (stage 5c, src/import/shaclPlain.js), with the data graph beside it (--data);
-// With --both (and --strip) the stripped ontology and shapes are read together
+// With --constraints, the axioms the import dialog offers as rules or
+// constraints (EquivalentClasses, chains, transitivity, sub-properties) are all
+// read as constraints. With --both (and --strip) the stripped ontology and shapes are read together
 // (stage 5d), and with --rdfxml every graph is first written as RDF/XML.
 // a .ttl file given with --shapes is read as a shapes graph (a .data.ttl beside
 // it as its data graph).
 //
-//   node scripts/owl-plain-check.mjs [--strip] [--shapes|--both] [--rdfxml] [--data] [--quiet] [--dump DIR] [--variants] file.ttl|file.ffbm …
+//   node scripts/owl-plain-check.mjs [--strip] [--shapes|--both] [--rdfxml] [--constraints] [--data] [--quiet] [--dump DIR] [--variants] file.ttl|file.ffbm …
 import { createServer } from 'vite'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -24,7 +26,7 @@ const args = process.argv.slice(2)
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? (args.splice(i, 1), true) : false }
 const dumpAt = args.indexOf('--dump'), dump = dumpAt >= 0 ? args.splice(dumpAt, 2)[1] : null
 const variants = flag('--variants')
-const both = flag('--both'), rdfxml = flag('--rdfxml')
+const both = flag('--both'), rdfxml = flag('--rdfxml'), allConstraints = flag('--constraints')
 const strip = flag('--strip'), shapesOnly = flag('--shapes'), withData = flag('--data'), quiet = flag('--quiet')
 const files = args.length ? args : [path.join(root, 'tests/export/fixtures/university-plain.ttl')]
 // NORMA files: xmldom stands in for the browser's DOMParser, with iterable node lists
@@ -107,7 +109,9 @@ for (const file of files) {
     if (shapes) shapes = toRdfXml(parseTurtle(shapes).quads)
     if (data) data = toRdfXml(parseTurtle(data).quads)
   }
-  const res = importOwl({ ontology: ttl, shapes, data })
+  let res = importOwl({ ontology: ttl, shapes, data })
+  // --constraints: every axiom the import dialog offers read as a constraint
+  if (allConstraints && res.choices?.length) res = importOwl({ ontology: ttl, shapes, data, asConstraints: new Set(res.choices.map(c => c.key)) })
   if (!res.plain) { console.log(`${name}: not read as a plain ontology`); failures++; continue }
   const store = useOrmStore.getState()
   store.loadModel(res.data, null)
