@@ -426,7 +426,8 @@ ipcMain.handle('dialog:openOwl', async (event) => {
   const stem = filePaths[0].replace(/(\.shacl|\.data)?\.ttl$/i, '')
   const read = (p) => fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : null
   const ontology = `${stem}.ttl`
-  if (!fs.existsSync(ontology)) return { error: `There is no ontology ${ontology.split(/[\\/]/).pop()} beside the file picked.` }
+  // a shapes graph on its own (a plain SHACL file) is read as it is
+  if (!fs.existsSync(ontology)) return { path: filePaths[0], content: read(filePaths[0]), shapes: null, data: /\.data\.ttl$/i.test(filePaths[0]) ? null : read(`${stem}.data.ttl`) }
   return { path: ontology, content: read(ontology), shapes: read(`${stem}.shacl.ttl`), data: read(`${stem}.data.ttl`) }
 })
 

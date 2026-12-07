@@ -1,0 +1,13 @@
+@prefix : <http://example.org/library#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+:ann a :Member ; :memberId "M1" ; :name "Ann" ; :email "ann@example.org" .
+:bob a :Member, :Staff ; :memberId "M2" ; :name "Bob" ; :phone "555-0102" ; :worksAt :central ; :favouriteBranch :north .
+:central a :Branch ; :branchName "Central" .
+:north a :Branch ; :branchName "North" .
+:cleo a :Member, :Staff ; :memberId "M3" ; :name "Cleo" ; :email "cleo@example.org" ; :worksAt :north .
+:b1 a :Book ; :isbn "978-0-00-000001-1" ; :title "Shapes of Things" ; :pages 312 ; :genre "fiction" ; :heldAt :central .
+:b2 a :Book ; :isbn "978-0-00-000002-8" ; :title "Closed Worlds" ; :genre "non-fiction" ; :heldAt :central, :north .
+:l1 a :Loan ; :borrower :ann ; :book :b1 ; :loanDate "2026-11-02"^^xsd:date ; :dueDate "2026-11-23"^^xsd:date .
+:l2 a :Loan ; :borrower :bob ; :book :b2 ; :loanDate "2026-11-10"^^xsd:date ; :dueDate "2026-12-01"^^xsd:date .
+:r1 a :Review ; :reviewOf :b1 ; :writtenBy :ann ; :stars 4 .

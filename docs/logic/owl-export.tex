@@ -1376,6 +1376,64 @@ annotation and the shapes, so that the export's image read as a plain
 ontology is tested. The sample (with its population) and ATOP read so
 without schema errors or population problems.
 
+\subsection{Plain shapes graphs: what the implementation does}
+\label{sec:plainshacl}
+
+A shapes graph without the export's annotations, and without an ontology
+beside it (stage~5c, \texttt{src/import/shaclPlain.js}), is first rewritten
+as the ontology it says, which the plain import of
+Section~\ref{sec:plainimport} then reads; so the two imports name,
+identify and constrain alike. The rewriting follows
+Section~\ref{sec:shaclimport}, with these choices:
+\begin{itemize}
+  \item a property's domain is the most general of the classes whose
+    shapes say something about it beyond allowing it (a property shape
+    holding only $\iri{sh:path}$, as a closed shape lists its properties,
+    says nothing), several unrelated ones a union; its range the
+    $\iri{sh:class}$ of those shapes, or $\iri{sh:datatype}$; a shape
+    $\iri{sh:targetSubjectsOf}~p$ (\iri{sh:targetObjectsOf}) holding only
+    $\iri{sh:class}~D$ states the domain (range) instead;
+  \item a property is a data property when its shapes say its values are
+    literals ($\iri{sh:datatype}$, $\iri{sh:nodeKind}~\iri{sh:Literal}$,
+    facets, $\iri{sh:in}$ of literals), an object property when they say
+    the values are nodes, else as the data graph uses it;
+  \item data properties whose values one shape names together
+    ($\iri{sh:targetObjectsOf}$ several, or a SPARQL path
+    \texttt{p1|p2}) share one value type, named after the words their local
+    names end in, since the export writes a value type played by several
+    roles so;
+  \item a property's value constraints said once (\iri{sh:in}, facets, an
+    $\iri{sh:or}$ of one-value intervals) are its value type's range, else
+    an $\ax{AllValuesFrom}$ restriction of the shape's class;
+  \item each component of a node shape is a conjunct of a class axiom
+    $C \sqsubseteq E$, so that counts give mandatory roles, uniqueness and
+    frequencies; a shape of severity $\iri{sh:Warning}$ or $\iri{sh:Info}$
+    gives deontic ones;
+  \item a SHACL-SPARQL query of the key form (\texttt{SELECT \$this ?other}
+    with the two nodes sharing the values of some properties, by one
+    variable, \texttt{=} or \texttt{sameTerm}) is a $\ax{HasKey}$ axiom;
+    a query that keeps root types disjoint is left out (FreeFBM's own
+    disjointness of root types); other queries are read by
+    Section~\ref{sec:roundtrip}'s reader against the schema built so far,
+    with $\neg\forall\bar v\,\neg\varphi$ written $\exists\bar v\,\varphi$;
+  \item $\iri{sh:equals}$, $\iri{sh:disjoint}$, $\iri{sh:lessThan}$ and
+    $\iri{sh:lessThanOrEquals}$ become formulas, which recognise.js turns
+    into equality, exclusion and value comparison constraints where it can;
+  \item string facets (\iri{sh:pattern}, lengths, languages), complex
+    paths, nominals and shapes about named nodes are left out and counted
+    in the log.
+\end{itemize}
+File~\textrightarrow\ Import OWL ontology and SHACL shapes\ldots\ accepts
+a shapes file with no ontology beside it, and a \texttt{.data.ttl} beside
+it is its sample population. \texttt{scripts/owl-plain-check.mjs
+--shapes} tests it: with \texttt{--strip} on the export's shapes graph of
+a FreeFBM schema (and \texttt{--data} its data graph), the sample reads
+without schema errors or population problems, the coverage fixtures'
+variants with the problems their populations have in FreeFBM, and ATOP
+without schema errors (its empty population breaks seven cardinality
+constraints, rightly); \texttt{tests/export/fixtures/library-shapes.ttl}
+is a hand-written shapes graph with a data graph.
+
 \subsection{FreeFBM's own files}
 \label{sec:roundtrip}
 

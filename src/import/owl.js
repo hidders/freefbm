@@ -19,6 +19,7 @@ import { sparqlFormula, coreFormula, tidyCounts, canon, Unreadable } from './sha
 import { exportOwl } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
 import { importPlainOwl, isPlainOntology } from './owlPlain.js'
+import { importPlainShacl, isShapesGraph, declaresVocabulary } from './shaclPlain.js'
 
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#'
@@ -109,7 +110,11 @@ export function importOwl({ ontology, shapes = null, data = null }) {
 
   const ont = parseTurtle(ontology)
   // an ontology FreeFBM did not write: read at face value (owlPlain.js)
-  if (isPlainOntology(ont.quads)) return importPlainOwl({ quads: ont.quads, prefixes: ont.prefixes })
+  if (isPlainOntology(ont.quads)) {
+    // a shapes graph on its own (shaclPlain.js), else an ontology (owlPlain.js)
+    if (isShapesGraph(ont.quads) && !declaresVocabulary(ont.quads)) return importPlainShacl({ quads: ont.quads, data: data ? parseTurtle(data).quads : [] })
+    return importPlainOwl({ quads: ont.quads, prefixes: ont.prefixes })
+  }
   const shp = shapes ? parseTurtle(shapes) : { quads: [], prefixes: {} }
   const g = new Graph([...ont.quads, ...shp.quads])
 
