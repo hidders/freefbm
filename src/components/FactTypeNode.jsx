@@ -624,7 +624,7 @@ export function factBounds(fact) {
   }
 }
 
-export default function FactTypeNode({ fact, occurrenceId, onDragStart, onContextMenu, onRoleContextMenu, onRevealPlayer, onBarContextMenu, onRoleValueClick, onNestedVrClick, onRoleCardinalityClick, onNestedCrClick, onIfContextMenu, onRoleValueContextMenu, onRoleCrContextMenu, onNestedVrContextMenu, onNestedCrContextMenu, isShared, dimObjectification, dimInnerFact, visibleConstraints, dimInternalConstraints }) {
+export default function FactTypeNode({ fact, occurrenceId, onDragStart, onContextMenu, onRoleContextMenu, onRevealPlayer, onBarContextMenu, onRoleValueClick, onNestedVrClick, onRoleCardinalityClick, onNestedCrClick, onIfContextMenu, onRoleValueContextMenu, onRoleCrContextMenu, onNestedVrContextMenu, onNestedCrContextMenu, isShared, dimObjectification, dimInnerFact, visibleConstraints, dimInternalConstraints, nsFill }) {
   const store = useOrmStoreIgnoring('pan', 'zoom')
   const isImplicitSelected = fact._implicit && store.selectedKind === 'implicitLink' && store.selectedId === fact._parentFactId && store.selectedImplicitLink === fact._implicitRoleIndex
   const hasSelectedImplicitLink = !fact._implicit && store.selectedKind === 'implicitLink' && store.selectedId === fact.id
@@ -2124,7 +2124,7 @@ export default function FactTypeNode({ fact, occurrenceId, onDragStart, onContex
         style={{ cursor: 'grab' }} filter={isFactSelected || isDraftFrom ? 'url(#selectGlow)' : undefined}>
         <rect className="hover-ring" x={fact.x - w / 2 - 3} y={fact.y - h / 2 - 3} width={w + 6} height={h + 6}/>
         <rect data-look="outline" data-occ={occurrenceId} x={fact.x - w / 2} y={fact.y - h / 2} width={w} height={h} rx={OT_RADIUS}
-          fill={gs?.fill ?? '#ffffff'} stroke={col} strokeWidth={isFactSelected ? OT_STROKE + 1 : OT_STROKE}
+          fill={gs?.fill ?? nsFill ?? '#ffffff'} stroke={col} strokeWidth={isFactSelected ? OT_STROKE + 1 : OT_STROKE}
           filter={isShared ? 'url(#sharedGlow)' : undefined}/>
         <g data-look="glyph" style={{ pointerEvents: 'none' }} stroke={gs?.text ?? 'var(--dg-text)'} strokeWidth={ROLE_STROKE} fill="none">
           <rect x={left + glyph.x} y={fact.y - glyph.h / 2} width={glyph.w} height={glyph.h}/>
@@ -2209,7 +2209,7 @@ export default function FactTypeNode({ fact, occurrenceId, onDragStart, onContex
           : gs?.text                          ? gs.text
           :                                     'var(--dg-text)'
         const nestedDash    = 'none'
-        const nestedFill    = isConstraintTarget ? '#1a7fd4' : nestedInQueryHighlight ? 'var(--fill-query-in)' : gs?.fill ?? '#ffffff'
+        const nestedFill    = isConstraintTarget ? '#1a7fd4' : nestedInQueryHighlight ? 'var(--fill-query-in)' : gs?.fill ?? nsFill ?? '#ffffff'
         const nestedStrokeW = (isFactSelected || isDraftFrom || isConstraintTarget) ? OT_STROKE + 1 : OT_STROKE
         const nestedRefText = (store.showReferenceMode
           && fact.objectifiedRefMode && fact.objectifiedRefMode !== 'none')

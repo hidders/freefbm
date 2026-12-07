@@ -25,6 +25,7 @@ import { isDerived, derivationEntry } from './derivationRule.js'
 import { isDerivedFact, factDerivationEntries } from './factDerivation.js'
 import { counterexample } from '../verbalisation/negative.js'
 import { readingLabel } from './atomReading.js'
+import { namespaceOf } from '../utils/namespaces.js'
 import { styleName } from '../verbalisation/nameStyle.js'
 import { findRefMode as findRefModeOf } from '../utils/refMode.js'
 import { isFormulaConstraint, formulaConstraintEntry, formulaElements } from './formulaConstraint.js'
@@ -756,10 +757,29 @@ export function makeContext(state) {
   const roles = state.schemaRoles ?? null
   const bare = (p) => compactName(p?.name || p?.objectifiedName || '')
   const shared = roles ? sharedNames([...objectTypes, ...facts.filter(f => f.objectified)], bare) : null
+  // A name that one schema has in two or more namespaces (the merger's
+  // Customer of company A and of company B) is qualified: prefix:Name in
+  // formulas, "Name (label)" in sentences (docs/logic/namespaces.tex).
+  const nsNames = new Map()
+  if ((state.namespaces?.length ?? 0) > 1) {
+    for (const p of [...objectTypes, ...facts.filter(f => f.objectified)]) {
+      const n = bare(p)
+      if (!n) continue
+      const k = `${p.schemaId}\u0000${n}`
+      nsNames.set(k, (nsNames.get(k) ?? new Set()).add(namespaceOf(state, p)?.id))
+    }
+  }
+  const nsQualifier = (p) => {
+    if (!p || !nsNames.size) return null
+    const n = bare(p)
+    return n && nsNames.get(`${p.schemaId}\u0000${n}`)?.size > 1 ? namespaceOf(state, p) : null
+  }
   const typeName = (id) => {
     const p = otById.get(id) ?? factById.get(id)
     const name = bare(p)
     if (name && shared?.has(name) && roles[p.schemaId]) return `${name} (${roles[p.schemaId]})`
+    const ns = nsQualifier(p)
+    if (ns) return `${ns.prefix}:${name}`
     return name || 'Thing'
   }
   // Sentences write names as the schema's name display setting says (NORMA's
@@ -789,6 +809,8 @@ export function makeContext(state) {
     }
     const name = styleName(raw, style, state.removeNameCharacters ?? undefined, refMode)
     if (shared?.has(bare(p)) && roles[p.schemaId]) return `${name} (${roles[p.schemaId]})`
+    const ns = nsQualifier(p)
+    if (ns) return `${name} (${ns.label})`
     return name
   }
   // The implied link fact types of nested fact types, as fact-like objects:

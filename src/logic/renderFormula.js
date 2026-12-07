@@ -74,7 +74,10 @@ function maxInScope(f, baseOf, scope = new Map(), max = new Map()) {
 export function renderFormula(formula, ctx, names = new Map()) {
   // A variable over the intersection of several types is named after all of
   // them, joined by &: Student&Employee.
-  const baseOf = (v) => v.typeIds?.length > 1 ? v.typeIds.map(ctx.typeName).join('&') : ctx.typeName(v.typeId)
+  // A namespace prefix (hr:Person, a name the schema has in two namespaces)
+  // stays on type atoms; variables drop it and get subscripts instead.
+  const varBase = (id) => ctx.typeName(id).replace(/^[A-Za-z][A-Za-z0-9_-]*:(?=\S)/, '')
+  const baseOf = (v) => v.typeIds?.length > 1 ? v.typeIds.map(varBase).join('&') : varBase(v.typeId)
   const max = maxInScope(formula, baseOf)
   const inScope = []            // [{ v, base, index }]
   const out = []

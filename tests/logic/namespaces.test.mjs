@@ -80,3 +80,41 @@ test('ink on a colour', () => {
   assert.equal(inkOn('#F0E442'), '#1a1a1a')
   assert.equal(inkOn('#0072B2'), '#fff')
 })
+
+import { diagramNamespaceMarks, paleOf } from '../../src/utils/namespaces.js'
+import { makeContext } from '../../src/logic/constraintFormulas.js'
+import { formulaToString } from '../../src/logic/renderFormula.js'
+import { mkVar } from '../../src/logic/formula.js'
+
+test('diagram marks: tabs by default with two namespaces, own namespace unmarked, ambiguous names', () => {
+  const s = state()
+  const d = { id: 'd1', schemaId: 's1' }
+  const els = s.objectTypes.filter(o => o.schemaId === 's1')
+  const m = diagramNamespaceMarks(s, d, els)
+  assert.equal(m.style, 'tab')
+  assert.equal(m.marks.get('o1').marked, false)
+  assert.equal(m.marks.get('o2').marked, true)
+  assert.equal(m.marks.get('o1').ambiguous, true)
+  assert.equal(m.legend.length, 2)
+  // one namespace on the diagram: nothing, as before
+  assert.equal(diagramNamespaceMarks(s, d, [els[0]]).style, 'off')
+  // a mapping diagram starts with none
+  assert.equal(diagramNamespaceMarks(s, { ...d, mappingId: 'm' }, els).style, 'off')
+  // the diagram's own setting wins
+  const f = diagramNamespaceMarks(s, { ...d, namespaceColours: { style: 'fill', markDefault: true } }, els)
+  assert.equal(f.style, 'fill')
+  assert.equal(f.marks.get('o1').marked, true)
+  assert.equal(paleOf('#000000', 0.5), '#808080')
+})
+
+test('qualified names: prefix in formulas, label in sentences, only where ambiguous', () => {
+  const s = { ...state(), facts: [] }
+  const ctx = makeContext(s)
+  assert.equal(ctx.typeName('o1'), 'a:Customer')
+  assert.equal(ctx.typeName('o2'), 'b:Customer')
+  assert.equal(ctx.sentenceName('o2'), 'Customer (B)')
+  const x = mkVar('o1'), y = mkVar('o2')
+  const text = formulaToString({ t: 'forall', vars: [x, y], body: { t: 'and', args: [{ t: 'type', typeId: 'o1', arg: x }, { t: 'type', typeId: 'o2', arg: y }] } }, ctx)
+  assert.match(text, /a:Customer\(Customer₁\)/)
+  assert.match(text, /b:Customer\(Customer₂\)/)
+})

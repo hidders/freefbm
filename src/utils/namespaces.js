@@ -179,3 +179,76 @@ export function inkOn(hex) {
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
   return lum > 0.55 ? '#1a1a1a' : '#fff'
 }
+
+// ── Namespaces on a diagram (docs/logic/namespaces.tex, Section sec:colour) ──
+//
+// A diagram marks the namespace of its object types and fact types with a
+// tab on the shape's corner ('tab', the default), a pale fill in the
+// namespace's colour ('fill'; a group's fill wins, and the tab is drawn
+// instead) or not at all ('off'). The setting is `diagram.namespaceColours =
+// { style, markDefault }`; without it a diagram whose shapes are in two or
+// more namespaces shows tabs and any other diagram nothing, so a file with one
+// namespace looks as before. `markDefault` marks the elements of the
+// diagram's own schema's default namespace too (off by default).
+
+export const NAMESPACE_STYLES = ['tab', 'fill', 'off']
+
+// The name shown on a diagram for an element, for ambiguity: an object
+// type's name, an objectified fact type's name.
+export const shownNameOf = nameOf
+
+// The namespace colour as a pale fill (mixed with white).
+export function paleOf(hex, amount = 0.22) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex ?? '')
+  if (!m) return null
+  const mix = (x) => Math.round(255 - (255 - parseInt(x, 16)) * amount).toString(16).padStart(2, '0')
+  return `#${mix(m[1])}${mix(m[2])}${mix(m[3])}`
+}
+
+// What a diagram showing `elements` (object types and fact types as drawn)
+// marks (names are ambiguous within one schema: a mapping diagram's two
+// sides are told apart by their tints): { style, markDefault, explicit, defaultId, marks: Map elementId →
+// { ns, marked, ambiguous }, legend: [{ ns, count, marked }] }. An element is
+// `ambiguous` when the diagram shows its name for elements of two or more
+// namespaces; such a tab carries the prefix and is drawn even when the style
+// is 'off'.
+export function diagramNamespaceMarks(state, diagram, elements) {
+  const nss = state.namespaces ?? []
+  const byId = new Map(nss.map(n => [n.id, n]))
+  const sc = (state.schemas ?? []).find(s => s.id === diagram?.schemaId)
+  const defaultId = sc?.namespaceId ?? null
+  const seen = new Set()
+  const els = []
+  for (const el of elements ?? []) {
+    if (!el || el._implicit || seen.has(el.id)) continue
+    seen.add(el.id)
+    const nsId = namespaceIdOf(state, el)
+    if (byId.has(nsId)) els.push([el, byId.get(nsId)])
+  }
+  const shownNs = new Set(els.map(([, ns]) => ns.id))
+  const set = diagram?.namespaceColours
+  const explicit = !!set && NAMESPACE_STYLES.includes(set.style)
+  // A mapping diagram tints its two sides already, so it starts with none.
+  const style = explicit ? set.style : (shownNs.size >= 2 && !diagram?.mappingId ? 'tab' : 'off')
+  const markDefault = !!set?.markDefault
+  const nsOfName = new Map()
+  for (const [el, ns] of els) {
+    const nm = nameOf(el)
+    if (!nm) continue
+    const n = `${el.schemaId}\u0000${nm}`
+    if (!nsOfName.has(n)) nsOfName.set(n, new Set())
+    nsOfName.get(n).add(ns.id)
+  }
+  const marks = new Map()
+  const count = new Map()
+  for (const [el, ns] of els) {
+    const nm = nameOf(el)
+    const ambiguous = !!nm && nsOfName.get(`${el.schemaId}\u0000${nm}`).size > 1
+    const marked = style !== 'off' && (markDefault || ns.id !== defaultId)
+    marks.set(el.id, { ns, marked, ambiguous })
+    count.set(ns.id, (count.get(ns.id) ?? 0) + 1)
+  }
+  const legend = nss.filter(n => count.has(n.id))
+    .map(ns => ({ ns, count: count.get(ns.id), marked: markDefault || ns.id !== defaultId, isDefault: ns.id === defaultId }))
+  return { style, markDefault, explicit, defaultId, marks, legend, shown: shownNs.size }
+}

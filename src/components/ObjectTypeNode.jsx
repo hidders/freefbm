@@ -161,7 +161,7 @@ export function entityBounds(ot) {
            cx: ot.x, cy: ot.y }
 }
 
-export default function ObjectTypeNode({ objectType: ot, occurrenceId, onDragStart, mousePos, onContextMenu, onDoubleClickValueRange, onValueRangeClick, onCardinalityRangeClick, onRefRoleValueRangeClick, onValueRangeContextMenu, onCardinalityRangeContextMenu, isShared, dimInternalConstraints }) {
+export default function ObjectTypeNode({ objectType: ot, occurrenceId, onDragStart, mousePos, onContextMenu, onDoubleClickValueRange, onValueRangeClick, onCardinalityRangeClick, onRefRoleValueRangeClick, onValueRangeContextMenu, onCardinalityRangeContextMenu, isShared, dimInternalConstraints, nsFill }) {
   const store = useOrmStoreIgnoring('pan', 'zoom')
   const isSelected = occurrenceId
     ? ((store.selectedOccurrenceId !== null
@@ -469,7 +469,7 @@ export default function ObjectTypeNode({ objectType: ot, occurrenceId, onDragSta
   const fill    = isConstraintTarget ? '#1a7fd4' : inQueryHighlight ? 'var(--fill-query-in)'
     : inRuleHighlight ? '#fde3c8'
     : store.sequenceConstruction && refValueRole ? 'var(--pick-candidate)'
-    : gs?.fill ?? '#ffffff'
+    : gs?.fill ?? nsFill ?? '#ffffff'
 
   // Text vertical positions
   // Single line: name centred in box

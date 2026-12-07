@@ -33,6 +33,24 @@ export const createSchemaSlice = (set, get) => ({
     return schema.id
   },
 
+  // ── Namespaces on diagrams (NamespaceLayer.jsx) ───────────────────────────
+  // `diagram.namespaceColours = { style: 'tab'|'fill'|'off', markDefault }`.
+  setNamespaceColours(diagramId, patch) {
+    set(s => ({
+      diagrams: s.diagrams.map(d => d.id === diagramId
+        ? { ...d, namespaceColours: { style: d.namespaceColours?.style ?? 'tab', markDefault: !!d.namespaceColours?.markDefault, ...patch } }
+        : d),
+      isDirty: true,
+    }))
+  },
+  // The namespace whose shapes the legend's hovered row rings (session only).
+  setNamespaceHover(nsId) {
+    if (get().namespaceHover !== (nsId ?? null)) set({ namespaceHover: nsId ?? null })
+  },
+  openNamespacesDialog(namespaceId) {
+    set({ namespacesDialog: { namespaceId: namespaceId ?? null } })
+  },
+
   // ── Namespaces (utils/namespaces.js; the Namespaces… dialog) ──────────────
   // Each is one undo step. Returns the new namespace's id.
   addNamespace(fields = {}) {
