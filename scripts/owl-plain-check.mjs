@@ -8,10 +8,12 @@
 // annotations, axiom annotations, shapes), so that its plain reading is tested.
 // With --shapes, the stripped shapes graph is imported instead of the ontology
 // (stage 5c, src/import/shaclPlain.js), with the data graph beside it (--data);
+// With --both (and --strip) the stripped ontology and shapes are read together
+// (stage 5d), and with --rdfxml every graph is first written as RDF/XML.
 // a .ttl file given with --shapes is read as a shapes graph (a .data.ttl beside
 // it as its data graph).
 //
-//   node scripts/owl-plain-check.mjs [--strip] [--shapes] [--data] [--quiet] [--dump DIR] [--variants] file.ttl|file.ffbm …
+//   node scripts/owl-plain-check.mjs [--strip] [--shapes|--both] [--rdfxml] [--data] [--quiet] [--dump DIR] [--variants] file.ttl|file.ffbm …
 import { createServer } from 'vite'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -22,6 +24,7 @@ const args = process.argv.slice(2)
 const flag = (name) => { const i = args.indexOf(name); return i >= 0 ? (args.splice(i, 1), true) : false }
 const dumpAt = args.indexOf('--dump'), dump = dumpAt >= 0 ? args.splice(dumpAt, 2)[1] : null
 const variants = flag('--variants')
+const both = flag('--both'), rdfxml = flag('--rdfxml')
 const strip = flag('--strip'), shapesOnly = flag('--shapes'), withData = flag('--data'), quiet = flag('--quiet')
 const files = args.length ? args : [path.join(root, 'tests/export/fixtures/university-plain.ttl')]
 // NORMA files: xmldom stands in for the browser's DOMParser, with iterable node lists
@@ -46,7 +49,7 @@ globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
 const server = await createServer({ root, logLevel: 'error', server: { middlewareMode: true }, appType: 'custom', optimizeDeps: { noDiscovery: true, include: [] } })
 const load = (p) => server.ssrLoadModule(p)
 const { useOrmStore } = await load('/src/store/ormStore.js')
-const { importOwl, parseTurtle } = await load('/src/import/owl.js')
+const { importOwl, parseTurtle, parseRdf } = await load('/src/import/owl.js')
 const { plainDataPopulation, withEntailedFacts } = await load('/src/import/owlPlain.js')
 const { exportOwl } = await load('/src/export/owl.js')
 const { formalise } = await load('/src/logic/constraintFormulas.js')
@@ -74,6 +77,7 @@ async function stripped(file) {
   const s = useOrmStore.getState()
   const r = exportOwl(s, { schemaId: s.schemas[0].id, name: path.basename(file).replace(/\.\w+$/, ''), data: withData })
   if (shapesOnly) return { ttl: await strip(parseTurtle(r.shacl).quads), data: withData && r.data ? r.data : null }
+  if (both) return { ttl: await strip(parseTurtle(r.ttl).quads), shapes: await strip(parseTurtle(r.shacl).quads), data: withData && r.data ? r.data : null }
   return { ttl: await strip([...parseTurtle(r.ttl).quads, ...(withData && r.data ? parseTurtle(r.data).quads : [])]) }
 }
 
@@ -93,15 +97,22 @@ if (variants) {
 let failures = 0
 for (const file of files) {
   const dataBeside = file.replace(/\.ttl$/, '.data.ttl')
-  const { ttl, data } = strip ? await stripped(file) : { ttl: fs.readFileSync(file, 'utf8'), data: shapesOnly && dataBeside !== file && fs.existsSync(dataBeside) ? fs.readFileSync(dataBeside, 'utf8') : null }
+  let { ttl, shapes = null, data } = strip ? await stripped(file) : { ttl: fs.readFileSync(file, 'utf8'), data: shapesOnly && dataBeside !== file && fs.existsSync(dataBeside) ? fs.readFileSync(dataBeside, 'utf8') : null }
   const name = path.basename(file)
-  if (dump) { fs.mkdirSync(dump, { recursive: true }); fs.writeFileSync(path.join(dump, name.replace(/\.\w+$/, '') + (shapesOnly ? '.shacl.ttl' : '.ttl')), ttl) }
-  const res = importOwl({ ontology: ttl, data })
+  if (dump) { fs.mkdirSync(dump, { recursive: true }); fs.writeFileSync(path.join(dump, name.replace(/\.\w+$/, '') + (shapesOnly ? '.shacl.ttl' : '.ttl')), ttl); if (shapes) fs.writeFileSync(path.join(dump, name.replace(/\.\w+$/, '') + '.shacl.ttl'), shapes) }
+  if (rdfxml) {
+    // the same graphs as RDF/XML
+    const { toRdfXml } = await import('./lib/rdfxmlWrite.mjs')
+    ttl = toRdfXml(parseTurtle(ttl).quads)
+    if (shapes) shapes = toRdfXml(parseTurtle(shapes).quads)
+    if (data) data = toRdfXml(parseTurtle(data).quads)
+  }
+  const res = importOwl({ ontology: ttl, shapes, data })
   if (!res.plain) { console.log(`${name}: not read as a plain ontology`); failures++; continue }
   const store = useOrmStore.getState()
   store.loadModel(res.data, null)
   let s = useOrmStore.getState()
-  const pop = plainDataPopulation(s, s.schemas[0].id, [...parseTurtle(ttl).quads, ...(data ? parseTurtle(data).quads : [])], res.plain, res.name)
+  const pop = plainDataPopulation(s, s.schemas[0].id, [...parseRdf(ttl).quads, ...(data ? parseRdf(data).quads : [])], res.plain, res.name)
   store.loadModel({ ...res.data, populations: pop.populations, factPopulations: pop.factPopulations, subtypeMappings: pop.subtypeMappings, nestedEntityMappings: pop.nestedEntityMappings }, null)
   s = useOrmStore.getState()
   const ent = withEntailedFacts(s)

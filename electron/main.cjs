@@ -414,21 +414,31 @@ ipcMain.handle('dialog:saveOrm', async (event, { defaultPath, content }) => {
   return filePath
 })
 
-// File › Import OWL ontology and SHACL shapes…: an ontology in Turtle (any of
-// <name>.ttl, <name>.shacl.ttl or <name>.data.ttl may be picked), with its
-// shapes and data graph beside it when they are there (src/import/owl.js).
+// File › Import OWL ontology and SHACL shapes…: an ontology in Turtle or
+// RDF/XML (any of <name>.ttl/.owl/.rdf/.xml, <name>.shacl.* or <name>.data.*
+// may be picked), with its shapes and data graph beside it when they are there
+// (src/import/owl.js).
 ipcMain.handle('dialog:openOwl', async (event) => {
   const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
-    filters: [{ name: 'Turtle (OWL 2 ontology)', extensions: ['ttl'] }],
+    filters: [
+      { name: 'OWL ontology or SHACL shapes (Turtle, RDF/XML)', extensions: ['ttl', 'owl', 'rdf', 'xml'] },
+      { name: 'Turtle', extensions: ['ttl'] }, { name: 'RDF/XML', extensions: ['owl', 'rdf', 'xml'] },
+    ],
     properties: ['openFile'],
   })
   if (canceled || !filePaths.length) return null
-  const stem = filePaths[0].replace(/(\.shacl|\.data)?\.ttl$/i, '')
-  const read = (p) => fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : null
-  const ontology = `${stem}.ttl`
+  // <name>.ttl (or .owl, .rdf, .xml) is the ontology, <name>.shacl.* its
+  // shapes and <name>.data.* its data graph, in either syntax
+  const picked = filePaths[0]
+  const ext = /\.(ttl|owl|rdf|xml)$/i
+  const stem = picked.replace(/(\.shacl|\.data)?\.(ttl|owl|rdf|xml)$/i, '')
+  const read = (p) => p && fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : null
+  const first = (suffix) => ['ttl', 'owl', 'rdf', 'xml'].map(x => `${stem}${suffix}.${x}`).find(p => fs.existsSync(p)) ?? null
+  const ontology = /\.(shacl|data)\.\w+$/i.test(picked) ? first('') : picked
+  const shapesPath = first('.shacl'), dataPath = first('.data')
   // a shapes graph on its own (a plain SHACL file) is read as it is
-  if (!fs.existsSync(ontology)) return { path: filePaths[0], content: read(filePaths[0]), shapes: null, data: /\.data\.ttl$/i.test(filePaths[0]) ? null : read(`${stem}.data.ttl`) }
-  return { path: ontology, content: read(ontology), shapes: read(`${stem}.shacl.ttl`), data: read(`${stem}.data.ttl`) }
+  if (!ontology || !ext.test(ontology)) return { path: picked, content: read(picked), shapes: null, data: /\.data\.\w+$/i.test(picked) ? null : read(dataPath) }
+  return { path: ontology, content: read(ontology), shapes: shapesPath === ontology ? null : read(shapesPath), data: read(dataPath) }
 })
 
 // OWL 2 ontologies in Turtle written from an ORM2 schema (src/export/owl.js).

@@ -19,7 +19,9 @@ import { sparqlFormula, coreFormula, tidyCounts, canon, Unreadable } from './sha
 import { exportOwl } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
 import { importPlainOwl, isPlainOntology } from './owlPlain.js'
-import { importPlainShacl, isShapesGraph, declaresVocabulary } from './shaclPlain.js'
+import { importPlainShacl, importPlainBoth, isShapesGraph, declaresVocabulary } from './shaclPlain.js'
+import { RdfXmlParser } from 'rdfxml-streaming-parser'
+import { DataFactory as RdfDataFactory } from 'rdf-data-factory'
 
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#'
@@ -44,6 +46,32 @@ const ABSTRACT = {
 export function parseTurtle(text, baseIRI) {
   const prefixes = {}
   const quads = new Parser({ baseIRI }).parse(text ?? '', null, (p, iri) => { prefixes[p] = iri.value ?? iri })
+  return { quads, prefixes }
+}
+
+// RDF/XML (an .owl or .rdf file, as Protégé saves by default) or Turtle,
+// told apart by the text: RDF/XML starts with an XML declaration, a comment
+// or doctype, or an element with namespaces (Turtle may start with <iri>)
+export function isRdfXml(text) {
+  const t = text ?? ''
+  return /^\s*(?:\uFEFF)?<[?!]/.test(t) || (/^\s*(?:\uFEFF)?<[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?[\s>]/.test(t) && /xmlns/.test(t.slice(0, 4000)))
+}
+export function parseRdf(text, baseIRI) {
+  return isRdfXml(text) ? parseRdfXml(text, baseIRI) : parseTurtle(text, baseIRI)
+}
+// one factory for every RDF/XML file, so blank nodes of two files stay apart
+const rdfXmlFactory = new RdfDataFactory()
+export function parseRdfXml(text, baseIRI) {
+  const quads = [], prefixes = {}
+  const parser = new RdfXmlParser({ baseIRI, dataFactory: rdfXmlFactory })
+  let error = null
+  // the parser is a stream; read synchronously by taking what it pushes
+  parser.push = (q) => { if (q) quads.push(q); return true }
+  parser.on('error', (e) => { error ??= e })
+  // namespace declarations as prefixes (saxes takes one handler per event, the parser's)
+  for (const m of (text ?? '').matchAll(/\sxmlns(?::([\w.-]+))?\s*=\s*["']([^"']*)["']/g)) prefixes[m[1] ?? ''] ??= m[2]
+  try { parser.saxParser.write(text ?? '').close() } catch (e) { error ??= e }
+  if (error) throw new Error(`Not readable as RDF/XML: ${error.message ?? error}`)
   return { quads, prefixes }
 }
 
@@ -108,14 +136,19 @@ export function importOwl({ ontology, shapes = null, data = null }) {
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
 
-  const ont = parseTurtle(ontology)
+  const ont = parseRdf(ontology)
+  const shp = shapes ? parseRdf(shapes) : { quads: [], prefixes: {} }
   // an ontology FreeFBM did not write: read at face value (owlPlain.js)
   if (isPlainOntology(ont.quads)) {
-    // a shapes graph on its own (shaclPlain.js), else an ontology (owlPlain.js)
-    if (isShapesGraph(ont.quads) && !declaresVocabulary(ont.quads)) return importPlainShacl({ quads: ont.quads, data: data ? parseTurtle(data).quads : [] })
+    const dataQuads = () => data ? parseRdf(data).quads : []
+    // a shapes graph on its own (shaclPlain.js)
+    if (isShapesGraph(ont.quads) && !declaresVocabulary(ont.quads)) return importPlainShacl({ quads: ont.quads, data: dataQuads() })
+    // an ontology and shapes, in two files or in one (stage 5d)
+    if (shp.quads.length && isPlainOntology(shp.quads)) return importPlainBoth({ ontology: ont.quads, shapes: shp.quads, data: dataQuads(), prefixes: ont.prefixes })
+    if (isShapesGraph(ont.quads)) return importPlainBoth({ ontology: ont.quads, shapes: ont.quads, data: dataQuads(), prefixes: ont.prefixes })
+    // an ontology (owlPlain.js)
     return importPlainOwl({ quads: ont.quads, prefixes: ont.prefixes })
   }
-  const shp = shapes ? parseTurtle(shapes) : { quads: [], prefixes: {} }
   const g = new Graph([...ont.quads, ...shp.quads])
 
   const ontIri = g.subjects(TYPE, `${OWL}Ontology`)[0]?.value ?? null
@@ -1094,5 +1127,5 @@ function roleIn(n, id) {
 // { populations, factPopulations, subtypeMappings, nestedEntityMappings, notes }.
 export function owlDataPopulation(state, schemaId, ttl, name) {
   const { graphContext } = exportOwl(state, { schemaId, name })
-  return readPopulationGraph(graphContext, parseTurtle(ttl).quads)
+  return readPopulationGraph(graphContext, parseRdf(ttl).quads)
 }

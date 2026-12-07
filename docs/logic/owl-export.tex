@@ -1434,6 +1434,52 @@ without schema errors (its empty population breaks seven cardinality
 constraints, rightly); \texttt{tests/export/fixtures/library-shapes.ttl}
 is a hand-written shapes graph with a data graph.
 
+\subsection{An ontology and its shapes together; RDF/XML}
+\label{sec:plainboth}
+
+An ontology and a shapes graph without the export's annotations, in two
+files ($\langle name\rangle$\texttt{.ttl} and
+$\langle name\rangle$\texttt{.shacl.ttl}) or in one, are read together
+(stage~5d, \texttt{importPlainBoth} in \texttt{src/import/shaclPlain.js}):
+the ontology gives the vocabulary, the class hierarchy, the labels and the
+axioms it states, the shapes the constraints they check. The shapes are
+rewritten as in Section~\ref{sec:plainshacl}, with the ontology's
+declarations winning, and the two ontologies are read as one by the plain
+import of Section~\ref{sec:plainimport}:
+\begin{itemize}
+  \item a property the ontology declares a data or object property is one,
+    whatever its shapes say of its values;
+  \item a domain, or an object property's range, the ontology states is not
+    stated again; a key it has ($\ax{HasKey}$ over the same properties) is
+    not added again from a key query;
+  \item a data property's range: the ontology's, but $\iri{rdfs:Literal}$,
+    and a datatype of the ontology's own defined as $\iri{rdfs:Literal}$,
+    take the shapes' datatype, so that a date, which an OWL~2~DL ontology
+    must leave as any literal, is a date again ($\iri{sh:datatype}~
+    \iri{xsd:date}$); an XML Schema type the shapes restrict ($\iri{sh:in}$,
+    facets) takes the shapes' data range;
+  \item what both say (a functional property and $\iri{sh:maxCount}~1$, a
+    key and its query) is one constraint: mandatory roles and uniqueness
+    are added once, and constraints and frequencies said twice in the same
+    form are kept once;
+  \item in one file, the shapes' triples are left out of the ontology, so
+    that a class that is also a node shape is no individual.
+\end{itemize}
+Any of the files may also be RDF/XML (\texttt{.owl}, \texttt{.rdf},
+\texttt{.xml}, as Prot\'eg\'e saves by default), told apart from Turtle by
+its text (an XML declaration, or a first element with namespaces) and read
+with rdfxml-streaming-parser (MIT); File~\textrightarrow\ Import OWL
+ontology and SHACL shapes\ldots\ finds
+$\langle name\rangle$\texttt{.shacl.}$\ast$ and
+$\langle name\rangle$\texttt{.data.}$\ast$ beside the ontology in either
+syntax. \texttt{scripts/owl-plain-check.mjs --strip --both} reads the
+stripped ontology and shapes of a FreeFBM schema together (with
+\texttt{--rdfxml} each written as RDF/XML first): the sample (with its
+population) reads without schema errors or population problems, its
+coverage variants with the problems their populations have, and ATOP without
+schema errors; \texttt{tests/export/fixtures/library.ttl} is an ontology for
+the hand-written shapes graph, and \texttt{shop.owl} an ontology in RDF/XML.
+
 \subsection{FreeFBM's own files}
 \label{sec:roundtrip}
 
@@ -1641,8 +1687,11 @@ The plan, in the order of the workbench's other exports:
     Section~\ref{sec:import} for ontologies and shapes graphs (Turtle and
     RDF/XML through an RDF parser), the constraint-or-rule choice in an
     import dialog, and import notes and the import log as for NORMA files
-    (stage~5a, FreeFBM's own files in Turtle, done:
-    Section~\ref{sec:roundtrip}; plain OWL, plain SHACL and RDF/XML next).
+    (done: FreeFBM's own files, Section~\ref{sec:roundtrip}; plain OWL,
+    Section~\ref{sec:plainimport}; plain SHACL,
+    Section~\ref{sec:plainshacl}; both together and RDF/XML,
+    Section~\ref{sec:plainboth}; an import dialog and import notes are
+    still to come).
   \item A property-based check in the style of
     \texttt{rmap-property-check.mjs}: random schemas and legal and
     mutated populations, export, SHACL validation (pySHACL) against
