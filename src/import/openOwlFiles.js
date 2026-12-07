@@ -1,9 +1,10 @@
-// File › Import OWL ontology and SHACL shapes…: an ontology written by
-// FreeFBM's OWL export (its shapes and data graph beside it, when there),
-// imported as a new, unsaved model with an import log. The schema is laid
-// out on one diagram by the ORM2 auto layout.
+// File › Import OWL ontology and SHACL shapes…: an ontology (written by
+// FreeFBM's OWL export or not), a shapes graph, or both, in Turtle or RDF/XML
+// (its shapes and data graph beside it, when there), imported as a new,
+// unsaved model with an import log. The schema is laid out on one diagram by
+// the ORM2 auto layout.
 
-import { importOwl, owlDataPopulation, parseTurtle } from './owl'
+import { importOwl, owlDataPopulation, parseRdf } from './owl'
 import { plainDataPopulation, withEntailedFacts } from './owlPlain'
 import { useOrmStore } from '../store/ormStore'
 import { layoutOrmDiagram } from '../layout/ormLayout'
@@ -20,7 +21,7 @@ export function openOwlFiles({ path, content, shapes = null, data = null }) {
     // a plain ontology: its individuals (and the data graph's) are the sample population
     store.loadModel(model, null)
     const s = useOrmStore.getState()
-    const quads = [...parseTurtle(content).quads, ...(data ? parseTurtle(data).quads : [])]
+    const quads = [...parseRdf(content).quads, ...(data ? parseRdf(data).quads : [])]
     const pop = plainDataPopulation(s, s.schemas[0]?.id, quads, plain, name)
     full = { ...model, populations: pop.populations, factPopulations: pop.factPopulations,
       subtypeMappings: pop.subtypeMappings, nestedEntityMappings: pop.nestedEntityMappings }

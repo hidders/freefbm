@@ -1,0 +1,42 @@
+# A hand-written OWL ontology for the vocabulary of library-shapes.ttl, for
+# reading an ontology and its shapes together (stage 5d, importPlainBoth in
+# src/import/shaclPlain.js). It names the vocabulary and says some of what
+# the shapes say (a functional property, a key) and one thing they don't
+# (a book has at most one genre); its dates are any literal, as an OWL 2 DL
+# ontology must leave them, and the shapes check them as xsd:date.
+@prefix : <http://example.org/library#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<http://example.org/library> a owl:Ontology ; rdfs:label "Library" .
+
+:Member a owl:Class ; rdfs:label "Library member" .
+:Staff a owl:Class ; rdfs:label "Staff member" ; rdfs:subClassOf :Member .
+:Branch a owl:Class ; rdfs:label "Branch" .
+:Book a owl:Class ; rdfs:label "Book" ; rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :genre ; owl:maxCardinality "1"^^xsd:nonNegativeInteger ] .
+:Loan a owl:Class ; rdfs:label "Loan" ; rdfs:comment "A book lent to a member." .
+:Review a owl:Class ; rdfs:label "Review" .
+
+:memberId a owl:DatatypeProperty , owl:FunctionalProperty ; rdfs:domain :Member ; rdfs:range xsd:string .
+:Member owl:hasKey ( :memberId ) .
+:name a owl:DatatypeProperty ; rdfs:domain :Member ; rdfs:range xsd:string .
+:email a owl:DatatypeProperty ; rdfs:domain :Member .
+:phone a owl:DatatypeProperty ; rdfs:domain :Member .
+:worksAt a owl:ObjectProperty ; rdfs:label "works at" ; rdfs:domain :Staff ; rdfs:range :Branch .
+:favouriteBranch a owl:ObjectProperty ; rdfs:domain :Staff ; rdfs:range :Branch .
+:branchName a owl:DatatypeProperty ; rdfs:domain :Branch .
+:isbn a owl:DatatypeProperty ; rdfs:domain :Book .
+:title a owl:DatatypeProperty ; rdfs:domain :Book .
+:pages a owl:DatatypeProperty ; rdfs:domain :Book ; rdfs:range xsd:integer .
+:genre a owl:DatatypeProperty ; rdfs:domain :Book .
+:heldAt a owl:ObjectProperty ; rdfs:label "is held at" ; rdfs:domain :Book ; rdfs:range :Branch .
+:borrower a owl:ObjectProperty ; rdfs:domain :Loan ; rdfs:range :Member .
+:book a owl:ObjectProperty ; rdfs:domain :Loan ; rdfs:range :Book .
+:LoanDay a rdfs:Datatype ; rdfs:label "LoanDay" ; owl:equivalentClass rdfs:Literal .
+:loanDate a owl:DatatypeProperty ; rdfs:domain :Loan ; rdfs:range :LoanDay .
+:dueDate a owl:DatatypeProperty ; rdfs:domain :Loan ; rdfs:range rdfs:Literal .
+:reviewOf a owl:ObjectProperty ; rdfs:domain :Review ; rdfs:range :Book .
+:writtenBy a owl:ObjectProperty ; rdfs:domain :Review ; rdfs:range :Member .
+:stars a owl:DatatypeProperty ; rdfs:domain :Review ; rdfs:range xsd:integer .

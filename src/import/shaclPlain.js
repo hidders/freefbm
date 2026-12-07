@@ -73,8 +73,15 @@ const sparql = new SparqlParser({ skipValidation: true })
 //   residual  [{ kind, focus, p, q, deontic, what }] sh:equals, sh:disjoint,
 //             sh:lessThan, sh:lessThanOrEquals; focus a class expression term
 //             and p, q property expression terms of the ontology's quads
-export function shapesAsOntology(quads, { data = [] } = {}) {
+//
+// With ontology (the quads of an OWL ontology read together with the shapes,
+// stage 5d) the ontology's declarations win: a property it declares a data or
+// object property is one, a domain or object range it states is not stated
+// again, and a key it has is not added twice.
+export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
   const g = new Graph(quads)
+  const og = ontology ? new Graph(ontology) : null
+  const declaredKind = (p) => og?.has(p, TYPE, `${OWL}DatatypeProperty`) ? 'data' : og?.has(p, TYPE, `${OWL}ObjectProperty`) ? 'object' : null
   const log = []
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
@@ -171,6 +178,8 @@ export function shapesAsOntology(quads, { data = [] } = {}) {
   // data or object property: what the shapes say of the values, else the data graph
   const dataProps = new Set(), objProps = new Set()
   for (const [p, us] of uses) {
+    const kind = declaredKind(p)
+    if (kind) { (kind === 'data' ? dataProps : objProps).add(p); continue }
     const valueShapes = us.map(u => u.target === 'objects' ? u.shape : u.target ? null : u.shape).filter(Boolean)
     const lit = valueShapes.some(literalValues), iri = valueShapes.some(iriValues) || us.some(u => u.inv && !u.target && u.cls)
     if (lit && !iri) dataProps.add(p)
@@ -199,8 +208,8 @@ export function shapesAsOntology(quads, { data = [] } = {}) {
   for (const [c, bs] of sups) for (const b of bs) add(namedNode(c), `${RDFS}subClassOf`, namedNode(b))
   for (const p of objProps) add(P(p), TYPE, namedNode(`${OWL}ObjectProperty`))
   for (const p of dataProps) add(P(p), TYPE, namedNode(`${OWL}DatatypeProperty`))
-  for (const [p, cs] of domains) add(P(p), `${RDFS}domain`, classOrUnion(mostGeneral(cs)))
-  for (const [p, cs] of ranges) if (objProps.has(p)) add(P(p), `${RDFS}range`, classOrUnion(mostGeneral(cs)))
+  for (const [p, cs] of domains) if (!og?.objects(p, `${RDFS}domain`).length) add(P(p), `${RDFS}domain`, classOrUnion(mostGeneral(cs)))
+  for (const [p, cs] of ranges) if (objProps.has(p) && !og?.objects(p, `${RDFS}range`).length) add(P(p), `${RDFS}range`, classOrUnion(mostGeneral(cs)))
 
   // ── value ranges of data properties ───────────────────────────────────────
   const FACETS = ['minInclusive', 'minExclusive', 'maxInclusive', 'maxExclusive']
@@ -415,8 +424,9 @@ export function shapesAsOntology(quads, { data = [] } = {}) {
       if (k === 'roots') { note('A shape that keeps root types disjoint is left out: in FreeFBM they are disjoint anyway.'); continue }
       if (k) {
         if (isDeontic(s) || isDeontic(c)) warn(`The key of ${local(k.cls)} is deontic; it is read as a key.`)
+        if (og && og.objects(k.cls, `${OWL}hasKey`).some(l => sameKey(og.list(l), k.paths))) continue
         add(namedNode(k.cls), `${OWL}hasKey`, list(k.paths.map(pe)))
-        for (const pa of k.paths) if (!objProps.has(pa.p) && !dataProps.has(pa.p)) { dataProps.add(pa.p); add(P(pa.p), TYPE, namedNode(`${OWL}DatatypeProperty`)) }
+        for (const pa of k.paths) if (!objProps.has(pa.p) && !dataProps.has(pa.p) && !declaredKind(pa.p)) { dataProps.add(pa.p); add(P(pa.p), TYPE, namedNode(`${OWL}DatatypeProperty`)) }
         continue
       }
       const onGraph = !targetClasses(s).length && g.objects(s, `${SH}targetNode`).length > 0
@@ -427,7 +437,7 @@ export function shapesAsOntology(quads, { data = [] } = {}) {
 
   // ── labels and comments of classes and properties ─────────────────────────
   const vocab = new Set([...classes, ...uses.keys()])
-  for (const q of quads) if (named(q.subject) && vocab.has(q.subject.value) && (classes.has(q.subject.value) || !isShape(q.subject)) && [`${RDFS}label`, `${RDFS}comment`].includes(q.predicate.value)) out.push(q)
+  for (const q of quads) if (named(q.subject) && !og?.objects(q.subject.value, q.predicate.value).length && vocab.has(q.subject.value) && (classes.has(q.subject.value) || !isShape(q.subject)) && [`${RDFS}label`, `${RDFS}comment`].includes(q.predicate.value)) out.push(q)
   // the graph's name: its ontology's label, without "(shapes)"
   const ontIri = g.subjects(TYPE, `${OWL}Ontology`)[0]
   const label = ontIri && g.value(ontIri, `${RDFS}label`)
@@ -438,6 +448,12 @@ export function shapesAsOntology(quads, { data = [] } = {}) {
   note('The shapes graph is read as the ontology it describes: target classes are entity types, property shapes fact types, counts and value constraints constraints.')
   return { quads: out, deontic, sparql: sparqlOut, residual, log, name }
 
+  // an ontology's key (its list's terms) is the key a query says
+  function sameKey(terms, paths) {
+    const ks = terms.map(t => named(t) ? `${t.value}>` : `${og.value(t, `${OWL}inverseOf`)}<`)
+    const ps = paths.map(pa => `${pa.p}${pa.inv ? '<' : '>'}`)
+    return ks.length === ps.length && ps.every(x => ks.includes(x))
+  }
   // a key query: SELECT $this ?other { ?other a C . FILTER (?other != $this) …
   // $this p ?v . ?other p ?w . FILTER (?v = ?w) … } (or one shared variable,
   // or ^p) → { cls, paths }; 'roots' for the disjointness of root types
@@ -494,4 +510,85 @@ export function importPlainShacl({ quads, data = [] }) {
   const res = importPlainOwl({ quads: onto.quads, extra: onto })
   res.log = res.log.map(e => ({ ...e, text: e.text.replace('a plain OWL ontology', 'a SHACL shapes graph').replace('a closed, finite reading of the ontology', 'a reading of the shapes graph') }))
   return res
+}
+
+// importPlainBoth({ ontology, shapes, data, prefixes }) → importPlainOwl's
+// result for a plain OWL ontology and a plain shapes graph read together
+// (stage 5d; the note's sec:plainboth): the ontology gives the vocabulary, the
+// hierarchy, labels and the axioms it states, the shapes the constraints they
+// state. The shapes' ontology (shapesAsOntology) is merged into the ontology:
+// declarations and keys the ontology has are not repeated, a value type the
+// ontology leaves as rdfs:Literal takes the datatype the shapes check
+// (sh:datatype xsd:date), and what both say (a functional property and
+// sh:maxCount 1) is one constraint. ontology and shapes may be the same quads
+// (one file holding both).
+export function importPlainBoth({ ontology, shapes, data = [], prefixes = {} }) {
+  const same = ontology === shapes
+  // the ontology without shapes (a file may hold both)
+  const shapeNodes = new Set(ontology.filter(q => q.predicate.value.startsWith(SH) || (q.predicate.value === TYPE && q.object.value.startsWith(SH))).map(q => `${q.subject.termType}:${q.subject.value}`))
+  ontology = ontology.filter(q => !q.predicate.value.startsWith(SH) && !(q.predicate.value === TYPE && q.object.value.startsWith(SH))
+    && !(q.subject.termType === 'BlankNode' && shapeNodes.has(`BlankNode:${q.subject.value}`)))
+  const onto = shapesAsOntology(shapes, { data, ontology })
+  const og = new Graph(ontology), sg = new Graph(onto.quads)
+  const named = (t) => t?.termType === 'NamedNode'
+  const LIT = `${RDFS}Literal`
+  const dropOnt = new Set(), dropShp = new Set(), added = []
+  const k = (q) => `${q.subject.termType}:${q.subject.value} ${q.predicate.value} ${q.object.termType}:${q.object.value}`
+  // data ranges: the ontology's, its rdfs:Literal made the shapes' datatype
+  for (const q of onto.quads) {
+    if (q.predicate.value !== `${RDFS}range` || !named(q.subject)) continue
+    const p = q.subject.value
+    if (!og.has(p, TYPE, `${OWL}DatatypeProperty`) && !sg.has(p, TYPE, `${OWL}DatatypeProperty`)) continue
+    const os = og.objects(p, `${RDFS}range`)
+    if (!os.length) continue
+    dropShp.add(k(q))
+    for (const o of os) {
+      const oq = { subject: q.subject, predicate: q.predicate, object: o }
+      // any literal, or an XML Schema type the shapes restrict (sh:in, facets): the shapes' range
+      if (o.value === LIT || (o.value.startsWith(XSD) && q.object.termType === 'BlankNode')) { dropOnt.add(k(oq)); dropShp.delete(k(q)); continue }
+      if (!named(o) || o.value.startsWith(XSD)) continue
+      // a datatype of the ontology's own that is any literal (or an XML Schema
+      // type the shapes restrict): the shapes' datatype
+      const eq = og.objects(o, `${OWL}equivalentClass`)
+      const r = q.object
+      if (named(r) && r.value.startsWith('urn:freefbm:value:')) continue
+      if (!eq.length || eq.every(e => e.value === LIT || (e.value.startsWith(XSD) && r.termType === 'BlankNode'))) {
+        for (const e of eq) dropOnt.add(k({ subject: o, predicate: { value: `${OWL}equivalentClass` }, object: e }))
+        added.push(quad(o, namedNode(`${OWL}equivalentClass`), r))
+      }
+    }
+  }
+  const seen = new Set()
+  const merged = []
+  const push = (q) => { if (q.subject.termType !== 'BlankNode' && q.object.termType !== 'BlankNode') { const x = k(q); if (seen.has(x)) return; seen.add(x) } merged.push(q) }
+  for (const q of ontology) if (!dropOnt.has(k(q))) push(q)
+  for (const q of [...onto.quads, ...added]) if (!dropShp.has(k(q))) push(q)
+  // the shapes' own ontology header is the ontology's when there is one
+  const res = importPlainOwl({ quads: merged.filter(q => !(q.subject.value === 'urn:freefbm:shapes')), prefixes, extra: { ...onto, name: undefined } })
+  res.log = res.log.filter(e => !/^The shapes graph is read as the ontology/.test(e.text))
+  const n = dedupeConstraints(res.data)
+  res.log.push({ level: 'note', text: `The ${same ? 'file holds an ontology and shapes' : 'ontology is read together with its shapes'}: the ontology gives the vocabulary, hierarchy and the axioms it states, the shapes add the constraints they check${n ? ` (${n} said by both, read once)` : ''}.` })
+  return res
+}
+
+// constraints, frequencies and uniqueness said twice (by an axiom and a shape)
+// kept once; returns how many were dropped
+function dedupeConstraints(model) {
+  let n = 0
+  const strip = (c) => JSON.stringify(c, (key, v) => key === 'id' || key === 'name' ? undefined : v)
+  const sc = model.schema
+  {
+    if (Array.isArray(sc.externalConstraints)) {
+      const seen = new Set()
+      sc.externalConstraints = sc.externalConstraints.filter(c => { const s = strip(c); if (seen.has(s)) { n++; return false } seen.add(s); return true })
+    }
+    for (const f of sc.factTypes ?? []) {
+      for (const key of ['internalFrequency', 'uniqueness']) {
+        if (!Array.isArray(f[key])) continue
+        const seen = new Set()
+        f[key] = f[key].filter(c => { const s = strip(c); if (seen.has(s)) { n++; return false } seen.add(s); return true })
+      }
+    }
+  }
+  return n
 }

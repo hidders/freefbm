@@ -1,0 +1,77 @@
+<?xml version="1.0"?>
+<!-- A small OWL ontology in RDF/XML as Protégé saves it (typed node
+     elements, xml:base, relative IRIs, rdf:parseType="Collection" lists,
+     nested restrictions), for the RDF/XML path of the plain OWL import. -->
+<rdf:RDF xmlns="http://example.org/shop#"
+     xml:base="http://example.org/shop"
+     xmlns:owl="http://www.w3.org/2002/07/owl#"
+     xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+     xmlns:xsd="http://www.w3.org/2001/XMLSchema#"
+     xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+    <owl:Ontology rdf:about="http://example.org/shop">
+        <rdfs:label>Shop</rdfs:label>
+    </owl:Ontology>
+
+    <owl:Class rdf:about="#Customer">
+        <rdfs:subClassOf>
+            <owl:Restriction>
+                <owl:onProperty rdf:resource="#customerNr"/>
+                <owl:minCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">1</owl:minCardinality>
+            </owl:Restriction>
+        </rdfs:subClassOf>
+        <rdfs:label xml:lang="en">Customer</rdfs:label>
+        <rdfs:comment>Someone who places orders.</rdfs:comment>
+        <owl:hasKey rdf:parseType="Collection">
+            <rdf:Description rdf:about="#customerNr"/>
+        </owl:hasKey>
+    </owl:Class>
+    <owl:Class rdf:about="#Order">
+        <rdfs:subClassOf>
+            <owl:Restriction>
+                <owl:onProperty rdf:resource="#orderNr"/>
+                <owl:minCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">1</owl:minCardinality>
+            </owl:Restriction>
+        </rdfs:subClassOf>
+        <rdfs:subClassOf>
+            <owl:Restriction>
+                <owl:onProperty rdf:resource="#placedBy"/>
+                <owl:cardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">1</owl:cardinality>
+            </owl:Restriction>
+        </rdfs:subClassOf>
+        <owl:hasKey rdf:parseType="Collection">
+            <rdf:Description rdf:about="#orderNr"/>
+        </owl:hasKey>
+    </owl:Class>
+    <owl:Class rdf:about="#Business">
+        <rdfs:subClassOf rdf:resource="#Customer"/>
+    </owl:Class>
+    <owl:Class rdf:about="#Private">
+        <rdfs:subClassOf rdf:resource="#Customer"/>
+        <owl:disjointWith rdf:resource="#Business"/>
+    </owl:Class>
+
+    <owl:DatatypeProperty rdf:about="#customerNr">
+        <rdf:type rdf:resource="http://www.w3.org/2002/07/owl#FunctionalProperty"/>
+        <rdfs:domain rdf:resource="#Customer"/>
+        <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    </owl:DatatypeProperty>
+    <owl:DatatypeProperty rdf:about="#orderNr">
+        <rdf:type rdf:resource="http://www.w3.org/2002/07/owl#FunctionalProperty"/>
+        <rdfs:domain rdf:resource="#Order"/>
+        <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#integer"/>
+    </owl:DatatypeProperty>
+    <owl:ObjectProperty rdf:about="#placedBy">
+        <rdfs:label xml:lang="en">is placed by</rdfs:label>
+        <rdfs:domain rdf:resource="#Order"/>
+        <rdfs:range rdf:resource="#Customer"/>
+    </owl:ObjectProperty>
+
+    <Customer rdf:about="#c1">
+        <customerNr>C1</customerNr>
+    </Customer>
+    <owl:NamedIndividual rdf:about="#o1">
+        <rdf:type rdf:resource="#Order"/>
+        <orderNr rdf:datatype="http://www.w3.org/2001/XMLSchema#integer">1</orderNr>
+        <placedBy rdf:resource="#c1"/>
+    </owl:NamedIndividual>
+</rdf:RDF>
