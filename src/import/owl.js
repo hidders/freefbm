@@ -18,6 +18,7 @@ import { asGraphical } from '../mapping/recognise.js'
 import { sparqlFormula, coreFormula, tidyCounts, canon, Unreadable } from './shapeFormulas.js'
 import { exportOwl } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
+import { importPlainOwl, isPlainOntology } from './owlPlain.js'
 
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
 const RDFS = 'http://www.w3.org/2000/01/rdf-schema#'
@@ -45,7 +46,7 @@ export function parseTurtle(text, baseIRI) {
   return { quads, prefixes }
 }
 
-class Graph {
+export class Graph {
   constructor(quads) {
     this.sp = new Map(); this.po = new Map(); this.quads = quads
     for (const q of quads) {
@@ -107,6 +108,8 @@ export function importOwl({ ontology, shapes = null, data = null }) {
   const warn = (text) => log.push({ level: 'warn', text })
 
   const ont = parseTurtle(ontology)
+  // an ontology FreeFBM did not write: read at face value (owlPlain.js)
+  if (isPlainOntology(ont.quads)) return importPlainOwl({ quads: ont.quads, prefixes: ont.prefixes })
   const shp = shapes ? parseTurtle(shapes) : { quads: [], prefixes: {} }
   const g = new Graph([...ont.quads, ...shp.quads])
 
@@ -999,6 +1002,7 @@ function ringRoles(formula) {
 }
 
 // an external constraint from the shape of its formula
+export function constraintOfFormula(formula, opts) { return constraintOf(formula, opts) }
 function constraintOf(formula, { typeById, subtypes, kind }) {
   // a frequency of at most 1 reads as uniqueness: its shape's name tells them apart
   const asFrequency = (c) => kind === 'ExternalFrequency' && c.constraintType === 'uniqueness'

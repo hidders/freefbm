@@ -3,7 +3,8 @@
 // imported as a new, unsaved model with an import log. The schema is laid
 // out on one diagram by the ORM2 auto layout.
 
-import { importOwl, owlDataPopulation } from './owl'
+import { importOwl, owlDataPopulation, parseTurtle } from './owl'
+import { plainDataPopulation, withEntailedFacts } from './owlPlain'
 import { useOrmStore } from '../store/ormStore'
 import { layoutOrmDiagram } from '../layout/ormLayout'
 import { findRefMode } from '../utils/refMode'
@@ -13,9 +14,22 @@ const MAX_LAID_OUT = 250
 
 export function openOwlFiles({ path, content, shapes = null, data = null }) {
   const store = useOrmStore.getState()
-  const { data: model, log, name } = importOwl({ ontology: content, shapes })
+  const { data: model, log, name, plain } = importOwl({ ontology: content, shapes })
   let full = model
-  if (data) {
+  if (plain) {
+    // a plain ontology: its individuals (and the data graph's) are the sample population
+    store.loadModel(model, null)
+    const s = useOrmStore.getState()
+    const quads = [...parseTurtle(content).quads, ...(data ? parseTurtle(data).quads : [])]
+    const pop = plainDataPopulation(s, s.schemas[0]?.id, quads, plain, name)
+    full = { ...model, populations: pop.populations, factPopulations: pop.factPopulations,
+      subtypeMappings: pop.subtypeMappings, nestedEntityMappings: pop.nestedEntityMappings }
+    store.loadModel(full, null)
+    const ent = withEntailedFacts(useOrmStore.getState())
+    if (ent.added) { full = { ...full, factPopulations: ent.factPopulations }; log.push({ level: 'note', text: `${ent.added} facts of semi-derived fact types added, as their rules entail them.` }) }
+    if (pop.individuals) log.push({ level: 'note', text: `Read ${pop.individuals} individuals as the sample population.` })
+    for (const t of pop.notes) log.push({ level: 'warn', text: t })
+  } else if (data) {
     // the population needs the schema in the store: load, read, load again
     store.loadModel(model, null)
     const s = useOrmStore.getState()
