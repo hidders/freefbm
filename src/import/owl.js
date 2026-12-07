@@ -1108,6 +1108,15 @@ function constraintOf(formula, { typeById, subtypes, kind }) {
       const s = seqs([body.left, body.right]); if (s) return { ...base, constraintType: body.t === 'iff' ? 'equality' : 'subset', sequences: s, targetObjectTypeId: x.typeId }
     }
     if (body.t === 'not' && body.arg.t === 'and' && typeAtoms(body.arg.args)) { const s = seqs(body.arg.args); if (s) return { ...base, constraintType: 'exclusion', sequences: s, targetObjectTypeId: x.typeId } }
+    // exclusion of more than two: ¬(A ∧ B) ∧ ¬(A ∧ C) ∧ ¬(B ∧ C), one per pair
+    if (body.t === 'and' && body.args.every(p => p.t === 'not' && p.arg?.t === 'and' && p.arg.args.length === 2)) {
+      const parts = [], keys = []
+      for (const p of body.args) for (const a of p.arg.args) { const k = JSON.stringify(a, (key, v) => v === x ? '$x' : v); if (!keys.includes(k)) { keys.push(k); parts.push(a) } }
+      const pairs = new Set(body.args.map(p => p.arg.args.map(a => keys.indexOf(JSON.stringify(a, (key, v) => v === x ? '$x' : v))).sort((i, j) => i - j).join(',')))
+      if (parts.length > 2 && typeAtoms(parts) && pairs.size === body.args.length && body.args.length === parts.length * (parts.length - 1) / 2) {
+        const s = seqs(parts); if (s) return { ...base, constraintType: 'exclusion', sequences: s, targetObjectTypeId: x.typeId }
+      }
+    }
   }
   const rule = formulaToRule(formula)
   // external uniqueness ∀ȳ ∃≤1 t ψ

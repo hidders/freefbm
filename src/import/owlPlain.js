@@ -726,6 +726,58 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     // a deontic mandatory role keeps an alethic one alethic
     function mand(r) { if (!r.mandatory) { r.mandatory = true; if (deontic) r.mandatoryDeontic = true } else if (!deontic) r.mandatoryDeontic = false }
   }
+  // Pairwise disjointness (owl:disjointWith, and the pairs of
+  // AllDisjointClasses) is collected per least common superclass and read as
+  // few exclusion constraints: the pairs of each supertype are covered by
+  // cliques of classes that are pairwise disjoint (an edge clique cover), so
+  // the constraints say exactly the pairs the ontology says. OWL 1 ontologies
+  // such as Pizza list every pair of siblings on its own.
+  const disjointBySup = new Map()   // sup → { adj: Map<type, Set<type>>, edges: [[a, b]] }
+  let nMergedPairs = 0, nMergedCliques = 0
+  function disjointPair(a, b) {
+    if (a === b) return
+    const sup = commonSuper([a, b])
+    if (!sup) return   // roots: disjoint in FreeFBM anyway
+    let gr = disjointBySup.get(sup)
+    if (!gr) disjointBySup.set(sup, gr = { adj: new Map(), edges: [] })
+    const nb = (t) => { let s = gr.adj.get(t); if (!s) gr.adj.set(t, s = new Set()); return s }
+    if (nb(a).has(b)) return
+    nb(a).add(b); nb(b).add(a)
+    gr.edges.push([a, b])
+  }
+  function disjointCliques() {
+    const out = []
+    for (const [sup, { adj, edges }] of disjointBySup) {
+      const order = new Map([...adj.keys()].map((t, i) => [t, i]))
+      const key = (a, b) => order.get(a) < order.get(b) ? `${a}\u0000${b}` : `${b}\u0000${a}`
+      const covered = new Set()
+      for (const [a, b] of edges) {
+        if (covered.has(key(a, b))) continue
+        const members = [a, b]
+        let cands = [...adj.get(a)].filter(t => t !== b && adj.get(b).has(t))
+        while (cands.length) {
+          // the candidate that covers most pairs not yet covered, then the
+          // one with most neighbours left, then the first in the ontology
+          const score = (t) => members.filter(m => !covered.has(key(m, t))).length
+          const left = (t) => cands.filter(u => u !== t && adj.get(t).has(u)).length
+          let best = cands[0]
+          for (const t of cands.slice(1)) {
+            const d = score(t) - score(best) || left(t) - left(best) || order.get(best) - order.get(t)
+            if (d > 0) best = t
+          }
+          members.push(best)
+          cands = cands.filter(t => t !== best && adj.get(best).has(t))
+        }
+        members.sort((x, y) => order.get(x) - order.get(y))
+        for (let i = 0; i < members.length; i++) for (let j = i + 1; j < members.length; j++) covered.add(key(members[i], members[j]))
+        out.push({ sup, members })
+      }
+      if (out.length) { nMergedPairs += edges.length }
+    }
+    nMergedCliques = out.length
+    if (nMergedPairs === nMergedCliques) nMergedPairs = 0   // nothing merged
+    return out
+  }
   const supersNamed = (c) => g.objects(DataFactory.namedNode(c), SUB).filter(named).map(t => t.value)
   for (const q of quads) {
     const p = q.predicate.value
@@ -775,8 +827,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
         const pairs = []
         for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) pairs.push({ t: 'not', arg: { t: 'and', args: [at(ts[i]), at(ts[j])] } })
         if (p === `${OWL}disjointUnionOf`) addFormula({ t: 'forall', vars: [x], body: { t: 'and', args: [{ t: 'or', args: ts.map(at) }, ...pairs] } }, `DisjointUnion(${local(q.subject.value)}, …)`)
-        else if (ts.length === 2) addFormula({ t: 'forall', vars: [x], body: pairs[0] }, 'DisjointClasses')
-        else addFormula({ t: 'forall', vars: [x], body: { t: 'and', args: pairs } }, 'DisjointClasses')
+        else for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) disjointPair(ts[i], ts[j])
       }
     } catch (err) {
       if (!(err instanceof Unsupported)) throw err
@@ -784,6 +835,14 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
       if (named(q.subject)) elNote({ cls: q.subject.value }, 'changed', `An axiom about ${local(q.subject.value)} is left out: ${err.message} has no reading in FBM.`)
     }
   }
+  disjointCliques().forEach(({ sup, members }) => {
+    const x = { typeId: sup }
+    const at = (t) => ({ t: 'type', typeId: t, arg: x })
+    const pairs = []
+    for (let i = 0; i < members.length; i++) for (let j = i + 1; j < members.length; j++) pairs.push({ t: 'not', arg: { t: 'and', args: [at(members[i]), at(members[j])] } })
+    addFormula({ t: 'forall', vars: [x], body: pairs.length === 1 ? pairs[0] : { t: 'and', args: pairs } }, 'DisjointClasses')
+  })
+  if (nMergedPairs > 0) note(`${nMergedPairs} pairwise disjointness axioms (DisjointClasses, AllDisjointClasses) are read as ${nMergedCliques} exclusion constraints over sets of classes that are pairwise disjoint.`)
   function commonSuper(ts) {
     const keys = ts.map(t => [...typeOfKey].find(([, v]) => v === t)?.[0]).filter(Boolean)
     if (keys.length !== ts.length) return null
