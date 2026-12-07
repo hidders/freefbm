@@ -28,7 +28,7 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { useElectronMenu } from './hooks/useElectronMenu'
 import { useWorkbenchBridge } from './hooks/useWorkbenchBridge'
 import { useUndoRedo } from './hooks/useUndoRedo'
-import { textPanelOf, handleTextPanelKey } from './utils/textPanel'
+import { textPanelOf, handleTextPanelKey, pageTextSelected, clearTextSelectionOnCanvas } from './utils/textPanel'
 import { useOrmStore, useOrmStoreIgnoring } from './store/ormStore'
 import { getDiagramElements } from './hooks/useDiagramElements'
 import { isErdDiagram } from './components/ErdView'
@@ -110,6 +110,8 @@ function useKeyboardShortcuts() {
       }
 
 
+      // Selected text (an Inspector note, …) is copied as text, natively.
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'x') && pageTextSelected()) return
       if ((e.ctrlKey || e.metaKey) && e.key === 'a') { e.preventDefault(); store.selectAll(); return }
       if ((e.ctrlKey || e.metaKey) && e.key === 'c') { e.preventDefault(); store.copySelection(); return }
       if ((e.ctrlKey || e.metaKey) && e.key === 'x') { e.preventDefault(); store.cutSelection();  return }
@@ -211,7 +213,11 @@ function useKeyboardShortcuts() {
     }
 
     window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
+    window.addEventListener('mousedown', clearTextSelectionOnCanvas, true)
+    return () => {
+      window.removeEventListener('keydown', handler)
+      window.removeEventListener('mousedown', clearTextSelectionOnCanvas, true)
+    }
   }, [store])
 }
 

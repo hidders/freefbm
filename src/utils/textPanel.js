@@ -24,3 +24,22 @@ export function handleTextPanelKey(e) {
 // True while the user has text selected, so a click that ends a drag
 // selection does not also act on the clicked message.
 export const hasTextSelection = () => (window.getSelection()?.toString() ?? '') !== ''
+
+// True while text outside the diagram is selected (an Inspector note, a
+// dialog's message), so Cmd/Ctrl+C and Edit › Copy copy that text natively
+// instead of the diagram selection. A mouse down on the diagram clears the
+// text selection (clearTextSelectionOnCanvas), so a later Cmd+C copies elements.
+const CANVAS_ID = 'orm2-canvas-svg'
+export function pageTextSelected() {
+  const sel = window.getSelection?.()
+  if (!sel || sel.isCollapsed || sel.toString() === '') return false
+  const canvas = document.getElementById(CANVAS_ID)
+  return !(canvas && sel.anchorNode && canvas.contains(sel.anchorNode))
+}
+
+export function clearTextSelectionOnCanvas(e) {
+  if (e.target?.closest?.(`#${CANVAS_ID}`)) {
+    const sel = window.getSelection?.()
+    if (sel && !sel.isCollapsed) sel.removeAllRanges()
+  }
+}

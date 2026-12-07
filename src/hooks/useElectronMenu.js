@@ -4,7 +4,7 @@ import { triggerPdfExport } from '../utils/pdfExport'
 import { newModel, openModel, openModelPath, saveModel, importNormaModel, importOwlModel } from '../utils/fileActions'
 import { removeSelectionFromDiagram, openDeleteFromSchema, canDeleteFromSchema } from '../utils/deleteSelection'
 import { undoRedo } from './useUndoRedo'
-import { textPanelOf } from '../utils/textPanel'
+import { textPanelOf, pageTextSelected } from '../utils/textPanel'
 import { isErdDiagram } from '../components/ErdView'
 import { activeReadOnly } from '../relational/face'
 import { activeSchemaIdOf } from '../store/storeHelpers'
@@ -50,7 +50,7 @@ export function useElectronMenu() {
       return isErdDiagram(st, st.diagrams?.find(d => d.id === st.activeDiagramId))
     }
     const edit = (cmd, modelAction) => on(`menu:${cmd}`, () => {
-      if (typing()) { api.nativeEdit(cmd); return }
+      if (typing() || ((cmd === 'copy' || cmd === 'cut') && pageTextSelected())) { api.nativeEdit(cmd); return }
       modelAction()
     })
     edit('undo', () => undoRedo.undo())
