@@ -13,6 +13,7 @@ import {
   ValueComparisonConstraintIcon, NoteIcon,
 } from './ToolPanel'
 import { queryElements } from '../logic/query.js'
+import { formulaElements } from '../logic/formulaConstraint.js'
 import { activeRelationalFace } from '../relational/face.js'
 import { relationalView, rmObjectOf } from '../relational/relationalView.js'
 import { relationalSections, relationalOrphanCount } from './RelationalBrowser.jsx'
@@ -20,7 +21,7 @@ import { makeNameFilter, Highlight } from '../utils/nameFilter.jsx'
 import { mappingOfDiagram } from '../store/storeHelpers'
 import { useMappingRuleInfos, mappingRuleSections, mappingRuleOrphanCount } from './MappingRuleBrowser.jsx'
 import { isErdDiagram } from '../relational/erdBoxes.js'
-import { placeRevealed, placeOrmUnits } from '../layout/growPlacement.js'
+import { placeRevealed, placeOrmUnits, placeConstraintOccs } from '../layout/growPlacement.js'
 import { namespaceIdOf } from '../utils/namespaces.js'
 import { NamespaceSwatch } from './NamespacesDialog'
 
@@ -322,6 +323,10 @@ function SectionHeader({ title, count, total }) {
 
 // ── main component ────────────────────────────────────────────────────────────
 
+// Past this many constraints Add all ready asks first (the OWL import's limit
+// for placing constraints, MAX_CONSTRAINTS_LAID_OUT in openOwlFiles.js).
+const READY_CONSTRAINTS_WARN = 60
+
 export default function SchemaBrowser() {
   const store = useScopedStore()
   const { diagram } = useDiagramElements()
@@ -484,6 +489,14 @@ export default function SchemaBrowser() {
   // Constraint dep-readiness helper
   // "ready" = all directly-connected elements AND all query elements have ≥1 occurrence in diagram.
   const constraintDepsStatus = (c) => {
+    // A formula constraint is linked to the fact types and types its formula
+    // names: ready when they are all shown.
+    if (c.constraintType === 'formula') {
+      const { facts, types } = formulaElements(c.rule)
+      const ids = [...facts, ...types]
+      if (!ids.length) return 'empty'
+      return ids.every(id => inDiag(id)) ? 'ready' : 'partial'
+    }
     const deps = []
     if (c.sequences) {
       for (const seq of c.sequences)
@@ -533,18 +546,19 @@ export default function SchemaBrowser() {
     return 'ready'
   }
 
-  const readyConstraintCount = store.constraints.filter(c =>
+  // The elements the ready filter lists, which Add all ready adds.
+  const readyConstraintIds = store.constraints.filter(c =>
     !cInCurrentDiag(c.id) && constraintDepsStatus(c) === 'ready'
-  ).length
-  const readySubtypeCount = store.subtypes.filter(st =>
+  ).map(c => c.id)
+  const readySubtypeIds = store.subtypes.filter(st =>
     !subtypeInDiag(st) && inDiag(st.subId) && inDiag(st.superId)
-  ).length
-  const readyFactCount = store.facts.filter(f =>
-    !f.objectified && !inDiag(f.id) && factDepsStatus(f) === 'ready'
-  ).length
-  const readyNestedEntityCount = store.facts.filter(f =>
-    f.objectified && f.objectifiedKind !== 'value' && !inDiag(f.id) && factDepsStatus(f) === 'ready'
-  ).length
+  ).map(st => st.id)
+  const readyFactIds = store.facts.filter(f =>
+    !(f.objectified && f.objectifiedKind === 'value') && !inDiag(f.id) && factDepsStatus(f) === 'ready'
+  ).map(f => f.id)
+  const readyConstraintCount = readyConstraintIds.length
+  const readySubtypeCount = readySubtypeIds.length
+  const readyFactCount = readyFactIds.length
   // A relational schema showing its tables lists tables, keys and constraints
   // instead (RelationalBrowser.jsx); its orphans are tables in no diagram.
   const relFace = useOrmStore(s => activeRelationalFace(s))
@@ -552,7 +566,7 @@ export default function SchemaBrowser() {
   const [rmExpanded, setRmExpanded] = useState(() => new Set())
   const toggleRm = (id) => setRmExpanded(x => { const n = new Set(x); if (n.has(id)) n.delete(id); else n.add(id); return n })
 
-  const readyCount = rmView || mapping ? 0 : readyConstraintCount + readySubtypeCount + readyFactCount + readyNestedEntityCount
+  const readyCount = rmView || mapping ? 0 : readyConstraintCount + readySubtypeCount + readyFactCount
 
   const allOrphanCount = mapping ? mappingRuleOrphanCount(mapping, diagrams) : rmView ? relationalOrphanCount(rmView, diagrams.filter(d => d.schemaId === activeSchemaIdOf(store))) : [
     ...store.objectTypes.filter(o => isOrphaned(o.id)),
@@ -567,6 +581,28 @@ export default function SchemaBrowser() {
   useEffect(() => {
     if (readyCount === 0) setShowReady(false)
   }, [readyCount])
+  // The import log's "Show ready elements" link.
+  const readyRequest = useOrmStore(s => s.browserReadyRequest ?? 0)
+  useEffect(() => {
+    if (readyRequest) { setShowReady(true); setShowOrphans(false) }
+  }, [readyRequest])
+
+  // Add all ready: the ready elements the Browser lists (the name filter
+  // applies), all of them, only the constraints, or only the others (fact
+  // types and subtype links). Many constraints make a busy diagram, so past
+  // the import's limit it asks first.
+  const addAllReady = (ready, kinds) => {
+    if (!diagram) return
+    const withCons = kinds !== 'others', withOthers = kinds !== 'constraints'
+    const nCons = withCons ? ready.constraints.length : 0
+    if (nCons > READY_CONSTRAINTS_WARN && !window.confirm(
+      `Add ${nCons} external constraints to the diagram? Each is placed near what it constrains, which can take a moment, and so many make a busy diagram. Undo takes them all off again.`)) return
+    useOrmStore.getState().addReadyElements(diagram.id, {
+      facts: withOthers ? ready.facts : [],
+      subtypes: withOthers ? ready.subtypes : [],
+      constraints: withCons ? ready.constraints : [],
+    }, { place: { orm: placeOrmUnits, constraints: placeConstraintOccs }, touched: kinds === 'all' })
+  }
   useEffect(() => {
     if (!occPicker) return
     const handler = () => setOccPicker(null)
@@ -978,7 +1014,7 @@ export default function SchemaBrowser() {
               {readyCount > 0 && (
                 <span
                   onClick={() => { setShowReady(p => !p); setShowOrphans(false) }}
-                  title={showReady ? 'Show all elements' : 'Show only ready-to-add subtypes and constraints'}
+                  title={showReady ? 'Show all elements' : 'Show only the fact types, subtype links and constraints whose elements are all on this diagram, with Add all ready'}
                   style={{
                     fontSize: 9,
                     color: showReady ? 'white' : '#16a34a',
@@ -1013,6 +1049,38 @@ export default function SchemaBrowser() {
               )}
             </div>
           </div>
+
+          {/* Add all ready */}
+          {showReady && readyCount > 0 && diagram && (() => {
+            // what the ready filter lists, after the name filter
+            const ready = { facts: [], subtypes: [], constraints: [] }
+            for (const sec of sections) for (const it of sec.items)
+              (sec.title === 'External constraints' ? ready.constraints : sec.title === 'Subtype links' ? ready.subtypes : ready.facts).push(it.id)
+            const others = ready.facts.length + ready.subtypes.length
+            const all = others + ready.constraints.length
+            if (!all) return null
+            const btn = { fontSize: 10, fontFamily: FONT, padding: '1px 6px', cursor: 'pointer', borderRadius: 3,
+              border: '1px solid #16a34a', background: 'rgba(22,163,74,0.07)', color: '#166534', whiteSpace: 'nowrap' }
+            return (
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4, padding: '4px 6px',
+                borderBottom: '1px solid var(--border-soft)', flexShrink: 0 }}>
+                <button style={btn} onClick={() => addAllReady(ready, 'all')}
+                  title="Add every element listed here to this diagram (one undo step)">
+                  Add all ready ({all})
+                </button>
+                {ready.constraints.length > 0 && others > 0 && <>
+                  <button style={btn} onClick={() => addAllReady(ready, 'others')}
+                    title="Add the fact types and subtype links listed here, without the constraints">
+                    Without constraints ({others})
+                  </button>
+                  <button style={btn} onClick={() => addAllReady(ready, 'constraints')}
+                    title="Add only the external constraints listed here">
+                    Constraints only ({ready.constraints.length})
+                  </button>
+                </>}
+              </div>
+            )
+          })()}
 
           {/* Name filter */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 6px',

@@ -814,6 +814,74 @@ export function createDiagramSlice(set, get) {
       return id
     },
 
+    // The Browser's Add all ready: the fact types (objectified ones included)
+    // whose players are all shown, the subtype links between shown types and
+    // the external constraints whose elements are all shown, given by id as the
+    // Browser lists them. Fact types are placed as the Browser's + places one
+    // (place.orm: placeOrmUnits), each constraint near what it constrains
+    // (place.constraints: placeConstraintOccs), nothing else moves; with
+    // touched, also the constraints the new fact types make ready. One undo
+    // step; the new elements are selected. Returns how many were added.
+    addReadyElements(diagramId, { facts = [], subtypes = [], constraints = [] }, { place, touched = false } = {}) {
+      const s0 = get()
+      const d0 = s0.diagrams.find(d => d.id === diagramId)
+      if (!d0) return 0
+      const beforeOccIds = new Set((d0.occurrences ?? []).map(o => o.id))
+      const beforeCoccIds = (d0.constraintOccurrences ?? []).map(o => o.id)
+      const shownBefore = new Set((d0.occurrences ?? []).map(o => o.schemaElementId))
+      const occOfEl = (id) => (d0.occurrences ?? []).find(o => o.schemaElementId === id && !o.refModeOwnerOccId)
+      set(st => ({ historyBatch: (st.historyBatch ?? 0) + 1 }))
+      try {
+        const plans = []
+        for (const id of facts) {
+          const fact = s0.facts.find(f => f.id === id)
+          if (!fact || shownBefore.has(id)) continue
+          get().addElementToDiagram(id, diagramId, { withPlayers: false })
+          const shownPlayers = [...new Set(fact.roles.map(r => r.objectTypeId).filter(p => p && occOfEl(p)))]
+          if (shownPlayers.length)
+            plans.push({ unit: { ids: [id], far: shownPlayers, group: 'relationships' }, anchorId: shownPlayers[0], anchorOccId: occOfEl(shownPlayers[0]).id, step: 0 })
+        }
+        for (const id of subtypes) get().addElementToDiagram(id, diagramId)
+        const have = new Set(beforeCoccIds.map(id => d0.constraintOccurrences.find(co => co.id === id)?.schemaConstraintId))
+        const newCons = constraints.filter(id => !have.has(id) && s0.constraints.some(c => c.id === id))
+        if (newCons.length)
+          set(st => ({ diagrams: st.diagrams.map(d => d.id !== diagramId ? d
+            : { ...d, constraintOccurrences: [...(d.constraintOccurrences ?? []), ...newCons.map(id => mkConstraintOcc(id, 0, 0))] }) }))
+        if (touched && facts.length)
+          set(st => ({ diagrams: st.diagrams.map(d => (d.id === diagramId ? withTouchedConstraints(st, d, new Set(facts)) : d)) }))
+        if (plans.length && place?.orm) {
+          const { occ, freq } = place.orm(get(), diagramId, beforeOccIds, plans, beforeCoccIds)
+          set(st => ({
+            diagrams: st.diagrams.map(d => d.id !== diagramId ? d : { ...d, occurrences: d.occurrences.map(o => occ[o.id] ? { ...o, ...occ[o.id] } : o) }),
+            facts: Object.keys(freq).length ? st.facts.map(f => freq[f.id] ? { ...f, internalFrequency: freq[f.id] } : f) : st.facts,
+          }))
+        }
+        const before = new Set(beforeCoccIds)
+        const d1 = get().diagrams.find(d => d.id === diagramId)
+        const newCoccIds = (d1.constraintOccurrences ?? []).filter(co => !before.has(co.id)).map(co => co.id)
+        if (newCoccIds.length && place?.constraints) {
+          const pos = place.constraints(get(), diagramId, newCoccIds)
+          set(st => ({ diagrams: st.diagrams.map(d => d.id !== diagramId ? d
+            : { ...d, constraintOccurrences: d.constraintOccurrences.map(co => pos[co.id] ? { ...co, ...pos[co.id] } : co) }) }))
+        }
+        const d2 = get().diagrams.find(d => d.id === diagramId)
+        const addedEls = (d2.occurrences ?? []).filter(o => !beforeOccIds.has(o.id) && !o.refModeOwnerOccId).map(o => o.schemaElementId)
+        const addedCons = (d2.constraintOccurrences ?? []).filter(co => !before.has(co.id)).map(co => co.schemaConstraintId)
+        const n = new Set([...addedEls, ...addedCons]).size + subtypes.filter(id => !(d0.subtypeOccurrences ?? []).includes(id) && (d2.subtypeOccurrences ?? []).includes(id)).length
+        set({ multiSelectedIds: [...new Set([...addedEls, ...addedCons])], selectedId: null, selectedKind: null, selectedRole: null, selectedUniqueness: null, isDirty: true })
+        return n
+      } finally {
+        set(st => ({ historyBatch: Math.max(0, (st.historyBatch ?? 1) - 1) }))
+      }
+    },
+
+    // A request to show the Browser's ready elements (the import log's link):
+    // the Browser opens on its tab and turns its ready filter on.
+    showBrowserReady() {
+      get().showSidebarTab('browser', { toggle: false })
+      set(st => ({ browserReadyRequest: (st.browserReadyRequest ?? 0) + 1 }))
+    },
+
     // withPlayers: false adds a fact type without its role players (the
     // Schema Browser's +); its roles connect to players shown already, by the
     // nearest-occurrence rule (src/diagram/roleLinks.js).
