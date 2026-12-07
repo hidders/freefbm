@@ -1,0 +1,67 @@
+@prefix : <http://example.org/uni#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# A small university ontology written by hand (not by FreeFBM), to test
+# the import of plain OWL.
+<http://example.org/uni> a owl:Ontology ; rdfs:label "University" .
+
+:Person a owl:Class ; rdfs:label "Person"@en, "Persoon"@nl ; rdfs:comment "Someone the university knows." .
+:Student a owl:Class ; rdfs:subClassOf :Person .
+:Staff a owl:Class ; rdfs:subClassOf :Person ; rdfs:label "Staff member" .
+:Professor a owl:Class ; rdfs:subClassOf :Staff .
+:Course a owl:Class .
+:Department a owl:Class .
+:Enrolment a owl:Class .
+:Teacher a owl:Class ; owl:equivalentClass [ a owl:Restriction ; owl:onProperty :teaches ; owl:someValuesFrom :Course ] .
+:Senior owl:equivalentClass [ owl:intersectionOf ( :Student [ a owl:Restriction ; owl:onProperty :credits ; owl:someValuesFrom [ a rdfs:Datatype ; owl:onDatatype xsd:integer ; owl:withRestrictions ( [ xsd:minInclusive 120 ] ) ] ] ) ] .
+[] a owl:AllDisjointClasses ; owl:members ( :Student :Staff ) .
+
+:personNr a owl:DatatypeProperty, owl:FunctionalProperty ; rdfs:domain :Person ; rdfs:range xsd:integer .
+:Person rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :personNr ; owl:someValuesFrom xsd:integer ] .
+:Person owl:hasKey ( :personNr ) .
+
+:hasName a owl:DatatypeProperty, owl:FunctionalProperty ; rdfs:domain :Person ; rdfs:range xsd:string .
+:Person rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :hasName ; owl:minCardinality 1 ] .
+:credits a owl:DatatypeProperty, owl:FunctionalProperty ; rdfs:domain :Student ; rdfs:range xsd:integer .
+
+:code a owl:DatatypeProperty ; rdfs:domain :Course ; rdfs:range xsd:string .
+:Course rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :code ; owl:cardinality 1 ] .
+:Course owl:hasKey ( :code ) .
+:title a owl:DatatypeProperty ; rdfs:domain :Course ; rdfs:range xsd:string .
+:Course rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :title ; owl:maxCardinality 1 ] .
+
+:teaches a owl:ObjectProperty ; rdfs:domain :Staff ; rdfs:range :Course ; rdfs:label "teaches" .
+:taughtBy a owl:ObjectProperty ; owl:inverseOf :teaches .
+:worksIn a owl:ObjectProperty, owl:FunctionalProperty ; rdfs:domain :Staff ; rdfs:range :Department .
+:Staff rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :worksIn ; owl:someValuesFrom :Department ] .
+:Course rdfs:subClassOf [ a owl:Restriction ; owl:onProperty [ owl:inverseOf :teaches ] ; owl:maxCardinality 3 ] .
+:prerequisite a owl:ObjectProperty, owl:IrreflexiveProperty ; rdfs:domain :Course ; rdfs:range :Course .
+:requires a owl:ObjectProperty, owl:TransitiveProperty ; rdfs:domain :Course ; rdfs:range :Course .
+:prerequisite rdfs:subPropertyOf :requires .
+:supervises a owl:ObjectProperty .
+:mentors a owl:ObjectProperty ; rdfs:domain [ owl:unionOf ( :Staff :Student ) ] ; rdfs:range :Student .
+:colleagueOf a owl:ObjectProperty ; owl:propertyChainAxiom ( :worksIn [ owl:inverseOf :worksIn ] ) ; rdfs:domain :Staff ; rdfs:range :Staff .
+
+# an enrolment: a reified fact type Student enrols in Course with Grade
+:student a owl:ObjectProperty, owl:FunctionalProperty ; rdfs:domain :Enrolment ; rdfs:range :Student .
+:course a owl:ObjectProperty, owl:FunctionalProperty ; rdfs:domain :Enrolment ; rdfs:range :Course .
+:Enrolment rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :student ; owl:someValuesFrom :Student ] ,
+  [ a owl:Restriction ; owl:onProperty :course ; owl:someValuesFrom :Course ] .
+:Enrolment owl:hasKey ( :student :course ) .
+:grade a owl:DatatypeProperty ; rdfs:domain :Enrolment ; rdfs:range [ a rdfs:Datatype ; owl:oneOf ( "A" "B" "C" "F" ) ] .
+:Department rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :headedBy ; owl:allValuesFrom :Professor ] .
+:headedBy a owl:ObjectProperty ; rdfs:domain :Department ; rdfs:range :Staff .
+:Department rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :locatedIn ; owl:hasValue :Bloomsbury ] .
+:locatedIn a owl:ObjectProperty .
+
+# individuals
+:alice a :Student ; :personNr 1 ; :hasName "Alice" ; :credits 130 .
+:bob a :Professor ; :personNr 2 ; :hasName "Bob" ; :worksIn :cs ; :teaches :db .
+:carol a :Staff ; :personNr 3 ; :hasName "Carol" ; :worksIn :cs ; :supervises :alice .
+:cs a :Department ; :headedBy :bob .
+:db a :Course ; :code "DB" ; :title "Databases" ; :prerequisite :prog .
+:prog :code "PROG" .
+:e1 a :Enrolment ; :student :alice ; :course :db ; :grade "A" .

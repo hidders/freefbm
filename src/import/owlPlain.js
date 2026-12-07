@@ -1,0 +1,988 @@
+// Import of a plain OWL 2 ontology, one FreeFBM did not write (stage 5b of the
+// OWL and SHACL plan; docs/logic/owl-export.tex, section sec:import). The
+// ontology is read at face value: the ORM2 schema is a closed, finite reading
+// of it, and only the class hierarchy is computed.
+//
+//   classes          entity types; named classes that are equivalent, or
+//                    subclasses of each other, are one type; the hierarchy is
+//                    the stated SubClassOf, EquivalentClasses (named parts of
+//                    intersections) and DisjointUnion, transitively reduced
+//   reified classes  a class with a key (HasKey) over two or more functional,
+//                    mandatory properties of its own, and no other property,
+//                    is a fact type (objectified when a property points to it)
+//   properties       binary fact types; a data property's values are a value
+//                    type named after it; inverse properties are one fact type
+//                    with a reading each way
+//   domains, ranges  the stated one, the most specific of several, a union as
+//                    a new supertype of its members, else the super-property's,
+//                    else the least common superclass of the individuals' types,
+//                    else a new entity type Thing (logged)
+//   identification   a key of functional, mandatory properties gives the
+//                    preferred identifier (a reference mode for one data
+//                    property); without one a root type is referred to by its
+//                    IRI (a reference mode "has IRI", logged)
+//   axioms           mandatory roles, uniqueness, frequencies, subtype
+//                    constraints, ring constraints and keys where an axiom says
+//                    one exactly; other class axioms through the standard
+//                    translation of description logic into first-order logic
+//                    with counting, as a graphical constraint when recognise.js
+//                    finds one, else a formula constraint
+//   rules            C ≡ E gives C a fully derived subtype; sub-properties,
+//                    property chains and transitivity make a semi-derived fact
+//                    type
+//   individuals      the sample population, with the types RDFS entails
+//                    (superclasses, domains and ranges) added
+//
+// What has no reading (nominals, individual axioms, annotation properties) is
+// left out and named in the import log.
+
+import { DataFactory } from 'n3'
+import { Graph, constraintOfFormula } from './owl.js'
+import { formulaToRule } from '../logic/formulaToRule.js'
+import { exportOwl } from '../export/owl.js'
+import { readPopulationGraph } from '../export/owlData.js'
+import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
+
+const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
+const RDFS = 'http://www.w3.org/2000/01/rdf-schema#'
+const OWL = 'http://www.w3.org/2002/07/owl#'
+const XSD = 'http://www.w3.org/2001/XMLSchema#'
+const SKOS = 'http://www.w3.org/2004/02/skos/core#'
+const TYPE = `${RDF}type`
+const LABEL = `${RDFS}label`
+const SUB = `${RDFS}subClassOf`
+const BUILTIN = [RDF, RDFS, OWL, XSD, SKOS, 'http://purl.org/dc/', 'http://xmlns.com/foaf/0.1/name']
+const builtin = (iri) => BUILTIN.some(n => iri.startsWith(n))
+const NUMERIC = new Set(['integer', 'decimal', 'double', 'float', 'int', 'long', 'short', 'byte', 'nonNegativeInteger', 'positiveInteger', 'negativeInteger', 'nonPositiveInteger', 'unsignedInt', 'unsignedLong', 'unsignedShort', 'unsignedByte'].map(x => XSD + x))
+// XML Schema types FreeFBM's XML Schema profile has
+const XS_PROFILE = new Set(['string', 'normalizedString', 'token', 'language', 'anyURI', 'Name', 'NCName', 'decimal', 'integer', 'long', 'int', 'short', 'byte',
+  'nonNegativeInteger', 'positiveInteger', 'float', 'double', 'boolean', 'dateTime', 'dateTimeStamp', 'date', 'time', 'duration', 'dayTimeDuration',
+  'yearMonthDuration', 'gYear', 'gYearMonth', 'gMonth', 'gMonthDay', 'gDay', 'base64Binary', 'hexBinary'])
+const xsType = (iri) => {
+  const x = iri?.startsWith(XSD) ? iri.slice(XSD.length) : iri === `${RDF}langString` || iri === `${RDF}PlainLiteral` || iri === `${RDFS}Literal` ? 'string' : null
+  return { profileId: 'xmlschema', datatypeId: `xs:${x && XS_PROFILE.has(x) ? x : 'string'}`, params: {} }
+}
+
+class Unsupported extends Error {}
+
+export function isPlainOntology(quads) {
+  return !quads.some(q => q.predicate.value.startsWith('https://freefbm.org/ns/owl#'))
+}
+
+// words of a local name: "worksFor" → ["works", "for"], "has_name" → ["has", "name"]
+const words = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(/[\s_\-.]+/).filter(Boolean)
+const pascal = (ws) => ws.map(w => w[0].toUpperCase() + w.slice(1)).join('')
+const idPart = (s) => s.replace(/[^\w]+/g, '_')
+
+// importPlainOwl({ quads, prefixes }) → { data, log, name, plain }: plain says
+// how the ontology's IRIs map to the schema, for reading individuals
+// (plainDataPopulation).
+export function importPlainOwl({ quads, prefixes = {} }) {
+  const log = []
+  const note = (text) => log.push({ level: 'note', text })
+  const warn = (text) => log.push({ level: 'warn', text })
+  const g = new Graph(quads)
+  const named = (t) => t?.termType === 'NamedNode'
+  const local = (iri) => { const s = iri.replace(/^.*[#/]/, ''); try { return decodeURIComponent(s) } catch { return s } }
+  const ontIri = g.subjects(TYPE, `${OWL}Ontology`)[0] ?? null
+  const labels = (s) => g.objects(s, LABEL).filter(o => o.termType === 'Literal')
+  const langs = quads.filter(q => q.predicate.value === LABEL && q.object.language).map(q => q.object.language)
+  const lang = !langs.length || langs.includes('en') ? 'en' : langs[0]
+  const labelOf = (s) => { const ls = labels(s); return (ls.find(l => l.language === lang) ?? ls.find(l => !l.language))?.value ?? null }
+  const lexiconOf = (s, k = 'name') => {
+    const out = {}
+    for (const l of labels(s)) if (l.language && l.language !== lang && !out[l.language]) out[l.language] = { [k]: l.value }
+    return Object.keys(out).length ? { lexicon: out } : {}
+  }
+  const docOf = (s) => {
+    const out = {}
+    const def = g.value(s, `${RDFS}comment`) ?? g.value(s, `${SKOS}definition`)
+    const nt = g.value(s, `${SKOS}note`)
+    if (def) out.definition = def
+    if (nt) out.note = nt
+    return out
+  }
+  const name = (ontIri && (labelOf(ontIri) ?? local(ontIri.value))) || 'Ontology'
+  const ids = new Set()
+  const uid = (base) => { let id = idPart(base), n = 2; while (ids.has(id)) id = `${idPart(base)}_${n++}`; ids.add(id); return id }
+  const left = new Map()   // what is left out → count
+  const leaveOut = (what) => left.set(what, (left.get(what) ?? 0) + 1)
+
+  // ── vocabulary ─────────────────────────────────────────────────────────────
+  const objProps = new Set(), dataProps = new Set(), annProps = new Set(), datatypes = new Set()
+  for (const p of g.subjects(TYPE, `${OWL}ObjectProperty`)) if (named(p) && !builtin(p.value)) objProps.add(p.value)
+  for (const t of ['TransitiveProperty', 'SymmetricProperty', 'AsymmetricProperty', 'ReflexiveProperty', 'IrreflexiveProperty', 'InverseFunctionalProperty'])
+    for (const p of g.subjects(TYPE, OWL + t)) if (named(p) && !builtin(p.value)) objProps.add(p.value)
+  for (const p of g.subjects(TYPE, `${OWL}DatatypeProperty`)) if (named(p) && !builtin(p.value)) dataProps.add(p.value)
+  for (const p of g.subjects(TYPE, `${OWL}AnnotationProperty`)) if (named(p)) annProps.add(p.value)
+  for (const p of g.subjects(TYPE, `${OWL}FunctionalProperty`)) if (named(p) && !builtin(p.value) && !dataProps.has(p.value)) objProps.add(p.value)
+  for (const d of g.subjects(TYPE, `${RDFS}Datatype`)) if (named(d) && !builtin(d.value)) datatypes.add(d.value)
+  for (const p of dataProps) objProps.delete(p)
+  const classSet = new Set()
+  const addClass = (t) => { if (named(t) && !builtin(t.value) && !datatypes.has(t.value) && !objProps.has(t.value) && !dataProps.has(t.value)) classSet.add(t.value) }
+  for (const t of [...g.subjects(TYPE, `${OWL}Class`), ...g.subjects(TYPE, `${RDFS}Class`)]) addClass(t)
+  for (const q of quads) {
+    const p = q.predicate.value
+    if (p === SUB || p === `${OWL}equivalentClass` || p === `${OWL}disjointWith`) { addClass(q.subject); addClass(q.object) }
+    if ((p === `${RDFS}domain`) || (p === `${RDFS}range` && objProps.has(q.subject.value))) addClass(q.object)
+    if (p === TYPE && q.object.value !== `${OWL}NamedIndividual` && !builtin(q.object.value)) addClass(q.object)
+    if (p === `${OWL}someValuesFrom` || p === `${OWL}allValuesFrom` || p === `${OWL}onClass`) addClass(q.object)
+  }
+  // properties used by individuals only
+  const individualsOf = new Set()
+  for (const q of quads) {
+    const p = q.predicate.value
+    if (p === TYPE && classSet.has(q.object.value)) individualsOf.add(q.subject.value)
+  }
+  for (const q of quads) {
+    const p = q.predicate.value
+    if (builtin(p) || annProps.has(p) || objProps.has(p) || dataProps.has(p)) continue
+    if (!individualsOf.has(q.subject.value)) continue
+    if (q.object.termType === 'Literal') dataProps.add(p); else objProps.add(p)
+    note(`The property ${local(p)} is not declared; it is read as ${q.object.termType === 'Literal' ? 'a data' : 'an object'} property from its use.`)
+  }
+
+  // ── unions used as domains or ranges: new supertypes of their members ─────
+  const unionKey = new Map()   // blank node key → synthetic class key
+  const unionMembers = new Map()
+  for (const q of quads) {
+    if (q.predicate.value !== `${RDFS}domain` && !(q.predicate.value === `${RDFS}range` && objProps.has(q.subject.value))) continue
+    const u = q.object.termType === 'BlankNode' && g.object(q.object, `${OWL}unionOf`)
+    if (!u) continue
+    const ms = g.list(u)
+    if (!ms.every(named)) continue
+    const k = `union:${ms.map(m => m.value).sort().join('|')}`
+    unionKey.set(q.object.value, k)
+    if (!unionMembers.has(k)) {
+      unionMembers.set(k, ms.map(m => m.value))
+      ms.forEach(addClass)
+      classSet.add(k)
+      note(`The union of ${ms.map(m => local(m.value)).join(', ')} used as a domain or range is a new entity type, their supertype.`)
+    }
+  }
+
+  // ── reified classes ────────────────────────────────────────────────────────
+  const funcOn = (p, c) => g.has(p, TYPE, `${OWL}FunctionalProperty`) || restrictions(c).some(r => r.p === p && r.max === 1)
+  const mandOn = (p, c) => restrictions(c).some(r => r.p === p && r.min >= 1)
+  function restrictions(c) {
+    const out = []
+    const rs = g.objects(c, SUB).flatMap(e => e.termType === 'BlankNode' && g.object(e, `${OWL}intersectionOf`) ? g.list(g.object(e, `${OWL}intersectionOf`)) : [e])
+    for (const r of rs) {
+      if (r.termType !== 'BlankNode' || !g.has(r, TYPE, `${OWL}Restriction`)) continue
+      const p = g.object(r, `${OWL}onProperty`)
+      if (!named(p)) continue
+      const n = (k) => { const v = g.value(r, OWL + k); return v == null ? null : Number(v) }
+      const filler = g.object(r, `${OWL}onClass`) ?? g.object(r, `${OWL}onDataRange`)
+      if (filler && named(filler) && filler.value !== `${OWL}Thing` && !rangeIsThing(p.value, filler.value)) continue
+      const min = g.object(r, `${OWL}someValuesFrom`) && (!named(g.object(r, `${OWL}someValuesFrom`)) ? false : true) ? 1 : n('minCardinality') ?? n('minQualifiedCardinality') ?? n('cardinality') ?? n('qualifiedCardinality')
+      const max = n('maxCardinality') ?? n('maxQualifiedCardinality') ?? n('cardinality') ?? n('qualifiedCardinality')
+      out.push({ p: p.value, min: min ?? 0, max })
+    }
+    return out
+  }
+  function rangeIsThing(p, filler) { const r = g.value(p, `${RDFS}range`); return !r || r === filler }
+  const domainsStated = (p) => g.objects(p, `${RDFS}domain`).filter(named).map(t => t.value)
+  const reified = new Map()   // class IRI → [property IRIs]
+  for (const q of quads) {
+    if (q.predicate.value !== `${OWL}hasKey` || !named(q.subject)) continue
+    const c = q.subject.value
+    const ps = g.list(q.object)
+    if (ps.length < 2 || !ps.every(named)) continue
+    const pv = ps.map(p => p.value)
+    if (!pv.every(p => domainsStated(p).includes(c) && funcOn(p, c) && mandOn(p, c))) continue
+    // a class with properties of its own besides the key is an entity type
+    // with a composite identifier
+    const others = [...objProps, ...dataProps].filter(p => !pv.includes(p) && domainsStated(p).includes(c))
+    if (others.length || g.objects(q.subject, SUB).some(named) || g.subjects(SUB, q.subject).length) continue
+    reified.set(c, pv)
+  }
+  const keyProps = new Set([...reified.values()].flat())
+  // objectified when it plays a role: a property (another reified class's
+  // role property too) ends at it
+  const objectifiedIris = new Set([...reified.keys()].filter(c => [...objProps].some(p => !(reified.get(c) ?? []).includes(p)
+    && g.objects(p, `${RDFS}range`).some(r => r.value === c))))
+  for (const c of reified.keys()) if (!objectifiedIris.has(c)) classSet.delete(c)
+
+  // ── the class hierarchy ───────────────────────────────────────────────────
+  const parent = new Map()   // union-find over classes
+  const find = (c) => { while (parent.has(c) && parent.get(c) !== c) c = parent.get(c); return c }
+  const merge = (a, b, why) => { const ra = find(a), rb = find(b); if (ra !== rb) { parent.set(rb, ra); note(`${local(a)} and ${local(b)} are one entity type (${why}).`) } }
+  for (const q of quads) if (q.predicate.value === `${OWL}equivalentClass` && classSet.has(q.subject.value) && classSet.has(q.object.value)) merge(q.subject.value, q.object.value, 'equivalent classes')
+  const edges = new Set()
+  const edge = (a, b) => { if (classSet.has(a) && classSet.has(b) && a !== b) edges.add(`${a}\n${b}`) }
+  const namedParts = (e) => e.termType === 'BlankNode' && g.object(e, `${OWL}intersectionOf`) ? g.list(g.object(e, `${OWL}intersectionOf`)).filter(named).map(t => t.value) : []
+  for (const q of quads) {
+    const p = q.predicate.value
+    if (p === SUB && named(q.subject)) {
+      if (named(q.object)) edge(q.subject.value, q.object.value)
+      else for (const n of namedParts(q.object)) edge(q.subject.value, n)
+    }
+    if (p === `${OWL}equivalentClass` && named(q.subject) && !named(q.object)) for (const n of namedParts(q.object)) edge(q.subject.value, n)
+    if (p === `${OWL}disjointUnionOf` && named(q.subject)) for (const m of g.list(q.object)) if (named(m)) edge(m.value, q.subject.value)
+  }
+  // a union's type sits below the members' least common superclass; members
+  // under different root types can't share a supertype, so the first is used
+  const unionInstead = new Map()   // union key → the member used instead
+  for (const [k, ms] of unionMembers) {
+    const up = (c, seen = new Set()) => { if (seen.has(c)) return seen; seen.add(c); for (const e of edges) { const [a, b] = e.split('\n'); if (a === c) up(b, seen) } return seen }
+    const anc = ms.map(m => up(m))
+    const common = [...anc[0]].filter(a => anc.every(s => s.has(a)) && !ms.includes(a))
+    const lowest = common.find(a => common.every(b => up(a).has(b)))
+    if (common.length || ms.every(m => [...up(m)].every(a => a === m))) {
+      for (const m of ms) edge(m, k)
+      if (lowest) edge(k, lowest)
+    } else {
+      classSet.delete(k)
+      unionInstead.set(k, ms[0])
+      warn(`The union of ${ms.map(local).join(', ')} spans several root types; ${local(ms[0])} is used instead.`)
+    }
+  }
+  // cycles: one type
+  const supsRaw = (c) => [...edges].map(e => e.split('\n')).filter(([a]) => find(a) === c).map(([, b]) => find(b)).filter(b => b !== c)
+  {
+    let changed = true
+    while (changed) {
+      changed = false
+      const reps = [...new Set([...classSet].map(find))]
+      for (const c of reps) {
+        const reach = new Map(), stack = [[c, [c]]]
+        while (stack.length) {
+          const [x, path] = stack.pop()
+          for (const y of supsRaw(x)) {
+            if (y === c) { for (const z of path) if (z !== c) merge(c, z, 'subclasses of each other'); changed = true; break }
+            if (!reach.has(y)) { reach.set(y, true); stack.push([y, [...path, y]]) }
+          }
+          if (changed) break
+        }
+        if (changed) break
+      }
+    }
+  }
+  const reps = [...new Set([...classSet].map(find))]
+  const supsOf = new Map(reps.map(c => [c, [...new Set(supsRaw(c))]]))
+  const ancestors = new Map()
+  const ancOf = (c) => {
+    if (ancestors.has(c)) return ancestors.get(c)
+    ancestors.set(c, new Set())
+    const out = new Set([c])
+    for (const s of supsOf.get(c) ?? []) for (const a of ancOf(s)) out.add(a)
+    ancestors.set(c, out)
+    return out
+  }
+  reps.forEach(ancOf)
+  const below = (a, b) => ancOf(a).has(b)
+  // transitive reduction
+  for (const c of reps) {
+    const ss = supsOf.get(c)
+    supsOf.set(c, ss.filter(s => !ss.some(t => t !== s && below(t, s))))
+  }
+
+  // ── Thing, when something has no domain or range ─────────────────────────
+  const THING = 'thing:'
+  const thingNeeded = () => { if (!supsOf.has(THING)) { reps.push(THING); supsOf.set(THING, []); ancestors.set(THING, new Set([THING])) } return THING }
+  const individualTypes = (node) => [...new Set(g.objects(node, TYPE).filter(t => classSet.has(t.value)).map(t => find(t.value)))]
+  const leastCommon = (types) => {
+    if (!types.length) return null
+    let common = [...ancOf(types[0])]
+    for (const t of types.slice(1)) common = common.filter(a => ancOf(t).has(a))
+    return common.find(a => common.every(b => below(a, b))) ?? null
+  }
+
+  // ── properties: inverses and equivalents are one fact type ────────────────
+  const propRep = new Map()   // IRI → { rep, rev }
+  for (const p of [...objProps, ...dataProps]) propRep.set(p, { rep: p, rev: false })
+  const repOf = (p) => { let r = propRep.get(p), rev = false, guard = 0; while (r && r.rep !== p && guard++ < 50) { rev = rev !== r.rev; p = r.rep; r = propRep.get(p) } return { rep: p, rev } }
+  for (const q of quads) {
+    const pr = q.predicate.value
+    if ((pr !== `${OWL}inverseOf` && pr !== `${OWL}equivalentProperty`) || !named(q.subject) || !named(q.object)) continue
+    // the property named as the inverse (or equivalent) keeps the fact type
+    const a = repOf(q.object.value), b = repOf(q.subject.value)
+    if (!propRep.has(a.rep) || !propRep.has(b.rep) || a.rep === b.rep) continue
+    propRep.set(b.rep, { rep: a.rep, rev: (pr === `${OWL}inverseOf`) !== (a.rev !== b.rev) })
+    if (pr === `${OWL}equivalentProperty`) note(`The equivalent properties ${local(q.subject.value)} and ${local(q.object.value)} are one fact type.`)
+  }
+  const members = (rep) => [...propRep.keys()].filter(p => repOf(p).rep === rep).map(p => ({ p, rev: repOf(p).rev }))
+  const repProps = [...propRep.keys()].filter(p => repOf(p).rep === p && !keyProps.has(p))
+  const supersOfProp = (p) => g.objects(p, `${RDFS}subPropertyOf`).filter(named).map(t => t.value)
+
+  // the type at one end (0 subject, 1 object) of a property: stated, else
+  // the super-property's, else the individuals', else Thing
+  const complexEnds = []   // [prop, end, class expression] the formula pass checks
+  function endOf(rep, end, seen = new Set()) {
+    const stated = []
+    for (const { p, rev } of members(rep)) {
+      const pred = (end === 0) !== rev ? `${RDFS}domain` : `${RDFS}range`
+      for (const t of g.objects(p, pred)) {
+        if (named(t) && classSet.has(t.value)) stated.push(find(t.value))
+        else if (t.termType === 'BlankNode' && unionKey.has(t.value)) stated.push(find(unionInstead.get(unionKey.get(t.value)) ?? unionKey.get(t.value)))
+        else if (t.termType === 'BlankNode') complexEnds.push([rep, end, t])
+      }
+    }
+    if (stated.length) {
+      const most = [...new Set(stated)].find(a => stated.every(b => below(a, b)))
+      if (!most) warn(`${local(rep)} has unrelated ${end === 0 ? 'domains' : 'ranges'} ${[...new Set(stated)].map(nameOfKey).join(', ')}; the first is used.`)
+      return most ?? stated[0]
+    }
+    if (!seen.has(rep)) {
+      seen.add(rep)
+      for (const { p, rev } of members(rep)) for (const s of supersOfProp(p)) {
+        const r = repOf(s)
+        if (!propRep.has(r.rep)) continue
+        const t = endOf(r.rep, (end === 1) !== (rev !== r.rev) ? 1 : 0, seen)
+        if (t && t !== THING) return t
+      }
+    }
+    const nodes = []
+    for (const { p, rev } of members(rep)) for (const q of quads) if (q.predicate.value === p) nodes.push((end === 0) !== rev ? q.subject : q.object)
+    const types = nodes.filter(n => n.termType !== 'Literal').map(individualTypes).filter(ts => ts.length).map(ts => ts.find(a => ts.every(b => below(a, b))) ?? ts[0])
+    const lc = leastCommon(types)
+    if (lc) { note(`${local(rep)} has no ${end === 0 ? 'domain' : 'range'}: ${nameOfKey(lc)}, the most specific type of its individuals, is used.`); return lc }
+    note(`${local(rep)} has no ${end === 0 ? 'domain' : 'range'}: the entity type Thing is used.`)
+    return thingNeeded()
+  }
+  const nameOfKey = (k) => k === THING ? 'Thing' : k.startsWith('union:') ? unionMembers.get(k).map(local).map(n => pascal(words(n))).join('Or') : (labelOf(DataFactory.namedNode(k)) ?? local(k))
+
+  // ── object types ───────────────────────────────────────────────────────────
+  const objectTypes = [], facts = [], subtypes = [], constraints = []
+  const typeOfKey = new Map()   // class key → type id (entity type or objectified fact type)
+  const usedNames = new Set()
+  const freshName = (n) => { let x = n, i = 2; while (usedNames.has(x)) x = `${n}${i++}`; usedNames.add(x); return x }
+  const ends = new Map(repProps.map(p => [p, [endOf(p, 0), dataProps.has(p) ? null : endOf(p, 1)]]))
+  for (const [p, [d, r]] of ends) {
+    // the ends' types may be Thing, which reps now holds
+    if (d === THING || r === THING) thingNeeded()
+  }
+  for (const c of reps) {
+    if (objectifiedIris.has(c)) continue
+    const node = c.startsWith('union:') || c === THING ? null : DataFactory.namedNode(c)
+    const ot = { id: uid(`ot_${nameOfKey(c)}`), kind: 'entity', name: freshName(nameOfKey(c)), ...(node ? { ...lexiconOf(node), ...docOf(node) } : {}) }
+    objectTypes.push(ot)
+    typeOfKey.set(c, ot.id)
+  }
+  const otById = new Map(objectTypes.map(o => [o.id, o]))
+  for (const c of reps) for (const s of supsOf.get(c) ?? []) {
+    if (!typeOfKey.has(c) || !typeOfKey.has(s)) continue
+    subtypes.push({ id: uid(`st_${typeOfKey.get(c)}_${typeOfKey.get(s)}`), kind: 'subtype', subId: typeOfKey.get(c), superId: typeOfKey.get(s), inheritsPreferredIdentifier: true })
+  }
+
+  // value types: a named datatype is one; a data property's values another,
+  // named after the property ("hasName" → Name; the domain's name in front
+  // when two properties would give one name)
+  const vtOfDatatype = new Map()
+  const valueRange = (r) => {
+    const one = g.object(r, `${OWL}oneOf`)
+    if (one) return g.list(one).map(l => ({ type: 'single', value: l.value }))
+    const facets = g.object(r, `${OWL}withRestrictions`)
+    if (!facets) return null
+    const out = { type: 'range', lower: '', upper: '' }
+    for (const f of g.list(facets)) for (const [fp, side, open] of [['minInclusive', 'lower', false], ['minExclusive', 'lower', true], ['maxInclusive', 'upper', false], ['maxExclusive', 'upper', true]]) {
+      const v = g.value(f, XSD + fp)
+      if (v != null) { out[side] = v; if (open) out[side === 'lower' ? 'lowerOpen' : 'upperOpen'] = true }
+    }
+    return out.lower || out.upper ? [out] : null
+  }
+  const baseOf = (r) => named(r) ? r.value : g.value(r, `${OWL}onDatatype`) ?? (g.object(r, `${OWL}oneOf`) ? g.list(g.object(r, `${OWL}oneOf`))[0]?.datatype?.value : null)
+  for (const d of datatypes) {
+    const node = DataFactory.namedNode(d)
+    const eq = g.object(node, `${OWL}equivalentClass`)
+    const vt = { id: uid(`vt_${local(d)}`), kind: 'value', name: freshName(labelOf(node) ?? local(d)), datatypeAssignment: xsType(eq ? baseOf(eq) : null), ...lexiconOf(node), ...docOf(node) }
+    const range = eq && eq.termType === 'BlankNode' ? valueRange(eq) : null
+    if (range) vt.valueRange = range
+    objectTypes.push(vt)
+    vtOfDatatype.set(d, vt.id)
+  }
+  const verbOf = (p) => { const w = words(local(p)); return /^(has|is|get)$/i.test(w[0] ?? '') && w.length > 1 ? { verb: w[0].toLowerCase(), rest: w.slice(1) } : { verb: null, rest: w } }
+  const vtBase = new Map(repProps.filter(p => dataProps.has(p)).map(p => [p, pascal(verbOf(p).rest)]))
+  const clash = (n) => [...vtBase.values()].filter(x => x === n).length > 1 || [...usedNames].includes(n)
+  const vtOfProp = new Map()
+  for (const p of repProps.filter(x => dataProps.has(x))) {
+    const ranges = members(p).flatMap(({ p: m }) => g.objects(m, `${RDFS}range`))
+    const named0 = ranges.find(r => named(r) && vtOfDatatype.has(r.value))
+    if (named0) { vtOfProp.set(p, vtOfDatatype.get(named0.value)); continue }
+    let base = vtBase.get(p) || 'Value'
+    if (clash(base)) base = nameOfKey(ends.get(p)[0]).replace(/\s+/g, '') + base
+    const r = ranges[0]
+    let dt = r ? baseOf(r) : null
+    if (!dt) dt = quads.find(q => q.predicate.value === p && q.object.termType === 'Literal')?.object.datatype?.value ?? null
+    const vt = { id: uid(`vt_${base}`), kind: 'value', name: freshName(base), datatypeAssignment: xsType(dt) }
+    const range = r && r.termType === 'BlankNode' ? valueRange(r) : null
+    if (range) vt.valueRange = range
+    objectTypes.push(vt)
+    otById.set(vt.id, vt)
+    vtOfProp.set(p, vt.id)
+  }
+  for (const o of objectTypes) otById.set(o.id, o)
+
+  // ── fact types ─────────────────────────────────────────────────────────────
+  const newFact = (id, players) => ({ id, kind: 'fact', arity: players.length, roles: players.map((t, i) => ({ id: `${id}_r${i + 1}`, objectTypeId: t, roleName: '', mandatory: false })),
+    readingParts: null, alternativeReadings: [], uniqueness: [], preferredUniqueness: [], internalFrequency: [] })
+  // a reading from the label, else the local name's words; a data property's
+  // verb alone ("hasName" → "has", its value type being Name)
+  // a label or local name that names the players too ("coordinates Course",
+  // "Person has Name") loses them
+  const squash = (t) => t.toLowerCase().replace(/[^a-z0-9]/g, '')
+  const withoutPlayers = (text, first, second) => {
+    let ws = text.split(/\s+/).filter(Boolean)
+    for (let k = ws.length - 1; k >= 1 && second; k--) if (squash(ws.slice(k).join('')) === squash(second)) { ws = ws.slice(0, k); break }
+    for (let k = 1; k < ws.length && first; k++) if (squash(ws.slice(0, k).join('')) === squash(first)) { ws = ws.slice(k); break }
+    return ws.join(' ')
+  }
+  const VERBISH = /^(has|have|is|are|was|were|can|may|must|does|do)$/
+  const readingText = (p, data) => {
+    const l = labelOf(DataFactory.namedNode(p))
+    if (l) return l
+    const { verb } = verbOf(p)
+    if (data) return verb ?? 'has'
+    const ws = words(local(p)).map(w => /^[A-Z0-9]+$/.test(w) && w.length > 1 ? w : w.toLowerCase())
+    if (ws.length === 1) return /s$/.test(ws[0]) ? ws[0] : `has ${ws[0]}`
+    // worksFor, teachesIn: a verb first; headedBy: a participle; colleagueOf: a noun
+    if (VERBISH.test(ws[0]) || /s$/.test(ws[0])) return ws.join(' ')
+    if (/(ed|en)$/.test(ws[0]) || ws.length === 2 && /^(by|of|in|to|for|from|with|at|on)$/.test(ws[1]) && /ed$/.test(ws[0])) return `is ${ws.join(' ')}`
+    return `is ${ws.join(' ')}`
+  }
+  const factOfProp = new Map()   // rep IRI → fact type
+  for (const p of repProps) {
+    const [d, r] = ends.get(p)
+    const f = newFact(uid(`f_${local(p)}`), [typeOfKey.get(d), dataProps.has(p) ? vtOfProp.get(p) : typeOfKey.get(r)])
+    const n0 = nameOfKey(d), n1 = dataProps.has(p) ? otById.get(vtOfProp.get(p))?.name : nameOfKey(r)
+    f.readingParts = ['', withoutPlayers(readingText(p, dataProps.has(p)), n0, n1) || 'has', '']
+    for (const { p: m, rev } of members(p)) if (m !== p) f.alternativeReadings.push({ roleOrder: rev ? [1, 0] : [0, 1], parts: ['', withoutPlayers(readingText(m, false), rev ? n1 : n0, rev ? n0 : n1) || 'has', ''] })
+    const lx = lexiconOf(DataFactory.namedNode(p), 'reading')
+    if (lx.lexicon) for (const [l, x] of Object.entries(lx.lexicon)) (f.lexicon ??= {})[l] = { readings: [{ roleOrder: [0, 1], parts: ['', x.reading, ''] }] }
+    Object.assign(f, docOf(DataFactory.namedNode(p)))
+    facts.push(f)
+    factOfProp.set(p, f)
+  }
+  // two properties with one reading between the same players: the later one
+  // reads its local name
+  {
+    const seen = new Set()
+    for (const p of repProps) {
+      const f = factOfProp.get(p)
+      const k = () => `${f.roles.map(r => r.objectTypeId).join(',')}|${f.readingParts.join(' ')}`
+      if (seen.has(k())) {
+        f.readingParts = ['', words(local(p)).map(w => w.toLowerCase()).join(' '), '']
+        if (seen.has(k())) f.readingParts = ['', `${f.readingParts[1]} (${local(p)})`, '']
+        note(`Two properties read "${f.readingParts[1]}"; ${local(p)} reads its own name.`)
+      }
+      seen.add(k())
+    }
+  }
+  const reifiedFacts = new Map()   // class IRI → fact type
+  for (const [c, ps] of reified) {
+    const node = DataFactory.namedNode(c)
+    const players = ps.map(p => dataProps.has(p) ? (() => {
+      const vt = { id: uid(`vt_${pascal(verbOf(p).rest)}`), kind: 'value', name: freshName(pascal(verbOf(p).rest)), datatypeAssignment: xsType(g.value(p, `${RDFS}range`)) }
+      objectTypes.push(vt); otById.set(vt.id, vt); return vt.id
+    })() : typeOfKey.get(find(g.value(p, `${RDFS}range`) ?? '')) ?? typeOfKey.get(thingNeeded()) ?? null)
+    const f = newFact(uid(`f_${local(c)}`), players)
+    // a generic reading: "Student has enrolment with Course and …"
+    f.readingParts = ['', ...ps.slice(1).map((p, i) => i === 0 ? `has ${words(local(c)).join(' ').toLowerCase()} with` : 'and'), '']
+    ps.forEach((p, i) => { const l = labelOf(DataFactory.namedNode(p)); f.roles[i].roleName = l ?? local(p) })
+    f.uniqueness.push({ id: `${f.id}_uc${players.map((_, i) => i + 1).join('')}`, roles: players.map((_, i) => i) })
+    if (objectifiedIris.has(c)) {
+      f.objectified = true; f.objectifiedKind = 'entity'; f.objectifiedName = freshName(labelOf(node) ?? local(c))
+      typeOfKey.set(c, f.id)
+    }
+    Object.assign(f, docOf(node))
+    facts.push(f)
+    reifiedFacts.set(c, f)
+    note(`${local(c)} has a key over ${ps.length} functional, mandatory properties of its own: it is read as a fact type of ${ps.length} roles${f.objectified ? ', objectified' : ''}.`)
+  }
+  // players of roles whose type became known only now (an objectified class as a range)
+  for (const p of repProps) { const f = factOfProp.get(p); const [d, r] = ends.get(p); f.roles[0].objectTypeId ??= typeOfKey.get(d); if (!dataProps.has(p)) f.roles[1].objectTypeId ??= typeOfKey.get(r) }
+  // individuals exist whatever roles they play: no implicit participation
+  for (const o of objectTypes) if (o.kind === 'entity') o.isIndependent = true
+  for (const f of facts) if (f.objectified) f.isIndependent = true
+  const typeById = new Map([...objectTypes.map(o => [o.id, o]), ...facts.filter(f => f.objectified).map(f => [f.id, f])])
+
+  // the fact type and roles of a property expression (named, or its inverse)
+  const roleOfExpr = (e) => {
+    let p = e, inv = false
+    if (e?.termType === 'BlankNode' && g.object(e, `${OWL}inverseOf`)) { p = g.object(e, `${OWL}inverseOf`); inv = true }
+    if (!named(p)) return null
+    for (const [c, ps] of reified) {
+      const i = ps.indexOf(p.value)
+      if (i >= 0) {
+        const f = reifiedFacts.get(c)
+        return { reifiedFact: f, i, inv }
+      }
+    }
+    const { rep, rev } = repOf(p.value)
+    const f = factOfProp.get(rep)
+    if (!f) return null
+    const x = (rev !== inv) ? 1 : 0
+    return { f, x, y: 1 - x, data: dataProps.has(rep) }
+  }
+
+  // ── formulas of class expressions ─────────────────────────────────────────
+  // φ_E(x), with variables as { typeId } objects (formula.js syntax)
+  const and = (xs) => { xs = xs.filter(x => x.t !== 'true'); return xs.length === 0 ? { t: 'true' } : xs.length === 1 ? xs[0] : { t: 'and', args: xs } }
+  const constOf = (l) => ({ t: 'const', text: l.value, quoted: !(NUMERIC.has(l.datatype?.value) || l.datatype?.value === `${XSD}boolean`) })
+  const typeAtom = (iri, x) => {
+    if (iri === `${OWL}Thing`) return { t: 'true' }
+    if (iri === `${OWL}Nothing`) return { t: 'not', arg: { t: 'true' } }
+    const t = typeOfKey.get(find(iri))
+    if (!t) throw new Unsupported(`the class ${local(iri)}`)
+    return t === x.typeId ? { t: 'true' } : { t: 'type', typeId: t, arg: x }
+  }
+  function dataCond(r, y) {
+    if (!r || named(r)) return { t: 'true' }
+    const one = g.object(r, `${OWL}oneOf`)
+    if (one) { const vs = g.list(one).map(l => ({ t: 'vcmp', op: '≈', left: y, right: constOf(l) })); return vs.length === 1 ? vs[0] : { t: 'or', args: vs } }
+    const facets = g.object(r, `${OWL}withRestrictions`)
+    if (!facets) throw new Unsupported('a data range')
+    const cs = []
+    for (const f of g.list(facets)) for (const [fp, op] of [['minInclusive', '≥'], ['minExclusive', '>'], ['maxInclusive', '≤'], ['maxExclusive', '<']]) {
+      const v = g.object(f, XSD + fp)
+      if (v) cs.push({ t: 'vcmp', op, left: y, right: constOf(v) })
+    }
+    return and(cs)
+  }
+  // the atom of property expression e between x and a new variable y
+  function stepOf(e, x) {
+    const rr = roleOfExpr(e)
+    if (!rr) throw new Unsupported(`the property ${named(e) ? local(e.value) : 'expression'}`)
+    if (rr.reifiedFact) {
+      // a reified fact's role property: x is the fact, y its player (or the reverse)
+      const f = rr.reifiedFact
+      if (!f.objectified) {
+        // the player's side of a fact type that is not objectified: its other roles under ∃
+        if (!rr.inv) throw new Unsupported('a role property of a fact type that is not objectified')
+        const vs = f.roles.map((r, k) => k === rr.i ? x : { typeId: r.objectTypeId })
+        return { y: null, vars: vs.filter(v => v !== x), atom: { t: 'fact', factId: f.id, args: vs } }
+      }
+      const y = { typeId: rr.inv ? f.id : f.roles[rr.i].objectTypeId }
+      const link = { t: 'fact', factId: `${f.id}_il_${rr.i + 1}`, args: rr.inv ? [x, y] : [y, x] }
+      return { y, atom: link }
+    }
+    const y = { typeId: rr.f.roles[rr.y].objectTypeId }
+    const args = []; args[rr.x] = x; args[rr.y] = y
+    return { y, atom: { t: 'fact', factId: rr.f.id, args }, data: rr.data }
+  }
+  function phi(e, x) {
+    if (named(e)) {
+      if (datatypes.has(e.value) || e.value.startsWith(XSD)) return { t: 'true' }
+      return typeAtom(e.value, x)
+    }
+    const io = g.object(e, `${OWL}intersectionOf`), uo = g.object(e, `${OWL}unionOf`), co = g.object(e, `${OWL}complementOf`)
+    if (io) return and(g.list(io).map(m => phi(m, x)))
+    if (uo) return { t: 'or', args: g.list(uo).map(m => phi(m, x)) }
+    if (co) return { t: 'not', arg: phi(co, x) }
+    if (g.object(e, `${OWL}oneOf`)) throw new Unsupported('an enumeration of individuals (a nominal)')
+    if (!g.has(e, TYPE, `${OWL}Restriction`)) throw new Unsupported('a class expression')
+    const pe = g.object(e, `${OWL}onProperty`)
+    if (!pe) throw new Unsupported('a restriction on several properties')
+    const filler = (y, data, c) => !c ? { t: 'true' } : data || datatypes.has(c.value) || c.value?.startsWith?.(XSD) || (c.termType === 'BlankNode' && (g.object(c, `${OWL}withRestrictions`) || (g.object(c, `${OWL}oneOf`) && g.list(g.object(c, `${OWL}oneOf`))[0]?.termType === 'Literal'))) ? dataCond(c, y) : phi(c, y)
+    const svf = g.object(e, `${OWL}someValuesFrom`), avf = g.object(e, `${OWL}allValuesFrom`), hv = g.object(e, `${OWL}hasValue`), self = g.value(e, `${OWL}hasSelf`)
+    if (self === 'true') { const s = stepOf(pe, x); return { ...s.atom, args: s.atom.args.map(a => a === s.y ? x : a) } }
+    if (hv) {
+      if (hv.termType !== 'Literal') throw new Unsupported('a value restriction to an individual (a nominal)')
+      const s = stepOf(pe, x)
+      return { t: 'exists', vars: [s.y], body: and([s.atom, { t: 'vcmp', op: '≈', left: s.y, right: constOf(hv) }]) }
+    }
+    const plainStep = (s, c) => { if (s.vars && c && !(named(c) && (c.value === `${OWL}Thing` || reifiedFacts.get(c.value)?.id === s.atom.factId))) throw new Unsupported('a qualified restriction on a role of a fact type that is not objectified'); return s }
+    if (svf) { const s = plainStep(stepOf(pe, x), svf); if (s.vars) return { t: 'exists', vars: s.vars, body: s.atom }; return { t: 'exists', vars: [s.y], body: and([s.atom, filler(s.y, s.data, svf)]) } }
+    if (avf) { const s = stepOf(pe, x); const f = filler(s.y, s.data, avf); return f.t === 'true' ? { t: 'true' } : { t: 'forall', vars: [s.y], body: { t: 'implies', left: s.atom, right: f } } }
+    for (const [k, op] of [['minCardinality', '≥'], ['minQualifiedCardinality', '≥'], ['maxCardinality', '≤'], ['maxQualifiedCardinality', '≤'], ['cardinality', '='], ['qualifiedCardinality', '=']]) {
+      const n = g.value(e, OWL + k)
+      if (n == null) continue
+      const s = stepOf(pe, x)
+      if (s.vars) {
+        if (op === '≥' && Number(n) === 1 && !g.object(e, `${OWL}onClass`)) return { t: 'exists', vars: s.vars, body: s.atom }
+        throw new Unsupported('a cardinality restriction on a role of a fact type that is not objectified')
+      }
+      const body = and([s.atom, filler(s.y, s.data, g.object(e, `${OWL}onClass`) ?? g.object(e, `${OWL}onDataRange`))])
+      const num = Number(n)
+      if (op === '≥' && num <= 0) return { t: 'true' }
+      if (op === '≥' && num === 1) return { t: 'exists', vars: [s.y], body }
+      if (op === '≤' && num === 0) return { t: 'not', arg: { t: 'exists', vars: [s.y], body } }
+      return { t: 'count', op, n: num, vars: [s.y], body }
+    }
+    throw new Unsupported('a restriction')
+  }
+  // the type a class expression's instances belong to (for a GCI)
+  function typeOfExpr(e) {
+    if (named(e)) return typeOfKey.get(find(e.value)) ?? null
+    const io = g.object(e, `${OWL}intersectionOf`) ?? g.object(e, `${OWL}unionOf`)
+    if (io) { for (const m of g.list(io)) { const t = typeOfExpr(m); if (t) return t } return null }
+    const co = g.object(e, `${OWL}complementOf`)
+    if (co) return null
+    const pe = g.object(e, `${OWL}onProperty`)
+    const rr = pe && roleOfExpr(pe)
+    if (!rr) return null
+    if (rr.reifiedFact) return rr.inv ? rr.reifiedFact.roles[rr.i].objectTypeId : rr.reifiedFact.id
+    return rr.f.roles[rr.x].objectTypeId
+  }
+
+  // ── reading class axioms as constraints ───────────────────────────────────
+  let nCon = 0
+  const addFormula = (formula, what) => {
+    try {
+      const c = constraintOfFormula(formula, { typeById, subtypes })
+      constraints.push({ id: uid(`c_${++nCon}`), kind: 'constraint', ...c })
+    } catch (err) { warn(`${what} could not be read as a constraint (${err.message}); it is left out.`) }
+  }
+  // ∀x:C φ about one role of a fact type that C plays: mandatory, uniqueness,
+  // frequency; else a constraint from the formula
+  const atomOf = (n) => { while (n?.t === 'exists') n = n.body; return n?.t === 'fact' ? n : null }
+  function classAxiom(x, body, what) {
+    const parts = body.t === 'and' ? body.args : [body]
+    for (const part of parts) {
+      if (part.t === 'true') continue
+      // a role of any arity, its other roles under ∃: mandatory
+      if (part.t === 'exists' && part.body.t === 'fact' && part.body.args.filter(a => a === x).length === 1
+        && part.body.args.every(a => a === x || part.vars.includes(a)) && part.vars.length === part.body.args.length - 1) {
+        const f = facts.find(ft => ft.id === part.body.factId), i = part.body.args.indexOf(x)
+        if (f && f.roles[i].objectTypeId === x.typeId) { f.roles[i].mandatory = true; continue }
+      }
+      if (part.t === 'exists' && part.vars.length === 1 || part.t === 'count') {
+        const atom = part.t === 'count' && part.body.t === 'fact' ? part.body : part.t === 'exists' && part.body.t === 'fact' ? part.body : null
+        const f = atom && facts.find(ft => ft.id === atom.factId)
+        const i = atom ? atom.args.indexOf(x) : -1
+        if (f && f.roles.length === 2 && i >= 0 && f.roles[i].objectTypeId === x.typeId && atom.args[1 - i] === part.vars[0]) {
+          const r = f.roles[i]
+          const uc = () => { if (!f.uniqueness.some(u => u.roles.length === 1 && u.roles[0] === i)) f.uniqueness.push({ id: `${f.id}_uc${i + 1}`, roles: [i] }) }
+          const fr = (range) => f.internalFrequency.push({ id: uid(`${f.id}_fr`), roles: [i], range: [range] })
+          if (part.t === 'exists') { r.mandatory = true; continue }
+          if (part.op === '≤' && part.n === 1) { uc(); continue }
+          if (part.op === '=' && part.n === 1) { r.mandatory = true; uc(); continue }
+          if (part.op === '≤') { fr({ type: 'upper', upper: String(part.n) }); continue }
+          if (part.op === '≥') { r.mandatory = true; fr({ type: 'lower', lower: String(part.n) }); continue }
+          if (part.op === '=') { r.mandatory = true; fr({ type: 'single', value: String(part.n) }); continue }
+        }
+      }
+      addFormula({ t: 'forall', vars: [x], body: part }, what)
+    }
+  }
+  const supersNamed = (c) => g.objects(DataFactory.namedNode(c), SUB).filter(named).map(t => t.value)
+  for (const q of quads) {
+    const p = q.predicate.value
+    try {
+      if (p === SUB && !(named(q.subject) && named(q.object))) {
+        if (named(q.subject) && reified.has(q.subject.value)) continue   // the reified class's own restrictions
+        const t = named(q.subject) ? typeOfKey.get(find(q.subject.value)) : typeOfExpr(q.subject)
+        if (!t) throw new Unsupported('a subclass axiom about no type of this ontology')
+        const x = { typeId: t }
+        const right = phi(q.object, x)
+        if (named(q.subject)) classAxiom(x, right, `SubClassOf(${local(q.subject.value)}, …)`)
+        else addFormula({ t: 'forall', vars: [x], body: { t: 'implies', left: phi(q.subject, x), right } }, 'A general class axiom')
+      } else if (p === `${OWL}equivalentClass` && named(q.subject) && !named(q.object)) {
+        const c = find(q.subject.value), t = typeOfKey.get(c)
+        if (!t) continue
+        const ot = otById.get(t)
+        const x = { typeId: t }
+        const io = g.object(q.object, `${OWL}intersectionOf`)
+        const rest = io ? g.list(io).filter(m => !named(m)) : [q.object]
+        if (!subtypes.some(st => st.subId === t)) {
+          const sup = typeOfExpr(rest[0])
+          if (!sup || sup === t) { addFormula({ t: 'forall', vars: [x], body: phi(q.object, x) }, `EquivalentClasses(${local(c)}, …)`); continue }
+          subtypes.push({ id: uid(`st_${t}_${sup}`), kind: 'subtype', subId: t, superId: sup, inheritsPreferredIdentifier: true })
+        }
+        // the rule ranges over the supertype
+        const sx = { typeId: subtypes.find(st => st.subId === t).superId }
+        ot.derivation = 'derived'
+        ot.derivationRule = formulaToRule(and(rest.map(m => phi(m, sx))), [[sx, 'subject']])
+        note(`${ot.name} is defined by a class expression: a fully derived subtype.`)
+      } else if (p === `${OWL}disjointWith` || (p === `${OWL}members` && g.has(q.subject, TYPE, `${OWL}AllDisjointClasses`)) || p === `${OWL}disjointUnionOf`) {
+        const ms = p === `${OWL}disjointWith` ? [q.subject, q.object] : g.list(q.object)
+        if (!ms.every(named)) { leaveOut('disjointness of class expressions'); continue }
+        const ts = ms.map(m => typeOfKey.get(find(m.value))).filter(Boolean)
+        const sup = p === `${OWL}disjointUnionOf` ? typeOfKey.get(find(q.subject.value)) : commonSuper(ts)
+        if (!sup) continue   // roots: disjoint in FreeFBM anyway
+        const x = { typeId: sup }
+        const at = (t) => ({ t: 'type', typeId: t, arg: x })
+        const pairs = []
+        for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) pairs.push({ t: 'not', arg: { t: 'and', args: [at(ts[i]), at(ts[j])] } })
+        if (p === `${OWL}disjointUnionOf`) addFormula({ t: 'forall', vars: [x], body: { t: 'and', args: [{ t: 'or', args: ts.map(at) }, ...pairs] } }, `DisjointUnion(${local(q.subject.value)}, …)`)
+        else if (ts.length === 2) addFormula({ t: 'forall', vars: [x], body: pairs[0] }, 'DisjointClasses')
+        else addFormula({ t: 'forall', vars: [x], body: { t: 'and', args: pairs } }, 'DisjointClasses')
+      }
+    } catch (err) {
+      if (!(err instanceof Unsupported)) throw err
+      leaveOut(err.message)
+    }
+  }
+  function commonSuper(ts) {
+    const keys = ts.map(t => [...typeOfKey].find(([, v]) => v === t)?.[0]).filter(Boolean)
+    if (keys.length !== ts.length) return null
+    const strict = keys.map(k => new Set([...ancOf(k)].filter(a => a !== k)))
+    let common = [...strict[0]].filter(a => strict.every(s => s.has(a)))
+    const lc = common.find(a => common.every(b => below(a, b)))
+    return lc ? typeOfKey.get(lc) : null
+  }
+  // complex domains and ranges: ∀x∀y (p(x, y) → φ(x))
+  for (const [rep, end, e] of complexEnds) {
+    try {
+      const f = factOfProp.get(rep)
+      const x = { typeId: f.roles[0].objectTypeId }, y = { typeId: f.roles[1].objectTypeId }
+      const z = end === 0 ? x : y
+      addFormula({ t: 'forall', vars: [x, y], body: { t: 'implies', left: { t: 'fact', factId: f.id, args: [x, y] }, right: phi(e, z) } }, `The ${end === 0 ? 'domain' : 'range'} of ${local(rep)}`)
+    } catch (err) { if (!(err instanceof Unsupported)) throw err; leaveOut(err.message) }
+  }
+
+  // ── property axioms ────────────────────────────────────────────────────────
+  const ring = new Map()   // fact id → ring types
+  const semi = new Map()   // fact id → [formula parts of its rule, built from x, y]
+  for (const q of quads) {
+    if (!named(q.subject) || !propRep.has(q.subject.value) || keyProps.has(q.subject.value)) continue
+    const rr = roleOfExpr(q.subject)
+    if (!rr?.f) continue
+    const { f, x: xi, y: yi } = rr
+    const p = q.predicate.value, o = q.object.value
+    const uc = (i) => { if (!f.uniqueness.some(u => u.roles.length === 1 && u.roles[0] === i)) f.uniqueness.push({ id: `${f.id}_uc${i + 1}`, roles: [i] }) }
+    if (p === TYPE && o === `${OWL}FunctionalProperty`) uc(xi)
+    else if (p === TYPE && o === `${OWL}InverseFunctionalProperty`) uc(yi)
+    else if (p === TYPE && ['SymmetricProperty', 'AsymmetricProperty', 'IrreflexiveProperty', 'ReflexiveProperty', 'TransitiveProperty'].some(k => o === OWL + k)) {
+      const kind = { SymmetricProperty: 'symmetric', AsymmetricProperty: 'asymmetric', IrreflexiveProperty: 'irreflexive', ReflexiveProperty: 'reflexive', TransitiveProperty: 'transitive' }[local(o)]
+      if (kind === 'transitive') { (semi.get(f.id) ?? semi.set(f.id, []).get(f.id)).push({ kind: 'transitive', f }); continue }
+      if (kind === 'reflexive') note(`${local(q.subject.value)} is reflexive: read as a reflexive ring constraint (whoever plays it is related to itself).`)
+      ring.set(f.id, [...(ring.get(f.id) ?? []), kind])
+    } else if (p === `${RDFS}subPropertyOf` && named(q.object)) {
+      const sup = roleOfExpr(q.object)
+      if (!sup?.f) continue
+      ;(semi.get(sup.f.id) ?? semi.set(sup.f.id, []).get(sup.f.id)).push({ kind: 'sub', from: rr, to: sup })
+    } else if (p === `${OWL}propertyDisjointWith` && named(q.object)) {
+      const other = roleOfExpr(q.object)
+      if (!other?.f) continue
+      const a = { typeId: f.roles[xi].objectTypeId }, b = { typeId: f.roles[yi].objectTypeId }
+      const atom = (r) => { const args = []; args[r.x] = a; args[r.y] = b; return { t: 'fact', factId: r.f.id, args } }
+      addFormula({ t: 'forall', vars: [a, b], body: { t: 'not', arg: { t: 'and', args: [atom(rr), atom(other)] } } }, 'DisjointObjectProperties')
+    } else if (p === `${OWL}propertyChainAxiom`) {
+      const chain = g.list(q.object).map(roleOfExpr)
+      if (chain.some(c => !c?.f)) { leaveOut('a property chain through role properties'); continue }
+      ;(semi.get(f.id) ?? semi.set(f.id, []).get(f.id)).push({ kind: 'chain', chain, to: rr })
+    }
+  }
+  for (const q of quads) {
+    if (q.predicate.value !== `${OWL}members` || !g.has(q.subject, TYPE, `${OWL}AllDisjointProperties`)) continue
+    const rs = g.list(q.object).map(roleOfExpr)
+    if (rs.some(r => !r?.f)) continue
+    const a = { typeId: rs[0].f.roles[rs[0].x].objectTypeId }, b = { typeId: rs[0].f.roles[rs[0].y].objectTypeId }
+    const atom = (r) => { const args = []; args[r.x] = a; args[r.y] = b; return { t: 'fact', factId: r.f.id, args } }
+    const pairs = []
+    for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) pairs.push({ t: 'not', arg: { t: 'and', args: [atom(rs[i]), atom(rs[j])] } })
+    addFormula({ t: 'forall', vars: [a, b], body: { t: 'and', args: pairs } }, 'AllDisjointProperties')
+  }
+  for (const [fid, types] of ring) {
+    const f = facts.find(x => x.id === fid)
+    constraints.push({ id: uid(`ring_${fid}`), kind: 'constraint', constraintType: 'ring', sequences: [[0, 1].map(i => ({ kind: 'role', factId: fid, roleIndex: i }))],
+      ringTypes: [...new Set(types)], frequency: null, exhaustive: true, exclusive: false, subtypeIds: [] })
+    if (f.roles[0].objectTypeId !== f.roles[1].objectTypeId) warn(`The ring constraint on ${f.readingParts?.[1] ?? fid} joins roles of different types.`)
+  }
+  // semi-derived fact types: the stored facts and those the rule gives
+  for (const [fid, srcs] of semi) {
+    const f = facts.find(x => x.id === fid)
+    const x = { typeId: f.roles[0].objectTypeId }, y = { typeId: f.roles[1].objectTypeId }
+    const atom = (r, a, b) => { const args = []; args[r.x] = a; args[r.y] = b; return { t: 'fact', factId: r.f.id, args } }
+    const own = { f, x: 0, y: 1 }
+    const parts = []
+    for (const s of srcs) {
+      // a: the value at the derived fact type's first role, b: at its second
+      const [a, b] = s.to && s.to.x === 1 ? [y, x] : [x, y]
+      if (s.kind === 'transitive') { const z = { typeId: x.typeId }; parts.push({ t: 'exists', vars: [z], body: { t: 'and', args: [atom(own, x, z), atom(own, z, y)] } }) }
+      else if (s.kind === 'sub') parts.push(atom(s.from, a, b))
+      else {
+        const zs = s.chain.slice(0, -1).map(c => ({ typeId: c.f.roles[c.y].objectTypeId }))
+        const nodes = [a, ...zs, b]
+        parts.push({ t: 'exists', vars: zs, body: and(s.chain.map((c, i) => atom(c, nodes[i], nodes[i + 1]))) })
+      }
+    }
+    f.derivation = 'semiDerived'
+    f.derivationRule = { extraVars: [], terms: {}, body: formulaToRule(parts.length === 1 ? parts[0] : { t: 'or', args: parts }, [[x, `role:${f.roles[0].id}`], [y, `role:${f.roles[1].id}`]]) }
+    note(`${f.readingParts?.[1] ?? fid} gets facts from ${srcs.map(s => s.kind === 'transitive' ? 'its transitivity' : s.kind === 'sub' ? 'a sub-property' : 'a property chain').join(', ')}: a semi-derived fact type.`)
+  }
+
+  // ── keys and identification ───────────────────────────────────────────────
+  const iriRef = []   // [type id, fact id] of reference modes "has IRI"
+  const mandatoryOn = (f, i) => f.roles[i].mandatory
+  const uniqueOn = (f, i) => f.uniqueness.some(u => u.roles.length === 1 && u.roles[0] === i)
+  const keyed = new Set()
+  for (const q of quads) {
+    if (q.predicate.value !== `${OWL}hasKey` || !named(q.subject) || reified.has(q.subject.value)) continue
+    const t = typeOfKey.get(find(q.subject.value))
+    if (!t || !otById.has(t)) continue
+    const parts = g.list(q.object).map(e => { const r = roleOfExpr(e); return r?.f ? { f: r.f, x: r.x, y: r.y } : null })
+    if (parts.some(pt => !pt)) { leaveOut('a key over role properties'); continue }
+    const root = !subtypes.some(st => st.subId === t)
+    const preferred = root && !keyed.has(t) && parts.every(pt => pt.f.roles[pt.x].objectTypeId === t && mandatoryOn(pt.f, pt.x) && uniqueOn(pt.f, pt.x))
+    if (parts.length === 1) {
+      const { f, x, y } = parts[0]
+      if (!uniqueOn(f, y)) f.uniqueness.push({ id: `${f.id}_uc${y + 1}`, roles: [y] })
+      if (preferred) {
+        f.preferredUniqueness.push([y])
+        // the reference mode's uniqueness and mandatory role on the entity's side are implied
+        f.uniqueness = f.uniqueness.filter(u => !(u.roles.length === 1 && u.roles[0] === x))
+        f.roles[x].mandatory = false
+        keyed.add(t)
+      }
+    } else {
+      constraints.push({ id: uid(`key_${t}`), kind: 'constraint', constraintType: 'uniqueness', sequences: [parts.map(pt => ({ kind: 'role', factId: pt.f.id, roleIndex: pt.y }))],
+        targetObjectTypeId: t, ...(preferred ? { isPreferredIdentifier: true } : {}), frequency: null, exhaustive: true, exclusive: false, subtypeIds: [] })
+      if (preferred) keyed.add(t)
+    }
+  }
+  for (const ot of objectTypes) {
+    if (ot.kind !== 'entity' || keyed.has(ot.id) || subtypes.some(st => st.subId === ot.id)) continue
+    const vtName = freshName(`${ot.name}IRI`)
+    const vt = { id: uid(`vt_${ot.name}IRI`), kind: 'value', name: vtName, datatypeAssignment: { profileId: 'xmlschema', datatypeId: 'xs:anyURI', params: {} } }
+    objectTypes.push(vt)
+    const f = newFact(uid(`f_${ot.name}_IRI`), [ot.id, vt.id])
+    f.readingParts = ['', 'has', '']
+    f.alternativeReadings = [{ roleOrder: [1, 0], parts: ['', 'refers to', ''] }]
+    f.uniqueness = [{ id: `${f.id}_uc2`, roles: [1] }]
+    f.preferredUniqueness = [[1]]
+    ot.refModeName = 'IRI'
+    facts.push(f)
+    iriRef.push([ot.id, f.id])
+  }
+  if (iriRef.length) note(`${iriRef.length} entity type${iriRef.length === 1 ? ' has' : 's have'} no key of functional, mandatory properties: ${iriRef.length === 1 ? 'it is' : 'they are'} referred to by IRI (${iriRef.map(([t]) => otById.get(t)?.name).join(', ')}).`)
+  // a stored fact type with no uniqueness constraint has the spanning one
+  for (const f of facts) if (f.roles.length > 1 && !f.uniqueness.length) f.uniqueness.push({ id: `${f.id}_uc${f.roles.map((_, i) => i + 1).join('')}`, roles: f.roles.map((_, i) => i) })
+
+  // ── annotation properties: custom properties ──────────────────────────────
+  const propertyDefinitions = []
+  {
+    const elementOf = (iri) => {
+      const id = classSet.has(iri) ? typeOfKey.get(find(iri)) : vtOfDatatype.get(iri) ?? (propRep.has(iri) ? factOfProp.get(repOf(iri).rep)?.id : null)
+      return id ? objectTypes.find(o => o.id === id) ?? facts.find(f => f.id === id) : null
+    }
+    const usedAnn = new Set(quads.filter(q => !builtin(q.predicate.value) && annProps.has(q.predicate.value)).map(q => q.predicate.value))
+    for (const a of usedAnn) {
+      const node = DataFactory.namedNode(a)
+      const def = { id: uid(`prop_${local(a)}`), name: labelOf(node) ?? local(a), category: '', description: g.value(node, `${RDFS}comment`) ?? '', type: 'string', options: [], default: '',
+        appliesTo: ['entity', 'value', 'fact', 'role', 'subtype', 'constraint', 'group', 'note'] }
+      let n = 0
+      for (const q of quads) {
+        if (q.predicate.value !== a || q.object.termType !== 'Literal') continue
+        const el = elementOf(q.subject.value)
+        if (!el || el.properties?.[def.id] != null) continue
+        el.properties = { ...(el.properties ?? {}), [def.id]: q.object.value }
+        n++
+      }
+      if (n) propertyDefinitions.push(def)
+    }
+    if (propertyDefinitions.length) note(`${propertyDefinitions.length} annotation propert${propertyDefinitions.length === 1 ? 'y is a custom property' : 'ies are custom properties'}: ${propertyDefinitions.map(d => d.name).join(', ')}.`)
+  }
+
+  // ── individual axioms and what is left out ────────────────────────────────
+  for (const q of quads) {
+    const p = q.predicate.value
+    if (p === `${OWL}sameAs`) leaveOut('SameIndividual')
+    else if (p === `${OWL}differentFrom` || (p === TYPE && q.object.value === `${OWL}AllDifferent`)) leaveOut('DifferentIndividuals')
+    else if (p === TYPE && q.object.value === `${OWL}NegativePropertyAssertion`) leaveOut('a negative property assertion')
+  }
+  for (const [what, n] of left) warn(`Left out: ${what}${n > 1 ? ` (${n} times)` : ''}.`)
+  note(`Imported ${objectTypes.length} object types, ${facts.length} fact types, ${subtypes.length} subtype links and ${constraints.length} external constraints from a plain OWL ontology.`)
+  note('The ORM2 schema is a closed, finite reading of the ontology: what it does not say is read as not holding.')
+
+  // how the ontology's IRIs map to the schema, for the individuals
+  const plain = {
+    classes: [...classSet].filter(c => typeOfKey.has(find(c))).map(c => [c, typeOfKey.get(find(c))]),
+    props: [...propRep.keys()].filter(p => !keyProps.has(p) && factOfProp.has(repOf(p).rep)).map(p => [p, factOfProp.get(repOf(p).rep).id, repOf(p).rev]),
+    roleProps: [...reified].flatMap(([c, ps]) => ps.map((p, i) => [p, reifiedFacts.get(c).id, i])),
+    reifiedClasses: [...reified].map(([c]) => [c, reifiedFacts.get(c).id]),
+    iriRef,
+  }
+  const model = {
+    version: 2,
+    schema: {
+      language: lang,
+      schemas: [{ id: 'schema_owl', name, profile: 'orm2' }],
+      objectTypes, factTypes: facts, subtypes, externalConstraints: constraints,
+      ...(propertyDefinitions.length && { propertyDefinitions }),
+    },
+  }
+  return { data: model, log, name, plain }
+}
+
+// The sample population of a plain ontology's individuals, for a schema
+// importPlainOwl made (already in the store): the individuals' triples are
+// rewritten in the names the export gives the schema, with the types RDFS
+// entails (superclasses, domains and ranges) and the IRI of each individual
+// referred to by IRI, and read by readPopulationGraph.
+export function plainDataPopulation(state, schemaId, quads, plain, name) {
+  const { graphContext: ctx } = exportOwl(state, { schemaId, name })
+  const full = (t) => t == null ? null : t.startsWith(':') ? ctx.base + t.slice(1) : t.replace(/^<|>$/g, '')
+  const { namedNode, literal, quad } = DataFactory
+  const classes = new Map(plain.classes), props = new Map(plain.props.map(([p, f, rev]) => [p, { f, rev }]))
+  const roleProps = new Map(plain.roleProps.map(([p, f, i]) => [p, { f, i }])), reifiedCls = new Map(plain.reifiedClasses)
+  const supers = (t) => ctx.allSubtypes.filter(st => st.subId === t).map(st => st.superId)
+  const typesOf = new Map()   // node key → { node, types: Set, stated: Set }
+  const nodeKey = (n) => `${n.termType}:${n.value}`
+  const addType = (node, t, stated = false) => {
+    if (!t || node.termType === 'Literal' || ctx.otById.get(t)?.kind === 'value') return
+    const k = nodeKey(node)
+    if (!typesOf.has(k)) typesOf.set(k, { node, types: new Set(), stated: new Set() })
+    const e = typesOf.get(k)
+    if (stated) e.stated.add(t)
+    if (e.types.has(t)) return
+    e.types.add(t)
+    for (const s of supers(t)) addType(node, s)
+  }
+  const out = []
+  for (const q of quads) {
+    const p = q.predicate.value
+    if (p === `${RDF}type` && classes.has(q.object.value)) { addType(q.subject, classes.get(q.object.value), true); continue }
+    if (p === `${RDF}type` && reifiedCls.has(q.object.value)) { addType(q.subject, reifiedCls.get(q.object.value), true); continue }
+    if (props.has(p)) {
+      const { f, rev } = props.get(p)
+      const fi = ctx.info.get(f)
+      if (fi?.mode !== 'property') continue
+      const [a, b] = rev ? [q.object, q.subject] : [q.subject, q.object]   // a plays role 0, b role 1
+      const s = fi.subj === 0 ? a : b, o = fi.subj === 0 ? b : a
+      out.push(quad(s, namedNode(full(fi.p)), o))
+      addType(a, fi.f.roles[0].objectTypeId); addType(b, fi.f.roles[1].objectTypeId)
+    } else if (roleProps.has(p)) {
+      const { f, i } = roleProps.get(p)
+      const fi = ctx.info.get(f)
+      if (fi?.mode !== 'reified') continue
+      out.push(quad(q.subject, namedNode(full(fi.rho[i])), q.object))
+      addType(q.subject, f, false)
+      addType(q.object, fi.f.roles[i].objectTypeId)
+    }
+  }
+  let entailed = 0
+  const iriFact = new Map(plain.iriRef)
+  for (const { node, types, stated } of typesOf.values()) {
+    for (const t of types) {
+      const fi = ctx.info.get(t)
+      out.push(quad(node, namedNode(`${'http://www.w3.org/1999/02/22-rdf-syntax-ns#'}type`), namedNode(full(fi?.mode === 'reified' ? fi.cls : ctx.iriOf.get(t)))))
+      if (!stated.has(t)) entailed++
+      if (iriFact.has(t) && node.termType === 'NamedNode') {
+        const rf = ctx.info.get(iriFact.get(t))
+        out.push(quad(node, namedNode(full(rf.p)), literal(node.value, namedNode('http://www.w3.org/2001/XMLSchema#anyURI'))))
+      }
+    }
+  }
+  const pop = readPopulationGraph(ctx, out)
+  if (entailed) pop.notes.unshift(`${entailed} type${entailed === 1 ? '' : 's'} of individuals added as RDFS entails them (superclasses, domains and ranges).`)
+  pop.individuals = typesOf.size
+  return pop
+}
+
+// The facts of semi-derived fact types that their rules give and the
+// individuals do not state (OWL entails them: sub-properties, chains,
+// transitivity), added to the population until nothing new follows.
+// Returns { factPopulations, added }.
+export function withEntailedFacts(state) {
+  const semi = (state.facts ?? []).filter(f => f.derivation === 'semiDerived' && f.derivationRule)
+  let factPopulations = { ...(state.factPopulations ?? {}) }
+  let added = 0
+  for (let round = 0; round < 20 && semi.length; round++) {
+    const ev = makePopulationEvaluator({ ...state, factPopulations })
+    let more = 0
+    for (const f of semi) {
+      const r = ev.derivedFact(f.id)
+      if (r.error) continue
+      const stored = ev.storedTuples(f)
+      const extra = r.tuples.filter(t => !stored.keys.has(JSON.stringify(t.map(ev.keyOf))))
+      if (!extra.length) continue
+      factPopulations = { ...factPopulations, [f.id]: [...(factPopulations[f.id] ?? []), ...extra] }
+      more += extra.length
+    }
+    added += more
+    if (!more) break
+  }
+  return { factPopulations, added }
+}

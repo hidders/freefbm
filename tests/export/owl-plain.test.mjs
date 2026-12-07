@@ -1,0 +1,62 @@
+// Import of plain OWL ontologies (src/import/owlPlain.js): node --test tests/export/*.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { importOwl } from '../../src/import/owl.js'
+
+const fixture = fs.readFileSync(new URL('./fixtures/university-plain.ttl', import.meta.url), 'utf8')
+const { data, log, plain } = importOwl({ ontology: fixture })
+const s = data.schema
+const ot = (name) => s.objectTypes.find(o => o.name === name)
+const fact = (reading, player) => s.factTypes.find(f => f.readingParts?.[1] === reading && (!player || f.roles[0].objectTypeId === ot(player)?.id))
+const sup = (sub) => s.subtypes.filter(st => st.subId === ot(sub).id).map(st => s.objectTypes.find(o => o.id === st.superId).name)
+const logged = (re) => log.some(e => re.test(e.text))
+
+test('plain ontology: read at face value, with a note saying so', () => {
+  assert.ok(plain)
+  assert.ok(logged(/closed, finite reading/))
+})
+
+test('classes and hierarchy: subtype links, transitively reduced; a union below the common superclass', () => {
+  assert.deepEqual(sup('Professor'), ['Staff member'])
+  assert.deepEqual(sup('Student'), ['StaffOrStudent'])
+  assert.deepEqual(sup('StaffOrStudent'), ['Person'])
+  assert.equal(ot('Person').definition, 'Someone the university knows.')
+  assert.equal(ot('Person').lexicon.nl.name, 'Persoon')
+})
+
+test('properties: readings, value types named after data properties, inverses as one fact type', () => {
+  const teaches = fact('teaches')
+  assert.ok(teaches)
+  assert.deepEqual(teaches.alternativeReadings, [{ roleOrder: [1, 0], parts: ['', 'is taught by', ''] }])
+  assert.ok(ot('Name') && ot('Name').kind === 'value')
+  assert.equal(ot('Name').datatypeAssignment.datatypeId, 'xs:string')
+  assert.ok(fact('works in'))
+  assert.deepEqual(ot('Grade').valueRange.map(v => v.value), ['A', 'B', 'C', 'F'])
+})
+
+test('identification: keys of functional mandatory properties, else the IRI', () => {
+  const nr = s.factTypes.find(f => f.roles[1].objectTypeId === ot('PersonNr').id)
+  assert.deepEqual(nr.preferredUniqueness, [[1]])
+  assert.equal(ot('Department').refModeName, 'IRI')
+  const enrolKey = s.externalConstraints.find(c => c.isPreferredIdentifier && c.targetObjectTypeId === ot('Enrolment').id)
+  assert.equal(enrolKey.sequences[0].length, 2)
+})
+
+test('constraints: mandatory, uniqueness, frequency, rings, exclusion', () => {
+  const worksIn = fact('works in')
+  assert.ok(worksIn.roles[0].mandatory)
+  assert.ok(worksIn.uniqueness.some(u => u.roles.join() === '0'))
+  assert.deepEqual(fact('teaches').internalFrequency.map(f => [f.roles, f.range[0].upper]), [[[1], '3']])
+  assert.ok(s.externalConstraints.some(c => c.constraintType === 'ring' && c.ringTypes.includes('irreflexive')))
+  assert.ok(s.externalConstraints.some(c => c.constraintType === 'exclusion'))
+  assert.ok(s.externalConstraints.some(c => c.constraintType === 'formula'))   // headedBy only Professors
+  assert.ok(logged(/Left out: a value restriction to an individual/))
+})
+
+test('rules: defined classes are derived subtypes; chains, sub-properties and transitivity semi-derived', () => {
+  assert.equal(ot('Teacher').derivation, 'derived')
+  assert.equal(ot('Senior').derivation, 'derived')
+  assert.equal(fact('requires').derivation, 'semiDerived')
+  assert.equal(fact('is colleague of').derivation, 'semiDerived')
+})

@@ -1178,8 +1178,9 @@ Table~\ref{tab:vocab}:
   \item a class whose instances carry two or more functional, mandatory
     properties covered by one $\ax{HasKey}$, and that is the domain of no
     other property, is read as a reified fact type $R_f$; it is
-    objectified when it plays roles of its own (is the range of a property,
-    or the domain of another one);
+    objectified when it plays roles of its own (is the range of a
+    property); with properties of its own besides the key it is an entity
+    type whose preferred identifier is the key;
   \item an object property becomes a binary fact type, a data property a
     binary fact type with a value type; $\ax{InverseObjectProperties}(p\
     q)$ makes $p$ and $q$ one fact type with two readings;
@@ -1208,7 +1209,9 @@ among the individuals; when there are none, or their
 only common superclass is \iri{owl:Thing}, it is a new entity type
 \emph{Thing}, the root of every type that has no named superclass, with
 a log entry. A union class expression as domain gets a new supertype of
-its members, also logged. Ranges likewise.
+its members, placed below their least common superclass, also logged
+(members under different root types can share no supertype in \FBM; the
+first member is used then, with a warning). Ranges likewise.
 
 \paragraph{Missing keys.} A class without an inherited or declared
 $\ax{HasKey}$ has no reference scheme. The import proposes one in this
@@ -1326,6 +1329,52 @@ inference, or on unnamed individuals (``every person has a mother'', with
 no mother named), the population breaks a constraint, which population
 validation reports as usual. That is the closed reading working as
 intended, and the import log's notice explains it.
+
+\subsection{Plain ontologies in FreeFBM}
+\label{sec:plainimport}
+
+FreeFBM reads an ontology that carries none of the export's
+\texttt{ffbm:} annotations as above (\texttt{src/import/owlPlain.js}),
+with these choices and simplifications, all named in the import log:
+\begin{itemize}
+  \item readings are the property's label or local name with the players'
+    names taken off (``coordinates Course'' between Staff member and Course
+    reads ``coordinates''); a data property keeps its verb (\emph{hasName}
+    reads ``has'', its values the value type \emph{Name}, with the
+    domain's name in front when two properties would give one name); two
+    properties with one reading between the same players read their local
+    names;
+  \item every entity type is independent: an individual exists whatever
+    roles it plays, and OWL has no implicit participation;
+  \item a sub-property, a property chain and transitivity all make the
+    property they say something of semi-derived, its rule the disjunction
+    of the sub-properties, the chains and, for transitivity,
+    $\exists z\,(r(x, z) \wedge r(z, y))$, a positive self-reference whose
+    least fixpoint is the closure of the stored facts; the population then
+    gets the facts these rules give, which a semi-derived fact type must
+    store (logged); the per-axiom switch between constraint and rule is
+    not yet offered;
+  \item $\ax{ReflexiveProperty}$ is read as a reflexive ring constraint,
+    which is weaker (only those who play the property are related to
+    themselves);
+  \item disjointness of classes under one root is an exclusion constraint
+    on their least common superclass; of root classes it is FreeFBM's own
+    disjointness of root types and gives nothing;
+  \item annotation properties other than labels, comments and SKOS notes
+    and definitions become custom properties of the elements they annotate;
+  \item nominals, individual axioms (\iri{owl:sameAs},
+    \iri{owl:differentFrom}, negative assertions) and the restrictions on
+    role properties of a reified fact type that is not objectified other
+    than a mandatory role are left out and counted in the log; import notes
+    on the elements are not yet written.
+\end{itemize}
+\texttt{scripts/owl-plain-check.mjs} imports a plain ontology as the menu
+does and reports the schema, its constraints as sentences, schema errors
+and population problems; with \texttt{--strip} it first exports a
+FreeFBM schema and removes every \texttt{ffbm:} annotation, axiom
+annotation and the shapes, so that the export's image read as a plain
+ontology is tested. The sample (with its population) and ATOP read so
+without schema errors or population problems.
 
 \subsection{FreeFBM's own files}
 \label{sec:roundtrip}
