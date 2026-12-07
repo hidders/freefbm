@@ -696,6 +696,9 @@ export function borderPoint(ot, tx, ty) {
   return rectBorderPoint(ot.kind === 'fact' ? nestedFactBounds(ot) : entityBounds(ot), tx, ty)
 }
 
+// Most selected constraints drawn with the selection glow (see ConstraintNodes).
+const GLOW_LIMIT = 40
+
 export default function ConstraintNodes({ onDragStart, mousePos, onContextMenu, noteSubjectIds }) {
   const store = useOrmStoreIgnoring('pan', 'zoom')
   const { objectTypes, facts, constraints: visibleConstraints, subtypes, collapsedRefFacts, collapsedRefFactOccs } = useDiagramElements()
@@ -963,6 +966,15 @@ export default function ConstraintNodes({ onDragStart, mousePos, onContextMenu, 
 
   const isConnectTool      = store.tool === 'connectConstraint'
 
+  // The selection glow is an SVG filter over the constraint with its
+  // connectors, whose region grows with them: hundreds at once (Add all ready
+  // on Pizza, ⌘A) made the window stop drawing parts of itself. Past
+  // GLOW_LIMIT selected constraints each gets a plain ring instead.
+  const selectedCount = store.multiSelectedOccurrenceIds.length
+    ? visibleConstraints.filter(c => store.multiSelectedOccurrenceIds.includes(c.constraintOccurrenceId)).length
+    : (() => { const ids = new Set(store.multiSelectedIds); return visibleConstraints.filter(c => ids.has(c.id)).length })()
+  const glowSelected = selectedCount <= GLOW_LIMIT
+
   return (
     <g>
       {visibleConstraints.map(c => {
@@ -979,7 +991,7 @@ export default function ConstraintNodes({ onDragStart, mousePos, onContextMenu, 
         const color = (c.deontic ? cgs?.deontic : cgs?.constraint) ?? cgs?.outline
           ?? (c.deontic ? 'var(--col-deontic)' : CONSTRAINT_COLOR[c.constraintType] || 'var(--ink-3)')
         if (isFormulaConstraint(c)) return (
-          <FormulaBadge key={c.constraintOccurrenceId ?? c.id} c={c} color={color} isSelected={isSelected}
+          <FormulaBadge key={c.constraintOccurrenceId ?? c.id} c={c} color={color} isSelected={isSelected} glow={glowSelected}
             factMap={factMap} otMap={otMap} store={store} onDragStart={onDragStart} onContextMenu={onContextMenu}
             dim={noteSubjectIds != null && !noteSubjectIds.has(c.id)} />
         )
@@ -1195,8 +1207,12 @@ export default function ConstraintNodes({ onDragStart, mousePos, onContextMenu, 
               }
               return isConnectTool ? 'cell' : 'grab'
             })() }}
-            filter={isSelected ? 'url(#selectGlow)' : undefined}
+            filter={isSelected && glowSelected ? 'url(#selectGlow)' : undefined}
           >
+            {isSelected && !glowSelected && (
+              <circle cx={c.x} cy={c.y} r={r0 + 4} fill="none" stroke="var(--accent)" strokeWidth={2}
+                opacity={0.7} style={{ pointerEvents: 'none' }} />
+            )}
             {arcs}
             {subtypeArcs}
             {constructionArcs.length > 0 && (
@@ -1407,7 +1423,7 @@ export default function ConstraintNodes({ onDragStart, mousePos, onContextMenu, 
 // frequency) when it has a name to show; linked by dotted lines to the fact
 // types (the nearest role's box edge) and object types its formula names. Double-click opens
 // the formula in the rule editor.
-function FormulaBadge({ c, color, isSelected, factMap, otMap, store, onDragStart, onContextMenu, dim }) {
+function FormulaBadge({ c, color, isSelected, glow = true, factMap, otMap, store, onDragStart, onContextMenu, dim }) {
   const label = c.name ? `φ ${c.name}` : 'φ'
   const w = freqStadiumW(label), h = EXTERNAL_CONSTRAINT_R * 2
   const { facts, types } = formulaElements(c.rule)
@@ -1444,7 +1460,7 @@ function FormulaBadge({ c, color, isSelected, factMap, otMap, store, onDragStart
       onDoubleClick={(e) => { e.stopPropagation(); store.openRuleEditor({ formulaId: c.id }) }}
       onContextMenu={(e) => onContextMenu(c, e, c.constraintOccurrenceId ?? null)}
       style={{ cursor: 'grab' }}
-      filter={isSelected ? 'url(#selectGlow)' : undefined}>
+      filter={isSelected && glow ? 'url(#selectGlow)' : undefined}>
       {/* from the centre: the white pill drawn after them hides the inner part */}
       {links.map(l => <line key={l.key} x1={c.x} y1={c.y} x2={l.x} y2={l.y} stroke={color} strokeWidth={1.1} strokeDasharray="2 3" opacity={0.75} />)}
       <rect x={c.x - w / 2} y={c.y - h / 2} width={w} height={h} rx={h / 2} fill="#ffffff" stroke={color} strokeWidth={isSelected ? SHAPE_W + 1 : SHAPE_W} />
