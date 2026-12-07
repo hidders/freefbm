@@ -7,6 +7,8 @@
 \usepackage{array}
 \usepackage[dvipsnames]{xcolor}
 \usepackage[hidelinks]{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{calc}
 \renewcommand{\arraystretch}{1.2}
 \emergencystretch=3em
 
@@ -30,7 +32,7 @@
 
 \title{Namespaces in FBM schemas: a design note}
 \author{Jan Hidders}
-\date{December 2026 (draft, design only)}
+\date{December 2026 (draft, design only; revised 7 December: namespace colours and settings)}
 
 \begin{document}
 \maketitle
@@ -336,8 +338,8 @@ the scope is
         schema in view, or both schemas of a mapping;
   \item in a mapping rule, a view rule or a formula: the schemas it reads.
 \end{itemize}
-A namespace may also give its elements a colour (a tint, as mapping diagrams
-do per side, or an outline as groups do), as an option per diagram.
+A namespace may also give its elements a colour, which is often the lighter
+way to tell a few namespaces apart (Section~\ref{sec:colour}).
 
 Proposed forms:
 \begin{center}
@@ -357,6 +359,147 @@ The bracketed label in sentences follows the verbalisation's languages (the
 label is per language, like a type's name), and the existing ``(source)'' and
 ``(target)'' become the special case of a mapping whose two sides share a
 namespace.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Namespace colours and settings}\label{sec:colour}
+
+With two or three namespaces, as in the merger, a colour per namespace tells
+names apart at a glance, before any prefix is read. This section proposes
+where the colour is set, how it is drawn, and how it is turned off.
+
+\subsection*{Which channel}
+
+Colour on the diagram is already taken by several things, and a namespace
+colour must not be mistaken for any of them:
+\begin{itemize}
+  \item \emph{groups} recolour their members through NORMA's colour roles
+        (outline, fill, text, graphics, constraint, \ldots), and a model
+        imported from NORMA may use all of them;
+  \item the shapes themselves keep NORMA's colours (dark blue object types,
+        black role boxes, purple constraints);
+  \item FreeFBM's own cues: the selection (orange), problems (red), picking
+        tints while a constraint is built, and the side tints of mapping
+        diagrams.
+\end{itemize}
+Colouring the fill (background) or the name text (foreground) would compete
+with the groups' fill and text channels: an element in a group and a
+namespace could show only one of the two, and pale fills under 7~pt text, or
+coloured text itself, are hard to read. The proposal is therefore a channel
+of its own, a \emph{namespace tab}: a small rounded tag on the shape's top
+left corner, filled with the namespace's colour. It holds the prefix when the
+name is ambiguous on the diagram (Section~\ref{sec:display}) and is a plain
+swatch otherwise. Object types (rectangles and ellipses alike) and
+objectified fact types carry it at the corner of their outline, fact types at
+the left end of their row of role boxes, beside the uniqueness bars rather
+than over them. Groups and namespaces then show together: a group colours the
+shape, the tab says the namespace.
+
+For a diagram that uses no group fills, a pale fill in the namespace colour
+is offered as a second style, since it is the stronger cue on a large
+diagram; where a group gives a fill, the group's wins and the tab is drawn
+instead. The styles are \emph{Tab} (default), \emph{Fill} and \emph{Off}.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=1mm,y=1mm,font=\sffamily\scriptsize,
+  ot/.style={draw=blue!60!black,rounded corners=1.5mm,minimum width=20mm,minimum height=8mm,line width=0.6pt},
+  tab/.style={rounded corners=0.8mm,inner sep=0.9mm,font=\sffamily\scriptsize\bfseries,text=white}]
+  % A's customer and B's customer under the integration supertype
+  \node[ot] (ic) at (35,30) {\textbf{Customer}};
+  \node[ot] (ac) at (12,8) {\textbf{Customer}};
+  \node[ot] (bc) at (58,8) {\textbf{Customer}};
+  \node[tab,fill=gray!70,anchor=south west] at ($(ic.north west)+(0.5,-1.6)$) {i};
+  \node[tab,fill=cyan!60!blue,anchor=south west] at ($(ac.north west)+(0.5,-1.6)$) {a};
+  \node[tab,fill=teal!80!black,anchor=south west] at ($(bc.north west)+(0.5,-1.6)$) {b};
+  \draw[->,purple!70!black,line width=1.2pt] (ac.north) -- (ic.south west);
+  \draw[->,purple!70!black,line width=1.2pt] (bc.north) -- (ic.south east);
+  \node[draw=purple!70!black,circle,inner sep=0.8mm,line width=0.6pt] (eq) at (35,15) {$=$};
+  \draw[purple!70!black,dashed] (eq) -- (23,19.5);
+  \draw[purple!70!black,dashed] (eq) -- (47,19.5);
+  % legend
+  \node[draw=gray,fill=white,rounded corners=1mm,anchor=north west,align=left,inner sep=1.5mm] at (78,36)
+   {\textbf{Namespaces}\\[1mm]
+    \tikz\fill[cyan!60!blue,rounded corners=0.5mm] (0,0) rectangle (2.5mm,2mm); \ a\quad Company A\\
+    \tikz\fill[teal!80!black,rounded corners=0.5mm] (0,0) rectangle (2.5mm,2mm); \ b\quad Company B\\
+    \tikz\fill[gray!70,rounded corners=0.5mm] (0,0) rectangle (2.5mm,2mm); \ i\quad Integration};
+\end{tikzpicture}
+\caption{The merger's integrated schema with namespace tabs and the legend.
+Three names \emph{Customer} on one diagram, so each tab shows its prefix;
+the equality between the two subtype links says the two companies have the
+same customers.}
+\end{figure}
+
+\subsection*{The legend and the switch}
+
+\begin{itemize}
+  \item \textbf{Switch.} A \emph{Namespaces} button in the bar right of the
+        diagram tabs (beside Auto layout and Grow), pressed when colours are
+        shown, with a $\blacktriangledown$ for the style (Tab, Fill, Off) and
+        ``Mark the schema's own namespace too'' (off by default, so a schema
+        that mostly uses its own names marks only the others). Saved per
+        diagram (\code{diagram.namespaceColours}: style and markDefault).
+        It starts on for a diagram that shows names of two or more
+        namespaces, and off otherwise, so a file with one namespace looks as
+        it does now.
+  \item \textbf{Legend.} While the switch is on, a small panel in a corner
+        of the canvas (movable, like the minimap) lists the namespaces the
+        diagram shows: swatch, prefix and label. Hovering a row highlights
+        that namespace's elements and dims the rest; clicking it opens the
+        namespace's settings. The PDF export draws the legend too.
+\end{itemize}
+
+\subsection*{Elsewhere in the interface}
+
+\begin{itemize}
+  \item \textbf{Text panels.} In the Constraints tab, the rule editors and
+        the Mappings tab, a name of a marked namespace gets a thin underline
+        in its colour; the bracketed qualifier of Section~\ref{sec:display}
+        stays for names that are ambiguous, since a colour does not copy into
+        plain text and not every reader sees it.
+  \item \textbf{Browser and Inspector.} The Browser's namespace headings carry
+        the swatch. The Inspector of an element has a \emph{Namespace} row: a
+        select of the file's namespaces, each with its swatch, and
+        \emph{Edit namespace\ldots}, which opens the settings below.
+  \item \textbf{Mapping diagrams.} They tint each side. When the two sides
+        are in different namespaces (the usual case), the side tints are
+        drawn in the two namespace colours, so the two cues agree; when they
+        share one, the side tints stay as now.
+\end{itemize}
+
+\subsection*{The namespace settings}
+
+A \emph{Namespaces\ldots} dialog (Schema menu, the schema strip's
+\code{+} menu, the Inspector's \emph{Edit namespace\ldots}, a legend row)
+lists the file's namespaces on the left, and shows the chosen one's settings
+on the right:
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+field & content \\
+\midrule
+Prefix & short, unique in the file (\code{a}, \code{foaf}); used in qualified names \\
+Label & per language, like an element's name (``Company A'', ``Bedrijf A'') \\
+Colour & a swatch from the palette below, or any colour \\
+IRI & optional; filled in by an OWL or SHACL import, used by the OWL export \\
+Description & informal text, as an element's definition \\
+Source & read-only: made in FreeFBM, or imported (OWL/SHACL file and its prefix declaration, the SQL schema of a DDL script, a NORMA model), with the file name and date \\
+Used by & the schemas using it, how many elements each, and which have it as their default namespace \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+It also has \emph{New namespace}, \emph{Merge into\ldots} (moves the
+elements of one namespace into another, refused where that makes two names
+clash) and \emph{Delete} (only when nothing uses it). Changes are undoable.
+A namespace with no colour gets the next one of a small palette when it is
+made: colours that are easy to tell apart, also for colour-blind readers,
+leaving out FreeFBM's constraint purple, selection orange and problem red,
+for instance blue, sky blue, bluish green and yellow from the Okabe--Ito
+set, then grey; the user can change it. The colour is saved in the file. The
+OWL export writes it as an \code{ffbm:} annotation only, so it comes back on
+import, and the NORMA export could write a colour group per namespace so that
+NORMA shows the same colours.
 
 % ═════════════════════════════════════════════════════════════════════════════
 \section{OWL and RDF}\label{sec:owl}
@@ -458,6 +601,9 @@ namespace.
   \item \textbf{Display.} Qualified names where ambiguous, in diagrams,
         formulas, sentences and messages; the Inspector shows and sets an
         element's namespace; the Browser groups by namespace.
+  \item \textbf{Colours and settings.} The Namespaces\ldots\ dialog,
+        namespace tabs, the switch and the legend
+        (Section~\ref{sec:colour}); they can come with stage~2.
   \item \textbf{Twins.} The Namespaces validation category, and pairing by
         qualified name in same-model mappings and implicit correspondences.
   \item \textbf{OWL.} Namespaces as IRI prefixes in the export and import.
@@ -466,8 +612,8 @@ namespace.
   \item \textbf{Integration.} The ``Integrate schemas\ldots'' helper of
         open question~7.
 \end{enumerate}
-Stages 1--3 give the merger use case its vocabulary; stages 4--5 make the
-imports and exports keep it; stage~6 is where the analysis itself gets
+Stages 1--4 give the merger use case its vocabulary; stages 5--6 make the
+imports and exports keep it; stage~7 is where the analysis itself gets
 easier. The logic needs no change: a namespace qualifies the names of
 predicates and types, and \FBM's formulas already refer to elements, not
 to names.
