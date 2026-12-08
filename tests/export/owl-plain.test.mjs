@@ -110,3 +110,37 @@ ex:title a owl:DatatypeProperty ; rdfs:domain [ a owl:Class ; owl:unionOf (ex:Ca
   assert.deepEqual(supers('Asset'), ['Thing'])
   assert.deepEqual(supers('CatalogOrDataset'), ['Thing'])
 })
+
+test('a complex range said by a property, its inverse and its sub-properties is one constraint', () => {
+  const ttl = `
+@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix ex: <http://example.org/b#> .
+ex:A a owl:Class . ex:B a owl:Class . ex:C a owl:Class ; rdfs:subClassOf ex:B . ex:D a owl:Class ; rdfs:subClassOf ex:B .
+ex:dependsOn a owl:ObjectProperty ; rdfs:domain ex:A ;
+  rdfs:range [ a owl:Class ; owl:intersectionOf ( ex:B [ a owl:Class ; owl:complementOf ex:C ] ) ] .
+ex:hasDependent a owl:ObjectProperty ; owl:inverseOf ex:dependsOn ; rdfs:range ex:A ;
+  rdfs:domain [ a owl:Class ; owl:intersectionOf ( ex:B [ a owl:Class ; owl:complementOf ex:C ] ) ] .
+ex:p1 a owl:ObjectProperty ; rdfs:subPropertyOf ex:dependsOn .
+ex:p2 a owl:ObjectProperty ; rdfs:subPropertyOf ex:dependsOn .`
+  const { data, log } = importOwl({ ontology: ttl })
+  const keys = data.schema.externalConstraints.map(({ id, ...c }) => JSON.stringify(c))
+  assert.equal(keys.length, new Set(keys).size, 'no constraint twice')
+  const dep = data.schema.factTypes.find(f => f.readingParts?.[1]?.includes('depends on'))
+  assert.equal(data.schema.externalConstraints.filter(c => c.rule && JSON.stringify(c.rule).includes(dep.id)).length, 1)
+  assert.ok(log.some(e => /said more than once/.test(e.text)))
+})
+
+test('at most one value for the members of a subclass: a uniqueness constraint that keeps the subclass', () => {
+  const ttl = `
+@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> . @prefix ex: <http://example.org/w#> .
+ex:Wine a owl:Class . ex:Grape a owl:Class . ex:Gamay a owl:Class ; rdfs:subClassOf ex:Wine . ex:Merlot a owl:Class ; rdfs:subClassOf ex:Wine .
+ex:madeFrom a owl:ObjectProperty ; rdfs:domain ex:Wine ; rdfs:range ex:Grape .
+ex:Gamay rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:madeFrom ; owl:maxCardinality "1"^^xsd:nonNegativeInteger ] .
+ex:Merlot rdfs:subClassOf [ a owl:Restriction ; owl:onProperty ex:madeFrom ; owl:maxCardinality "1"^^xsd:nonNegativeInteger ] .`
+  const { data } = importOwl({ ontology: ttl })
+  const sc = data.schema
+  const id = (n) => sc.objectTypes.find(o => o.name === n).id
+  const made = sc.factTypes.find(f => f.roles[0].objectTypeId === id('Wine'))
+  assert.ok(!made.uniqueness.some(u => u.roles.length === 1 && u.roles[0] === 0), 'not every Wine')
+  const ucs = sc.externalConstraints.filter(c => c.constraintType === 'uniqueness')
+  assert.deepEqual(ucs.map(c => c.queries?.[0]?.free?.[0]?.typeId).sort(), [id('Gamay'), id('Merlot')].sort())
+})
