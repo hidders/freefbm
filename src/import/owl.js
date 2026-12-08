@@ -1075,7 +1075,7 @@ function ringRoles(formula) {
 
 // an external constraint from the shape of its formula
 export function constraintOfFormula(formula, opts) { return constraintOf(formula, opts) }
-function constraintOf(formula, { typeById, subtypes, kind }) {
+function constraintOf(formula, { typeById, subtypes, kind, playerOf = null }) {
   // a frequency of at most 1 reads as uniqueness: its shape's name tells them apart
   const asFrequency = (c) => kind === 'ExternalFrequency' && c.constraintType === 'uniqueness'
     ? { ...c, constraintType: 'frequency', frequency: [{ type: 'upper', upper: '1' }] } : c
@@ -1127,7 +1127,7 @@ function constraintOf(formula, { typeById, subtypes, kind }) {
     if (n?.t === 'count' && n.op === '≤' && n.n === 1 && vars.length) {
       const seq = vars.map(v => roleIn(n.body, v.id))
       const t = n.v ?? n.vars?.[0]
-      if (seq.every(Boolean) && t) return asFrequency({ ...base, constraintType: 'uniqueness', sequences: [seq], targetObjectTypeId: t.typeId, ...queriesOf([{ free: vars, body: n.body, target: t }], seq.map(s => [s])) })
+      if (seq.every(Boolean) && t) return asFrequency({ ...base, constraintType: 'uniqueness', sequences: [seq], targetObjectTypeId: t.typeId, ...queriesOf([{ free: vars, body: n.body, target: t }], seq.map(s => [s]), playerOf) })
     }
   }
   let gr = null
@@ -1137,7 +1137,7 @@ function constraintOf(formula, { typeById, subtypes, kind }) {
       ...(gr.operator ? { operator: gr.operator } : {}), ...(gr.frequency ? { frequency: gr.frequency } : {}),
       ...(gr.targetObjectTypeId ? { targetObjectTypeId: gr.targetObjectTypeId } : {}) }
     if (gr.constraintType === 'exclusiveOr') out.exclusive = true
-    const plain = (gr.queries ?? []).every((q, i) => plainQuery(q.body, gr.sequences[i]))
+    const plain = (gr.queries ?? []).every((q, i) => plainQuery(q.body, gr.sequences[i], q.free, playerOf))
     if (!plain) out.queries = gr.queries
     return asFrequency(out)
   }
@@ -1145,15 +1145,22 @@ function constraintOf(formula, { typeById, subtypes, kind }) {
 }
 
 // whether a sequence's query is the one FreeFBM infers: one fact atom of the
-// members' fact type (its other roles under ∃)
-function plainQuery(body, seq) {
+// members' fact type (its other roles under ∃), its free variables of the
+// types playing their roles (a variable of a subtype is a condition the
+// inferred query would drop: ∀x:Gamay ∃≤1 y madeFromGrape(x, y))
+function plainQuery(body, seq, free = [], playerOf = null) {
   let n = body
   while (n?.t === 'exists') n = n.body
   if (n?.t !== 'fact' || n.factId.includes('_il_')) return false
-  return seq.every(m => m.kind === 'role' && m.factId === n.factId)
+  if (!seq.every(m => m.kind === 'role' && m.factId === n.factId)) return false
+  if (playerOf) for (const v of free ?? []) {
+    const i = n.args.indexOf(v.id)
+    if (i >= 0 && v.typeId && playerOf(n.factId, i) && playerOf(n.factId, i) !== v.typeId) return false
+  }
+  return true
 }
-function queriesOf(qs, seqs) {
-  const plain = qs.every((q, i) => plainQuery(q.body, seqs[i].flat()))
+function queriesOf(qs, seqs, playerOf = null) {
+  const plain = qs.every((q, i) => plainQuery(q.body, seqs[i].flat(), q.free, playerOf))
   return plain ? {} : { queries: qs.map(q => ({ free: q.free.map(v => ({ id: v.id, typeId: v.typeId })), target: q.target ? { id: q.target.id, typeId: q.target.typeId } : null, body: q.body })) }
 }
 // the role where variable id occurs in a fact atom of a rule tree

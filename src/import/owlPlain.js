@@ -398,7 +398,10 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
 
   // the type at one end (0 subject, 1 object) of a property: stated, else
   // the super-property's, else the individuals', else Thing
+  // endOf runs again for a super-property's ends (once per sub-property), so
+  // each (property, end, expression) is kept once
   const complexEnds = []   // [prop, end, class expression] the formula pass checks
+  const complexSeen = new Set()
   function endOf(rep, end, seen = new Set()) {
     const stated = []
     for (const { p, rev } of members(rep)) {
@@ -406,7 +409,10 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
       for (const t of g.objects(p, pred)) {
         if (named(t) && classSet.has(t.value)) stated.push(find(t.value))
         else if (t.termType === 'BlankNode' && unionKey.has(t.value)) stated.push(find(unionKey.get(t.value)))
-        else if (t.termType === 'BlankNode') complexEnds.push([rep, end, t])
+        else if (t.termType === 'BlankNode') {
+          const k = `${rep} ${end} ${t.value}`
+          if (!complexSeen.has(k)) { complexSeen.add(k); complexEnds.push([rep, end, t]) }
+        }
       }
     }
     if (stated.length) {
@@ -803,7 +809,11 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
   }
 
   // ── reading class axioms as constraints ───────────────────────────────────
-  let nCon = 0
+  let nCon = 0, nDupCon = 0
+  const playerOf = (factId, i) => facts.find(f => f.id === factId)?.roles[i]?.objectTypeId
+  // the same constraint said twice (a property and its inverse each stating
+  // the same domain or range, a repeated axiom) is kept once
+  const conKeys = new Set()
   const addFormula = (formula, what, deontic = false, on = null) => {
     if (hasNominal(formula)) {
       if (!refsReady) { deferred.push(() => addFormula(formula, what, deontic, on)); return }
@@ -818,7 +828,10 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
       }
     }
     try {
-      const c = constraintOfFormula(formula, { typeById, subtypes })
+      const c = constraintOfFormula(formula, { typeById, subtypes, playerOf })
+      const key = JSON.stringify([c, !!deontic])
+      if (conKeys.has(key)) { nDupCon++; return }
+      conKeys.add(key)
       constraints.push({ id: uid(`c_${++nCon}`), kind: 'constraint', ...c, ...(deontic ? { deontic: true } : {}) })
     } catch (err) { warn(`${what} could not be read as a constraint (${err.message}); it is left out.`) }
   }
@@ -1276,6 +1289,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     else if (p === TYPE && q.object.value === `${OWL}NegativePropertyAssertion`) leaveOut('a negative property assertion')
   }
   for (const [what, n] of left) warn(`Left out: ${what}${n > 1 ? ` (${n} times)` : ''}.`)
+  if (nDupCon > 0) note(`${nDupCon} constraint${nDupCon > 1 ? "s" : ""} said more than once (by a property and its inverse, or by repeated axioms) ${nDupCon > 1 ? "are" : "is"} kept once.`)
   note(`Imported ${objectTypes.length} object types, ${facts.length} fact types, ${subtypes.length} subtype links and ${constraints.length} external constraints from a plain OWL ontology.`)
   note('The ORM2 schema is a closed, finite reading of the ontology: what it does not say is read as not holding.')
 
