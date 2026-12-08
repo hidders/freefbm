@@ -22,6 +22,16 @@ Pre-built installers for all platforms are available on the [Releases](https://g
 | Windows | `FreeFBM-x.x.x-windows-setup.exe` |
 | Linux | `FreeFBM-x.x.x-linux-x64.AppImage` or `.deb` |
 
+### macOS: "FreeFBM is damaged and can't be opened"
+
+The macOS build is not signed with an Apple Developer ID, so macOS may refuse to open it the first time, saying that it is damaged or that Apple cannot check it for malicious software. After copying FreeFBM to Applications, remove the quarantine flag in Terminal:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/FreeFBM.app
+```
+
+If macOS only warns that it can't check the app, you can instead right-click (or Control-click) FreeFBM in Applications and choose **Open**, or allow it under System Settings › Privacy & Security.
+
 ---
 
 ## Development
@@ -89,7 +99,7 @@ To enable code signing and notarization, add the following secrets to your GitHu
 | `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password for notarization |
 | `APPLE_TEAM_ID` | Your Apple Developer Team ID |
 
-Without these secrets, macOS builds will be unsigned. Users will need to allow the app via System Settings > Privacy & Security.
+Without these secrets, macOS builds will be unsigned. Users will need to remove the quarantine flag or allow the app via System Settings > Privacy & Security (see [Download](#download)). Every release's notes end with the same instructions, from `release-notes/macos-unsigned.md`.
 
 **Windows:** Code signing can be added via the `WIN_CSC_LINK` and `WIN_CSC_KEY_PASSWORD` secrets using a standard `.p12` certificate.
 

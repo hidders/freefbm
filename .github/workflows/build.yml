@@ -110,10 +110,16 @@ jobs:
         shell: bash
         run: |
           f="repo/release-notes/${GITHUB_REF_NAME}.md"
+          # Every release's text ends with the note on opening the unsigned
+          # macOS build (release-notes/macos-unsigned.md).
+          out="release-notes.md"
           if [ -f "$f" ]; then
-            echo "path=$f" >> "$GITHUB_OUTPUT"
+            cat "$f" repo/release-notes/macos-unsigned.md > "$out"
+            echo "path=$out" >> "$GITHUB_OUTPUT"
             echo "generate=false" >> "$GITHUB_OUTPUT"
           else
+            cp repo/release-notes/macos-unsigned.md "$out"
+            echo "body=$out" >> "$GITHUB_OUTPUT"
             echo "generate=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -133,7 +139,7 @@ jobs:
           name: FreeFBM ${{ github.ref_name }}
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
-          body_path: ${{ steps.notes.outputs.path }}
+          body_path: ${{ steps.notes.outputs.path || steps.notes.outputs.body }}
           generate_release_notes: ${{ steps.notes.outputs.generate == 'true' }}
           files: artifacts/**/*
         env:
