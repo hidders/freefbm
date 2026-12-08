@@ -119,7 +119,7 @@ export default function Toolbar() {
         <Btn label="＋ New"   title="New model"  onClick={handleNew}/>
         {isElectron && <Btn label="📂 Open" title="Open"   onClick={handleOpen}/>}
         {isElectron && <Btn label="💾 Save" title={isMac ? 'Save (⌘S)' : 'Save (Ctrl+S)'} onClick={handleSave}/>}
-        {isElectron && <Btn label="⎙ PDF" title="Export to PDF (⌘⇧E)" onClick={handleExportPdf}/>}
+        {isElectron && <Btn label="⎙ PDF" title="Export diagram as PDF (⌘⇧E)" onClick={handleExportPdf}/>}
       </div>
 
       <Divider/>

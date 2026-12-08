@@ -1,4 +1,4 @@
-// File › Import OWL ontology and SHACL shapes…: an ontology (written by
+// File › Import schema › OWL ontology and SHACL shapes…: an ontology (written by
 // FreeFBM's OWL export or not), a shapes graph, or both, in Turtle or RDF/XML
 // (its shapes and data graph beside it, when there), imported as a new,
 // unsaved model with an import log. The schema is laid out on one diagram by

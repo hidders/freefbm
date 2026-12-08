@@ -1,6 +1,6 @@
 # Exporting NORMA `.orm` files
 
-Design for File › Export NORMA .orm…: writing a FreeFBM ORM2 schema as a file
+Design for File › Export schema › NORMA .orm…: writing a FreeFBM ORM2 schema as a file
 that NORMA (the Natural ORM Architect for Visual Studio) opens. Decisions are
 Jan's, 2026-11-14, unless marked as a proposal.
 
@@ -258,7 +258,7 @@ imported, exported and checked (1, 2, 4).
 
 ## Status
 
-Milestone 1 is in `src/export/norma.js` (File › Export NORMA .orm…), checked
+Milestone 1 is in `src/export/norma.js` (File › Export schema › NORMA .orm…), checked
 with `scripts/norma-export-check.mjs` (2026-11-14, on a Mac with xmllint and
 Chrome):
 

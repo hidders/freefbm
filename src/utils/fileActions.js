@@ -40,7 +40,7 @@ export function openModelPath(file) {
   catch (err) { alert(`Failed to open model file.${err?.message ? `\n${err.message}` : ''}`) }
 }
 
-// File › Import NORMA .orm…: a NORMA model becomes a new, unsaved model with
+// File › Import schema › NORMA .orm…: a NORMA model becomes a new, unsaved model with
 // an import log (openModelFile); Open still imports a .orm file picked there.
 export async function importNormaModel() {
   if (!api()?.openOrm) return
@@ -51,7 +51,7 @@ export async function importNormaModel() {
   catch (err) { alert(`Failed to import the NORMA model.${err?.message ? `\n${err.message}` : ''}`) }
 }
 
-// File › Import OWL ontology and SHACL shapes…: an ontology (and its shapes and
+// File › Import schema › OWL ontology and SHACL shapes…: an ontology (and its shapes and
 // data graph) becomes a new, unsaved model with an import log
 // (src/import/openOwlFiles.js); a plain ontology with axioms that may be rules
 // or constraints first opens the import dialog.

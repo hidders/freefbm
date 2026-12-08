@@ -226,17 +226,25 @@ function buildMenu(win) {
         { label: 'Save',      accelerator: 'CmdOrCtrl+S',       click: send('menu:save') },
         { label: 'Save as…',  accelerator: 'CmdOrCtrl+Shift+S', click: send('menu:saveAs') },
         { type: 'separator' },
-        { label: 'Export to PDF…', accelerator: 'CmdOrCtrl+Shift+E', click: send('menu:exportPdf') },
+        { label: 'Import schema', submenu: [
+          { label: 'NORMA .orm…', click: send('menu:importNorma') },
+          { label: 'OWL ontology and SHACL shapes…', click: send('menu:importOwl') },
+          { label: 'SQL DDL (PostgreSQL, Oracle, SQL Server, MySQL or SQLite)…', click: send('menu:importSql') },
+        ] },
+        { label: 'Export schema', submenu: [
+          { label: 'NORMA .orm…', click: send('menu:exportNorma') },
+          { label: 'OWL ontology and SHACL shapes…', click: send('menu:exportOwl') },
+          { label: 'SQL DDL…', click: send('menu:exportSql') },
+          { type: 'separator' },
+          { label: 'Diagram as PDF…', accelerator: 'CmdOrCtrl+Shift+E', click: send('menu:exportPdf') },
+        ] },
         { type: 'separator' },
-        { label: 'Import NORMA .orm…', click: send('menu:importNorma') },
-        { label: 'Export NORMA .orm…', click: send('menu:exportNorma') },
-        { label: 'Import OWL ontology and SHACL shapes…', click: send('menu:importOwl') },
-        { label: 'Export OWL ontology and SHACL shapes…', click: send('menu:exportOwl') },
-        { type: 'separator' },
-        { label: 'Import SQL DDL (PostgreSQL, Oracle, SQL Server, MySQL or SQLite)…', click: send('menu:importSql') },
-        { label: 'Export SQL DDL…', click: send('menu:exportSql') },
-        { label: 'Load sample rows from SQL…', click: send('menu:loadSampleSql') },
-        { label: 'Export sample rows as SQL…', click: send('menu:exportRowsSql') },
+        { label: 'Import data', submenu: [
+          { label: 'Sample rows from SQL…', click: send('menu:loadSampleSql') },
+        ] },
+        { label: 'Export data', submenu: [
+          { label: 'Sample rows as SQL…', click: send('menu:exportRowsSql') },
+        ] },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],
@@ -368,7 +376,7 @@ ipcMain.handle('dialog:exportPdf', async (event, htmlContent) => {
 ipcMain.handle('dialog:openFile', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog({
     // .orm2 and .json are the legacy extensions; they still open.
-    // .orm is a NORMA model: File › Import NORMA .orm… is its own entry, but
+    // .orm is a NORMA model: File › Import schema › NORMA .orm… is its own entry, but
     // Open still imports one (as a new unsaved model) when it is picked.
     filters: [
       { name: 'FreeFBM Model', extensions: ['ffbm', 'orm2', 'json'] },
@@ -396,7 +404,7 @@ ipcMain.handle('dialog:saveFile', async (event, { path: knownPath, defaultPath, 
   return filePath
 })
 
-// File › Import NORMA .orm…: a NORMA model, imported as a new unsaved model.
+// File › Import schema › NORMA .orm…: a NORMA model, imported as a new unsaved model.
 ipcMain.handle('dialog:openOrm', async (event) => {
   const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
     filters: [{ name: 'NORMA Model', extensions: ['orm'] }],
@@ -416,7 +424,7 @@ ipcMain.handle('dialog:saveOrm', async (event, { defaultPath, content }) => {
   return filePath
 })
 
-// File › Import OWL ontology and SHACL shapes…: an ontology in Turtle or
+// File › Import schema › OWL ontology and SHACL shapes…: an ontology in Turtle or
 // RDF/XML (any of <name>.ttl/.owl/.rdf/.xml, <name>.shacl.* or <name>.data.*
 // may be picked), with its shapes and data graph beside it when they are there
 // (src/import/owl.js).
