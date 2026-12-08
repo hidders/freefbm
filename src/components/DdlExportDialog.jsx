@@ -5,7 +5,7 @@ import { SQL_TARGETS, sqlSettings, techniqueName } from '../relational/enforceme
 const FONT = 'var(--font-ui)'
 const OLD_MODE_KEY = 'freefbm.ddlExport.assertions'
 
-// File › Export SQL DDL…: a relational schema is a relational schema in
+// File › Export schema › SQL DDL…: a relational schema is a relational schema in
 // general, with any constraint over its tables (assertions included), so how
 // the target DBMS enforces each constraint is reported here before the script
 // is saved (planEnforcement, relational/enforcement.js): by the tables, as a

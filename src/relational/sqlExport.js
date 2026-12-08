@@ -1,4 +1,4 @@
-// File › Export SQL DDL…: a relational schema written for its SQL target
+// File › Export schema › SQL DDL…: a relational schema written for its SQL target
 // (schema.sql.target, or options.target): PostgreSQL (ddlExport.js), Oracle
 // (oracleDdl.js), SQL Server (mssqlDdl.js), MySQL (mysqlDdl.js) or SQLite
 // (sqliteDdl.js).

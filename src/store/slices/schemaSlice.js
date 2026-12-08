@@ -436,7 +436,7 @@ export const createSchemaSlice = (set, get) => ({
     }
     const n = built.stats ?? {}
     get().setImportLog({ kind: 'generate', source: `${orm.name}`, entries: [
-      { level: 'note', text: `Schema ${unique}: ${n.tables ?? '?'} tables with ${n.columns ?? '?'} columns, ${n.keys ?? 0} keys, ${n.foreignKeys ?? 0} foreign keys (File › Export PostgreSQL DDL… writes them)` },
+      { level: 'note', text: `Schema ${unique}: ${n.tables ?? '?'} tables with ${n.columns ?? '?'} columns, ${n.keys ?? 0} keys, ${n.foreignKeys ?? 0} foreign keys (File › Export schema › SQL DDL… writes them)` },
       { level: 'note', text: `Mapping ${g.mapping.name}: ${g.mapping.rules.length} rules. Accounting in the Mappings tab lists the constraints the tables don't keep` },
       ...added.map(text => ({ level: /^Added/.test(text) ? 'note' : 'warn', text })),
       ...(twins.length ? [{ level: 'note', text: `Diagrams of ${orm.name} carried over: ${twins.length} (${twins.map(id => get().diagrams.find(d => d.id === id)?.name).join(', ')})` }] : []),

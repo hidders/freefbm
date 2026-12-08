@@ -8,7 +8,7 @@ const FONT = 'var(--font-ui)'
 const CLOSED_KEY = 'freefbm.owlExport.closedGraph'
 const DATA_KEY = 'freefbm.owlExport.population'
 
-// File › Export OWL ontology and SHACL shapes…: the active ORM2 schema as an
+// File › Export schema › OWL ontology and SHACL shapes…: the active ORM2 schema as an
 // OWL 2 ontology and SHACL shapes (export/owl.js, docs/logic/owl-export.tex).
 // Two choices, both off by default and remembered: the closed graph (the
 // shapes then also refuse every triple outside the schema's vocabulary, so a

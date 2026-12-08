@@ -103,7 +103,7 @@ export function useElectronMenu() {
       catch (err) { alert(`Failed to read the rows.${err?.message ? `\n${err.message}` : ''}`) }
     })
 
-    // File › Export NORMA .orm…: the active ORM2 schema as a NORMA file
+    // File › Export schema › NORMA .orm…: the active ORM2 schema as a NORMA file
     // (export/norma.js); what it left out is shown in the import log panel.
     on('menu:exportNorma', async () => {
       const s = useOrmStore.getState()
@@ -121,7 +121,7 @@ export function useElectronMenu() {
       if (path) s.setImportLog({ kind: 'export', source: path.split(/[\\/]/).pop(), entries: result.report })
     })
 
-    // File › Export OWL ontology and SHACL shapes…: the active ORM2 schema as an OWL 2
+    // File › Export schema › OWL ontology and SHACL shapes…: the active ORM2 schema as an OWL 2
     // ontology and SHACL shapes, through OwlExportDialog.jsx (the closed-graph
     // option; export/owl.js, docs/logic/owl-export.tex).
     on('menu:exportOwl', async () => {

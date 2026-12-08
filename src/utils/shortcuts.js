@@ -45,7 +45,7 @@ export const SHORTCUT_GROUPS = [
     [[MOD, 'O'], 'Open…'],
     [[MOD, 'S'], 'Save'],
     [[...MOD_SHIFT, 'S'], 'Save as…'],
-    [[...MOD_SHIFT, 'E'], 'Export to PDF…'],
+    [[...MOD_SHIFT, 'E'], 'Export diagram as PDF…'],
   ] },
   { title: 'View', items: [
     [[MOD, '='], 'Zoom in'],

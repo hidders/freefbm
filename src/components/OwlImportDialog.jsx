@@ -4,7 +4,7 @@ import { openOwlFiles } from '../import/openOwlFiles'
 
 const FONT = 'var(--font-ui)'
 
-// File › Import OWL ontology and SHACL shapes…, for a plain ontology with
+// File › Import schema › OWL ontology and SHACL shapes…, for a plain ontology with
 // axioms that may be read as rules or as constraints (docs/logic/owl-export.tex,
 // section sec:rules): EquivalentClasses with a class expression, property
 // chains, transitivity and sub-properties. Read as a rule, the element is
