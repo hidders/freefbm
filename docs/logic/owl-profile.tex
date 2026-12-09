@@ -363,6 +363,59 @@ A force-directed overview in the style of VOWL is not needed: Grow,
 starting points and Add neighbours already handle large schemas, and
 apply to class boxes as they do to table boxes.
 
+\subsection{How the class diagram is read}
+\label{sec:classread}
+
+Stage~2a draws the class diagram (\texttt{src/rdf/classModel.js},
+\texttt{classLayout.js}, \texttt{RdfView.jsx}). Nothing of it is stored:
+it is read from the schema's formula constraints each time, so it always
+says what the constraints say. A constraint is \emph{absorbed} into boxes
+and lines when its formula is a conjunction of \emph{items}, each of one
+of these forms ($x$ of class $C$, $p$ a property):
+\begin{itemize}
+  \item a domain or range, $\forall x\,y\,(p(x,y) \to D(x))$ or
+    $\ldots \to D(y)$, and a range at a class,
+    $\forall x{:}C\,\forall y\,(p(x,y) \to D(y))$: where the property's
+    row or line sits and which box its line goes to;
+  \item a multiplicity: $\exists y\,p(x,y)$, a count
+    $\exists^{\geq n}$, $\exists^{\leq n}$, $\exists^{=n}$,
+    $\exists^{n..m}$, or $\neg\exists y\,p(x,y)$ at a class, and
+    functional and inverse functional properties as $\leq 1$ at either
+    end; the multiplicities said at a place are intersected;
+  \item values: a list or range of a data property's values at a class;
+  \item a key over one property (a key over several is a node);
+  \item a qualified existential $\exists y\,(p(x,y) \wedge D(y))$: a line
+    from $C$ to $D$ with multiplicity $1..*$;
+  \item an equivalence $C \equiv D$ of named classes ($\equiv D$ badge in
+    $C$'s header; a class only equivalent to others has no box), a
+    subclass link a shape says (\code{sh:class} of a superclass), and one
+    direction of an inverse pair (one line named both ways when the
+    second property's line says nothing of its own).
+\end{itemize}
+Every other constraint, and every deontic one, is a node, with the glyph
+\code{asGraphical} gives its formula (else $\varphi$), linked to the boxes
+of the classes it reads (solid where it constrains, dashed with an arrow
+where it only refers) and to the boxes where the properties it reads sit.
+Exclusion nodes over subclasses of one class are gathered into
+generalisation sets: each clique of a greedy edge clique cover of the
+pairs they say disjoint is one fork labelled \{disjoint\}, and a covering
+of a class by exactly its subclasses (an inclusive-or, or
+$\forall x\,(S(x) \to B_1(x) \vee\ldots)$, also with $\leftrightarrow$)
+labels the fork of all of them \{complete\}; the nodes absorbed go.
+
+Each item and node keeps where it came from (the ontology, the shapes, or
+both, from \code{owlSource}). A view shows what its sources say; in
+\emph{Both}, what only the shapes say is drawn in green with a dotted
+underline. The boxes, their sizes and their rows' places are those of
+\emph{Both} in every view. The layout is layered: a class one row below
+its deepest superclass, rows ordered by weighted barycentres (a subclass
+link weighs most, a node least) and then by swapping neighbours while the
+weighted length of the links falls; classes linked to nothing come last.
+Moved boxes and nodes keep their places (\code{erdPositions},
+\code{erdAssertionPositions}, as on ERDs); Auto layout forgets them.
+A schema's logical view (Advanced mode, Classes | Logical) shows the ORM2
+schema of encoding~$\G$ instead.
+
 % ════════════════════════════════════════════════════════════════════════════
 \section{The RDF profile}
 \label{sec:profile}

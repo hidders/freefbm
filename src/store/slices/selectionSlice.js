@@ -1,5 +1,6 @@
 import { findRefMode } from '../../utils/refMode.js'
 import { isErdDiagram } from '../../relational/erdBoxes.js'
+import { isClassDiagram } from '../../rdf/classLayout.js'
 import { erdSchemasOfDiagram } from '../../relational/face.js'
 import {
   uid, occOf, inDiag, cInDiag, diagramRuleIds, mappingOfDiagram,
@@ -167,7 +168,7 @@ export function createSelectionSlice(set, get) {
 
       // Schemas drawn as ERD tables (an ERD, or a mapping diagram's relational
       // sides): of those only the tables are selected, as whole boxes.
-      const erdSchemas = new Set(isErdDiagram(get(), activeDiagram) ? [activeDiagram.schemaId]
+      const erdSchemas = new Set(isErdDiagram(get(), activeDiagram) || isClassDiagram(get(), activeDiagram) ? [activeDiagram.schemaId]
         : activeDiagram ? erdSchemasOfDiagram(get(), activeDiagram) : [])
       const onErd = (el) => erdSchemas.has(el.schemaId)
       const visible = (id) => inDiag(activeDiagram, id)

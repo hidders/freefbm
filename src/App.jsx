@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { isClassDiagram } from './rdf/classLayout'
 import Toolbar from './components/Toolbar'
 import ToolPanel from './components/ToolPanel'
 import Canvas from './components/Canvas'
@@ -103,7 +104,8 @@ function useKeyboardShortcuts() {
       // The ERD view is read-only: no moving, pasting or tool keys; ⌘A selects its tables.
       {
         const st = useOrmStore.getState()
-        if (isErdDiagram(st, st.diagrams?.find(d => d.id === st.activeDiagramId))) {
+        const ad = st.diagrams?.find(d => d.id === st.activeDiagramId)
+        if (isErdDiagram(st, ad) || isClassDiagram(st, ad)) {
           if ((e.ctrlKey || e.metaKey) && e.key === 'a') { e.preventDefault(); store.selectAll() }
           return
         }

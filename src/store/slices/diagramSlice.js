@@ -1,4 +1,5 @@
 import { findRefMode } from '../../utils/refMode.js'
+import { isClassDiagram, classDiagramBounds } from '../../rdf/classLayout.js'
 import {
   mkDiagram, occOf, inDiag, cInDiag, cOccOf,
   addOccIfAbsent, addOwnedRefModeOccsIfAbsent, mkOcc,
@@ -209,7 +210,8 @@ export function createDiagramSlice(set, get) {
     resetView() {
       const s = get()
       const diagram = s.diagrams?.find(d => d.id === s.activeDiagramId)
-      const b = isErdDiagram(s, diagram) ? erdBounds(s, diagram) : null
+      const b = isErdDiagram(s, diagram) ? erdBounds(s, diagram)
+        : isClassDiagram(s, diagram) ? classDiagramBounds(s, diagram) : null
       set({ pan: b ? { x: ERD_MARGIN - b.minX, y: ERD_MARGIN - b.minY } : { x: 0, y: 0 }, zoom: BASE_ZOOM })
     },
     fitToContent(vpW = 1200, vpH = 700) {
@@ -217,8 +219,9 @@ export function createDiagramSlice(set, get) {
       const diagram = diagrams?.find(d => d.id === activeDiagramId)
       // An ERD: its table boxes, at most 100%, top-left a margin from the
       // corner (the ORM2 occurrences of its elements are not drawn).
-      if (isErdDiagram(get(), diagram)) {
-        const b = erdBounds(get(), diagram)
+      const classes = isClassDiagram(get(), diagram)
+      if (classes || isErdDiagram(get(), diagram)) {
+        const b = classes ? classDiagramBounds(get(), diagram) : erdBounds(get(), diagram)
         if (!b) return
         const zoom = Math.max(0.15, Math.min(BASE_ZOOM, (vpW - 2 * ERD_MARGIN) / (b.maxX - b.minX), (vpH - 2 * ERD_MARGIN) / (b.maxY - b.minY)))
         set({ zoom, pan: { x: ERD_MARGIN - b.minX * zoom, y: ERD_MARGIN - b.minY * zoom } })
@@ -305,6 +308,15 @@ export function createDiagramSlice(set, get) {
     setErdLines(id, erdLines) {
       set(s => ({
         diagrams: s.diagrams.map(d => d.id === id ? { ...d, erdLines } : d),
+        isDirty: true,
+      }))
+    },
+
+    // Which sources an RDF class diagram shows (classLayout.js): 'both', the
+    // ontology alone, or the shapes alone. The layout is Both's in every view.
+    setRdfView(id, rdfView) {
+      set(s => ({
+        diagrams: s.diagrams.map(d => d.id === id ? { ...d, rdfView } : d),
         isDirty: true,
       }))
     },
