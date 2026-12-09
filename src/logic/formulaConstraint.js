@@ -4,6 +4,7 @@
 // constraint has no role sequences. It is drawn as a badge linked to the fact
 // types its formula names.
 
+import { sourceLabel } from '../rdf/sourceLabel.js'
 import { checkFormula, formulaVariables, ruleFormula, upgradeRule, childPaths, getAt } from './derivationRule.js'
 
 export const FORMULA = 'formula'
@@ -20,7 +21,7 @@ export function checkFormulaConstraint(c, state, ctx, typing = { sorts: new Map(
 // The Constraints tab entry: the formula itself, or a note when it is not
 // complete yet.
 export function formulaConstraintEntry(c, state, ctx, rule = c.rule) {
-  const base = { key: c.id, elementId: c.id, kind: 'Formula constraint', subject: c.name || '' }
+  const base = { key: c.id, elementId: c.id, kind: 'Formula constraint', subject: c.name || (c.owlSource && sourceLabel(c.owlSource, state?.namespaces ?? [], 100, (state?.schemas ?? []).find(sc => sc.id === c.schemaId)?.namespaceId)) || '' }
   const typing = { sorts: new Map(), params: new Map() }
   const errors = checkFormulaConstraint(c, state, ctx, typing, rule).filter(i => i.severity === 'error')
   if (errors.length) return { ...base, note: `No formula yet. ${errors[0].message}.` }
