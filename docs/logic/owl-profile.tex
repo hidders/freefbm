@@ -172,7 +172,7 @@ constraints & mandatory, uniqueness, frequencies, rings, exclusions
   graphically when \code{asGraphical} recognises them & profile
   (constraints), accounting and carrying\\
 rule or constraint & $\equiv$, chains, sub-properties, transitivity:
-  derived by default, the import dialog switches & profile (Section~\ref{sec:rulesprofile})\\
+  derived by default, the import dialog switches & dialog (Section~\ref{sec:rulesprofile})\\
 nominals & individuals named by their reference value & profile
   constraints (IRI values), carried\\
 individuals & sample population, RDFS types added, entailed facts of
@@ -338,8 +338,9 @@ A schema $S$ is in encoding~$\G$ when
     shape allows ($\Lit$, of sort text, when nothing says), and language
     tags are part of the value (a later refinement may give $\Lit$ a
     tag);
-  \item every axiom and every shape is a constraint, or a derivation rule
-    (Section~\ref{sec:rulesprofile}), keeping its source text and IRI
+  \item every axiom and every shape is a constraint (also those an ORM2
+    schema may read as rules, Section~\ref{sec:rulesprofile}), keeping
+    its source text and IRI
     (\code{owlSource \{ kind, text, iri \}}, as relational constraints keep
     \code{sqlSource});
   \item the population is a data graph read at face value: $C(a)$ for
@@ -396,27 +397,43 @@ the formula of $N$'s constraints with $x$ free, inlined where
 \code{sh:node} occurs. Recursive shapes, whose meaning SHACL~1.0 leaves
 open, are refused with a note, as now.
 
-\subsection{Rules or constraints}
+\subsection{Rules or constraints: a choice of the ORM2 schema}
 \label{sec:rulesprofile}
 
-Whether $C \equiv E$, a chain, a sub-property or transitivity is a rule
-(derived) or a constraint (checked) is a choice about how to read the
-ontology, not about the ORM2 schema, so it belongs to the profile: the
-import dialog asks it as now (\code{OwlImportDialog.jsx}), and the RDF
-schema then has $C$ fully derived, or $r$ semi-derived, or the constraint.
-Derive ORM2 schema copies a derived element as derived, and its rule
-carries over with the other constraints (Section~\ref{sec:derive}), as
-Generate tables carries derived elements the other way. A switch in the
-Inspector of the RDF schema changes it later; as the profile is read-only
-otherwise, this is one of its few edits (with adding constraints, below).
+In the RDF schema every axiom is a constraint: $C \equiv E$, a property
+chain, a sub-property and transitivity are checked on the graph as it is,
+which is the validity of \texttt{owl-export.tex} (every instance states
+all its types and facts). The RDF schema thus has one meaning, whatever
+ORM2 schema is derived from it. A graph that relies on inference for
+them (states $E$ but not $C$) is made legal by the entailment regime on
+loading, not by reading the axiom differently.
+
+Whether such an axiom becomes a \emph{rule} on the ORM2 side is a design
+choice for the ORM2 schema, so it is made in Derive ORM2 schema's dialog
+(the choices \code{OwlImportDialog.jsx} offers today move there, rules by
+default as now):
+\begin{itemize}
+  \item \emph{rule}: the ORM2 element is fully derived ($C'$ from the
+    translation of $E$) or semi-derived (the stored part of $r'$ is what
+    the graph states, the rule the chain or closure); the mapping has no
+    rule for a fully derived element (it is marked \code{derived}, as
+    Generate tables marks the rules of views, so runs skip it), and a
+    semi-derived one keeps its stored rule; accounting finds the RDF
+    constraint implied by the derivation rule;
+  \item \emph{constraint}: the ORM2 element is stored, with the class or
+    property rule as for any other, and the axiom is carried as a
+    constraint.
+\end{itemize}
+Either way the mapping is between the same two kinds of population, and
+both readings agree on every legal graph; they differ in what the ORM2
+schema asks its users to store.
 
 \subsection{Editing}
 
 An RDF schema is read-only, as a relational one is (\code{isReadOnlySchema}),
 for the same reason: it is the face of a file, and edits belong on the
 ORM2 side, from which a later \emph{Generate ontology} writes it again. It
-may get constraints (a carried translation, Section~\ref{sec:accounting})
-and change rule-or-constraint choices.
+may get constraints (a carried translation, Section~\ref{sec:accounting}).
 
 % ════════════════════════════════════════════════════════════════════════════
 \section{Mapping rules over RDF schemas}
@@ -514,7 +531,7 @@ the identification pattern of $C$ (its IRI or its key, as chosen):
     $C'$, no rule (its facts are the identification);
   \item[inverse pair] $p$ and $q = p^{-}$ as one fact type $F$ with two
     readings: the rule for $p$ as above, and $q$ either read as derived in
-    the profile ($q(y, x) \leftrightarrow p(x, y)$, Section~\ref{sec:rulesprofile})
+    the ORM2 schema ($q(y, x) \leftrightarrow p(x, y)$, Section~\ref{sec:rulesprofile})
     or given a second rule $q(y, x) \corr F(x', y')$; the second needs the
     profile constraint $q = p^{-}$ for bijectivity (coverage reports it
     otherwise), and that constraint then fails on a graph that states only
@@ -587,8 +604,8 @@ schema…, which relational schemas have) opens a dialog in the style of
     states it (\ax{DisjointClasses}, or a shape) or no individual can be in
     both; the RDF schema itself has no choice here, since OWL classes
     overlap unless an axiom says otherwise;
-  \item the derived elements, as the profile reads them, and whether each
-    is a view (fully derived) on the ORM2 side too;
+  \item per $\equiv$, chain, sub-property and transitivity axiom: rule or
+    constraint on the ORM2 side (Section~\ref{sec:rulesprofile});
   \item ``Keep every constraint'' (carry what accounting finds lost, as
     Generate tables does) and ``Keep the $n$ diagrams''.
 \end{itemize}
@@ -749,10 +766,6 @@ axioms come in through accounting rather than through the rules.
 \label{sec:questions}
 
 \begin{enumerate}
-  \item \emph{Rule or constraint in the profile.} The choice between
-    reading $\equiv$, chains and transitivity as rules or as constraints
-    is proposed as a property of the RDF schema (asked on import, switched
-    in its Inspector), not of the mapping.
   \item \emph{Entailment on loading data.} None, RDFS (today's default)
     or, later, OWL~2 RL, chosen when the data graph is read.
   \item \emph{One diagram for OWL and SHACL.} One class box per class with
