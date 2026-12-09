@@ -326,6 +326,39 @@ relations and attributes with cardinalities while storing the ontology
 as OWL and SHACL (its published material does not say which part goes
 where); neither offers the switch.
 
+Each view stays recognisable for four reasons:
+\begin{itemize}
+  \item \emph{One meaning per symbol.} The profile reads OWL axioms and
+    shapes into the same constraints (Section~\ref{sec:profile}), so a
+    multiplicity $[1..*]$ is the same check whether
+    \ax{ObjectMinCardinality} or \code{sh:minCount} said it. The switch
+    filters by \emph{source}, never changes what a symbol means. Every
+    drawn item (box, row, multiplicity, line, constraint node) records
+    whether the ontology, the shapes or both give it.
+  \item \emph{A skeleton in every view.} Classes and the subclass
+    hierarchy are shown whichever file states them: shapes graphs name
+    classes too (\code{sh:targetClass}, \code{sh:class}) and often carry
+    \iri{rdfs:subClassOf} triples, which count as structure, not as
+    either side. So \emph{Shapes} looks like the SHACL tools (a box per
+    target class, a row per property shape, a line per \code{sh:class})
+    and \emph{Ontology} like OWLGrEd, while the boxes stay the same.
+  \item \emph{A stable layout.} The layout is made once, for \emph{Both},
+    and the other views hide items without moving anything; a box with
+    nothing left in a view is drawn faint rather than removed, so
+    switching does not rearrange the diagram.
+  \item \emph{Few items move.} An OWL property with no domain has no box
+    to sit in under \emph{Ontology}; it is drawn at the \emph{Thing}
+    box (or $\Res$), while a shape may put it at a class under
+    \emph{Shapes} and \emph{Both}. These are the only rows that sit in
+    different places.
+\end{itemize}
+The mixes to try it on are in the test set (\texttt{owl-import-tests/})
+and the fixtures: an ontology alone (Pizza, FOAF), shapes alone
+(DCAT-AP, Core Person), a schema with both (FreeFBM's exports, the
+fixture \code{library.ttl} with \code{library-shapes.ttl}), and one
+of the ontologies with a few shapes added by hand. Stage~2 starts with
+mock-ups of these in all three views, before the class diagram is built.
+
 A force-directed overview in the style of VOWL is not needed: Grow,
 starting points and Add neighbours already handle large schemas, and
 apply to class boxes as they do to table boxes.
