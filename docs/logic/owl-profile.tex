@@ -1,0 +1,768 @@
+\documentclass[11pt]{amsart}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{geometry}
+\geometry{a4paper}
+\usepackage{amssymb}
+\usepackage{stmaryrd}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage[dvipsnames]{xcolor}
+\usepackage[hidelinks]{hyperref}
+\renewcommand{\arraystretch}{1.2}
+\emergencystretch=3em
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{conjecture}[theorem]{Conjecture}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newtheorem{example}{Example}
+
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+% ── Notation of FBM logic and of schema-mappings.tex ────────────────────────
+\definecolor{datacol}{HTML}{2E7D32}
+\newcommand{\FBM}{FBM logic}
+\newcommand{\Types}{\mathcal{T}}
+\newcommand{\EntTypes}{\Types^{\mathsf{ent}}}
+\newcommand{\ValTypes}{\Types^{\mathsf{val}}}
+\newcommand{\FactTypes}{\mathcal{F}}
+\newcommand{\pop}{\mathcal{P}}
+\newcommand{\sem}[1]{\llbracket #1 \rrbracket}
+\newcommand{\dataVal}[1]{\textcolor{datacol}{#1}}
+\newcommand{\dataEq}{\mathrel{\approx}}
+\newcommand{\fv}[1]{\textcolor{BrickRed}{\$\mathit{#1}}}
+\newcommand{\NULL}{\dataVal{\mathsf{null}}}
+\newcommand{\Opt}[1]{\mathsf{opt}_{#1}}
+\newcommand{\corr}{\;\Longleftrightarrow\;}
+\newcommand{\TC}{\mathsf{TC}}
+
+% ── New in this document ─────────────────────────────────────────────────────
+\newcommand{\ax}[1]{\textsf{#1}}
+\newcommand{\iri}[1]{\texttt{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\cls}[1]{\ensuremath{\mathit{#1}}}
+\newcommand{\prop}[1]{\ensuremath{\mathit{#1}}}
+\newcommand{\Res}{\cls{Resource}}
+\newcommand{\Lit}{\cls{Literal}}
+\newcommand{\G}{\mathsf{G}}
+\newcommand{\enc}{\mathit{enc}}
+\newcommand{\Ont}{\mathcal{O}}
+\newcommand{\Sh}{\Sigma}
+
+\title[OWL and SHACL as a profile]{OWL and SHACL as a profile: a view of the source schema, and a mapping to ORM2 that users can see}
+\author{Jan Hidders}
+\date{9 December 2026 (design note, no code yet)}
+
+\begin{document}
+
+\begin{abstract}
+FreeFBM imports a relational schema in two steps: the DDL becomes a
+relational schema, shown as an ERD, and \emph{Guess ORM2 schema} then
+derives an ORM2 schema together with a mapping whose rules the user can
+read, run, check and change. An OWL ontology or a SHACL shapes graph is
+imported in one step, straight into an ORM2 schema; the choices the import
+makes are written to a log and to import notes, but there is no mapping to
+look at. This note proposes to make OWL and SHACL work like SQL: a third
+profile beside ORM2 and the relational one (the \emph{RDF profile},
+encoding~$\G$), a graphical view of a schema in that profile, and an action
+\emph{Derive ORM2 schema} that writes the mapping. It surveys the graphical
+notations for OWL and SHACL and recommends one, defines the profile,
+extends the mapping rules of \texttt{schema-mappings.tex} to it, says how
+each choice of today's importer becomes a rule, a dialog choice or a
+constraint that accounting reports on, and proposes a staged plan.
+\end{abstract}
+
+\maketitle
+\setcounter{tocdepth}{1}
+\tableofcontents
+
+% ════════════════════════════════════════════════════════════════════════════
+\section{Why}
+\label{sec:why}
+
+Two observations led to this note. The first is a colleague's question,
+on seeing the SHACL import: \emph{how exactly does the mapping from SHACL
+to ORM2 work, and can I explore and change it?} Today the answer is ``read
+the import log'': the choices are made in \texttt{src/import/owlPlain.js}
+and \texttt{shaclPlain.js} and can be undone only by editing the ORM2
+schema by hand, after which nothing records what the ORM2 schema has to do
+with the ontology any more. For relational schemas the same question has a
+good answer: the mapping is in the Mappings tab, drawn on mapping diagrams,
+runnable both ways, and the equivalence summary and constraint accounting
+say what each side keeps of the other.
+
+The second is the asymmetry itself. FreeFBM's workbench idea (the
+Claude doc ``FreeFBM as a data model workbench'', and
+\texttt{schema-mappings.tex}) is that every data model is a profile of FBM
+with notation of its own, and that schemas of different profiles are
+related by mappings, which are data. The relational profile follows it;
+the OWL and SHACL import short-circuits it. Restoring the pattern gives:
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+ & relational & OWL and SHACL (proposed)\\
+\midrule
+read the file into & a relational schema (encoding B) & an RDF schema (encoding $\G$)\\
+shown as & ERD (crow's foot) & class diagram (Section~\ref{sec:notation})\\
+derive ORM2 & Guess ORM2 schema & Derive ORM2 schema\\
+generate from ORM2 & Generate tables (Rmap) & Generate ontology (later)\\
+write the file from & the relational schema & the RDF schema\\
+\bottomrule
+\end{tabular}
+\end{center}
+Everything after the first row is machinery FreeFBM already has: mapping
+rules, runs, round trips, accounting, carrying constraints, mapping
+diagrams, Fold and the named transformations. What is new is the profile,
+its notation, and the rule shapes particular to RDF.
+
+The current one-step import stays, as a shortcut that does both steps
+(Section~\ref{sec:shortcut}), and so does the exact round trip of
+FreeFBM's own exports, which needs no mapping.
+
+% ════════════════════════════════════════════════════════════════════════════
+\section{What the importer does today}
+\label{sec:today}
+
+The plain import (\texttt{importPlainOwl}; shapes are first rewritten as
+the ontology they say by \texttt{shapesAsOntology}, and both together go
+through \texttt{importPlainBoth}) makes the choices in
+Table~\ref{tab:choices}. The right-hand column says where each goes in the
+proposal: into the \emph{profile} (it is about how to read the file, and
+holds whatever ORM2 schema is derived), into the \emph{rules} of the
+mapping, into the \emph{dialog} of Derive ORM2 schema as a choice with a
+default (as Guess ORM2 schema's dialog offers surrogates), or into
+\emph{accounting} (a constraint of one side that the other keeps natively,
+implies or loses).
+
+\begin{table}[p]
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.1cm}X>{\raggedright\arraybackslash}p{2.7cm}@{}}
+\toprule
+Today's choice & What it does & Becomes\\
+\midrule
+classes are entity types & named classes, equivalent ones merged, the
+  stated hierarchy transitively reduced & profile (classes),
+  rules (one per class)\\
+one root per hierarchy, \emph{Thing} & roots below a common supertype
+  when a class lies below several, or a property has no domain & dialog,
+  rules\\
+reified classes & a class keyed by $\ge 2$ functional, mandatory
+  properties and nothing else becomes a fact type, objectified when
+  something points to it & dialog, rules (as Guess's junction tables)\\
+properties are fact types & object and data properties binary fact types;
+  inverses merged into one with two readings & rules; inverses a dialog
+  choice\\
+value types per data property & \emph{hasName} gives value type
+  \emph{Name} & rules, dialog (names)\\
+domains and ranges & stated, super-property's, individuals', union as a
+  new supertype, else \emph{Thing} & profile (constraints), rules (role
+  players), accounting\\
+identification & a key of functional, mandatory properties, else the IRI
+  as reference mode \emph{has IRI} & dialog (as surrogates), rules\\
+readings & label or local name with players' names removed & dialog
+  (names), rules carry none\\
+constraints & mandatory, uniqueness, frequencies, rings, exclusions
+  (cliques of disjointness), formulas by the standard translation, shown
+  graphically when \code{asGraphical} recognises them & profile
+  (constraints), accounting and carrying\\
+rule or constraint & $\equiv$, chains, sub-properties, transitivity:
+  derived by default, the import dialog switches & profile (Section~\ref{sec:rulesprofile})\\
+nominals & individuals named by their reference value & profile
+  constraints (IRI values), carried\\
+individuals & sample population, RDFS types added, entailed facts of
+  semi-derived fact types added & profile population; the run makes the
+  ORM2 one\\
+import notes & what was adapted, on the element & accounting and the
+  rules themselves; notes remain for what the profile cannot hold\\
+\bottomrule
+\end{tabularx}
+\caption{Choices of the current plain import and where they go.}
+\label{tab:choices}
+\end{table}
+
+Two things stand out. Most of the logic is already a translation of
+\emph{axioms into formulas} (\code{phi}, \code{constraintOfFormula}), and
+that part does not change: it moves to the profile, where the formulas are
+over the RDF schema's own vocabulary, and the existing carrying of
+constraints across a mapping (\code{translateEntry},
+\code{proposeTranslation}, \code{asGraphical}) brings them to the ORM2
+side. The rest is a handful of \emph{structural} choices, about types,
+identification and fact types, which is exactly what Guess ORM2 schema's
+rules and dialog are made of.
+
+% ════════════════════════════════════════════════════════════════════════════
+\section{Notations for OWL and SHACL}
+\label{sec:notation}
+
+\subsection{The candidates}
+
+\begin{table}[p]
+\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.3cm}>{\raggedright\arraybackslash}p{4.6cm}X@{}}
+\toprule
+Notation (tool) & Shape & Strengths and weaknesses for FreeFBM\\
+\midrule
+VOWL (WebVOWL, ProtégéVOWL) &
+  force-directed graph: classes as circles sized by instances, properties
+  as labelled edges with a box for the name, datatypes as rectangles &
+  good for browsing a large ontology and showing what is connected; one
+  node per class per use makes it a graph of the vocabulary, not of a
+  schema; restrictions, keys and most axioms are not drawn; read-only.\\
+Graffoo (yEd palette) &
+  classes yellow boxes, object properties blue lines, data properties
+  green lines, restrictions and other axioms as boxes of Manchester syntax &
+  meant for documenting ontologies by hand; everything is a node or a
+  line, so a class with ten data properties is a star of ten lines;
+  no tool reads it back.\\
+Chowlk (diagrams.net library, converter to Turtle) &
+  UML-like: classes as boxes with data properties as attributes, object
+  properties as arrows between them; a converter from the drawing to OWL &
+  the drawing is the source and OWL the output, the reverse of what an
+  import needs; shows that a UML-like notation can carry most of what
+  ontology engineers draw by hand.\\
+OWLGrEd (Latvia) &
+  UML class diagrams: data properties as attributes with type and
+  multiplicity, object properties as associations (an inverse pair one
+  line with two ends), generalisations, class expressions and other
+  axioms as text in the box or as boxes of their own, disjointness and
+  completeness on generalisation sets &
+  closest to an ERD and to what FreeFBM draws for relational schemas;
+  imports existing ontologies (from Protégé) and edits them; little
+  development in recent years, so an inspiration, not a dependency.\\
+Graphol (Eddy) &
+  a visual language covering all of OWL 2: concepts, roles and attributes
+  as nodes, constructors ($\exists$, $\forall$, $\sqcap$, $\sqcup$, $\neg$) as small nodes between them &
+  complete, which none of the others are; but a diagram of a real
+  ontology is a description logic formula drawn out, which is what
+  FreeFBM's formula panels already show better.\\
+UML profile of the OMG Ontology Definition Metamodel &
+  UML with stereotypes &
+  a standard nobody's tooling draws from Turtle.\\
+SHACL views (TopBraid EDG diagrams, SHACL Play's PlantUML diagrams,
+  semanticz-shaclviz, ShapeUML) &
+  node shapes (or their target classes) as boxes whose rows are property
+  shapes with datatype and cardinality; \code{sh:class} and \code{sh:node}
+  as lines to other boxes &
+  shapes are record-like, so a box per shape with a row per property shape
+  is almost exactly an ERD table; EDG puts classes and shapes in one
+  diagram; SHACL Play's diagrams left out subclass links (in 2020 its
+  author called that an omission, not a choice).\\
+\bottomrule
+\end{tabularx}
+\caption{Graphical notations for OWL and SHACL.}
+\label{tab:notations}
+\end{table}
+
+\subsection{Recommendation: one class diagram for both}
+
+Draw an RDF schema as a \emph{class diagram} in the style of OWLGrEd and
+of the SHACL views, built on the ERD view (\texttt{ErdView.jsx},
+\texttt{erdBoxes.js}, \texttt{erdDirect.js}), with one box per class
+whether the ontology, the shapes or both say something about it:
+\begin{itemize}
+  \item a \emph{class box} has a header with the class's prefixed name
+    (and \emph{«shape»} for a node shape that targets no class, below),
+    and one row per data property whose domain or shape is the class:
+    name, datatype, and multiplicity $[m..n]$ from what the ontology and
+    the shapes say together (\code{owl:FunctionalProperty},
+    cardinality restrictions, \code{sh:minCount}/\code{sh:maxCount}),
+    with a key marker on the properties of a \ax{HasKey};
+  \item an \emph{object property} is a line between class boxes, with its
+    name, multiplicities at both ends, and an inverse pair as one line with
+    a name at each end; a property used by several classes (no domain, or
+    a union) leaves from each of them;
+  \item \emph{subclass links} are generalisation arrows (laid out as the
+    ORM2 auto layout lays out subtype trees, \code{layoutTree}); a
+    disjointness or covering over subclasses of one class is a label on
+    their arrows' fork, as in UML generalisation sets;
+  \item every other axiom or shape (a restriction that is not a plain
+    multiplicity, an equivalence, a chain, a SPARQL constraint) is a
+    \emph{constraint node} linked to the boxes it reads, with the glyph of
+    its kind, exactly as assertions are drawn on ERDs
+    (\texttt{ErdAssertions.jsx}, \code{assertionKind}: $\subseteq$, $=$,
+    $\otimes$, $\odot$, frequency, ring, $\varphi$ for the rest), its text
+    in Manchester or SHACL syntax in the Inspector; a class defined by
+    $\equiv$ gets a $\equiv$ badge in its header.
+\end{itemize}
+Severity shows as for deontic constraints (dashed, \code{sh:Warning}).
+Individuals are not drawn; they are the population, shown in the
+Population tab as records of a class (the record grid of relational
+schemas, a row per individual and a column per property, several values
+in a cell).
+
+Why this one: it reuses the ERD view's boxes, routing, selection, growing
+and mapping-diagram integration (an RDF side of a mapping diagram is drawn
+as class boxes, as a relational side is drawn as tables); a box per class
+keeps the diagram the size of the vocabulary, not of the axioms; it is
+what both OWLGrEd and the SHACL tools converged on; and the axioms that
+fit no box are not lost but shown as nodes, with the formula and the
+sentence a click away. The cost is that a class box merges what several
+axioms say; the Inspector lists, for each row and line, the axioms and
+shapes it comes from.
+
+A force-directed overview in the style of VOWL is not needed: Grow,
+starting points and Add neighbours already handle large schemas, and
+apply to class boxes as they do to table boxes.
+
+% ════════════════════════════════════════════════════════════════════════════
+\section{The RDF profile}
+\label{sec:profile}
+
+\subsection{Encoding G}
+
+As a relational schema is an FBM schema in encoding~B, an RDF schema is
+an FBM schema in \emph{encoding~$\G$}:
+
+\begin{definition}
+\label{def:encG}
+A schema $S$ is in encoding~$\G$ when
+\begin{enumerate}
+  \item it has one root entity type $\Res$, identified by the reference
+    mode \emph{has IRI} with value type \emph{IRI} (sort \code{anyURI});
+  \item every named class $C$ is an entity type and a subtype of $\Res$
+    (directly, or through the stated superclasses of $C$), inheriting its
+    identifier; subtypes of $\Res$ are not exclusive, so an individual may
+    be in classes of unrelated hierarchies;
+  \item every object property $p$ is a binary fact type with both roles
+    played by $\Res$ (or by its stated domain and range, below), with no
+    uniqueness constraint other than the spanning one unless an axiom says
+    one;
+  \item every data property $p$ is a binary fact type whose second role is
+    played by a value type $\Lit_d$ per datatype $d$ that its range or
+    shape allows ($\Lit$, of sort text, when nothing says), and language
+    tags are part of the value (a later refinement may give $\Lit$ a
+    tag);
+  \item every axiom and every shape is a constraint, or a derivation rule
+    (Section~\ref{sec:rulesprofile}), keeping its source text and IRI
+    (\code{owlSource \{ kind, text, iri \}}, as relational constraints keep
+    \code{sqlSource});
+  \item the population is a data graph read at face value: $C(a)$ for
+    each $a\ \iri{rdf:type}\ C$, $p(a, b)$ for each triple, each node an
+    instance of $\Res$ with its IRI.
+\end{enumerate}
+\end{definition}
+
+Domains and ranges are kept in two ways at once: as constraints
+$\forall x\, y\, (p(x, y) \to C(x))$, so that accounting can report on
+them, and as role players, so that the class diagram can draw the
+property at $C$ and rules can type their variables. Where a property has
+no single named domain, its role is played by $\Res$ and the constraint
+says the rest (a union, an intersection).
+
+\emph{Blank nodes} are instances of $\Res$ without an IRI. FBM needs a
+reference value, so a blank node gets a labelled value of IRI
+(\code{\_:b1}, scoped to the file, the way \code{owlData.js} already reads
+anonymous nodes); rules treat it as a surrogate that a run invents
+(Section~\ref{sec:identification}).
+
+\emph{Literals} with a datatype FreeFBM's profile knows are values of
+their sort; others keep their lexical form, as a value that does not read
+as its datatype already does (\code{\{ raw \}} in the evaluator).
+
+\subsection{Validity: the closed reading}
+
+A population of an encoding-$\G$ schema is legal when it meets every
+constraint, read as a check on the graph as it is. This is the validity
+of \texttt{owl-export.tex} (a graph conforms to the shapes read as it is,
+with no inference first), now the meaning of the profile itself. The
+open world is therefore settled once, in the profile, and not again in
+every mapping: a mapping relates legal populations of two closed schemas,
+as for relational schemas.
+
+What a reasoner would infer is offered as an \emph{entailment regime} on
+loading the data graph: none, RDFS (the types that subclass links,
+domains and ranges give, which the import adds today) or OWL~2 RL
+materialisation (later). It changes the population, never the schema.
+
+\subsection{Shapes without a target class}
+
+A node shape with \code{sh:targetClass} $C$ is a set of constraints about
+$C$, drawn in $C$'s box. Other targets do not name a class:
+\code{sh:targetSubjectsOf} $p$, \code{sh:targetObjectsOf} $p$,
+\code{sh:targetNode}, and shapes reached only through \code{sh:node} or
+\code{sh:qualifiedValueShape}. Such a shape $N$ becomes a fully derived
+subtype of $\Res$ whose rule is its target ($N(x) \leftrightarrow \exists
+y\, p(x, y)$ for \code{sh:targetSubjectsOf}~$p$; a list of IRIs for
+\code{sh:targetNode}), drawn as a box marked \emph{«shape»}, with its
+constraints in it. A shape reached through \code{sh:node} is a
+\emph{shape condition}, not a set of focus nodes: $x$ conforms to $N$ is
+the formula of $N$'s constraints with $x$ free, inlined where
+\code{sh:node} occurs. Recursive shapes, whose meaning SHACL~1.0 leaves
+open, are refused with a note, as now.
+
+\subsection{Rules or constraints}
+\label{sec:rulesprofile}
+
+Whether $C \equiv E$, a chain, a sub-property or transitivity is a rule
+(derived) or a constraint (checked) is a choice about how to read the
+ontology, not about the ORM2 schema, so it belongs to the profile: the
+import dialog asks it as now (\code{OwlImportDialog.jsx}), and the RDF
+schema then has $C$ fully derived, or $r$ semi-derived, or the constraint.
+Derive ORM2 schema copies a derived element as derived, and its rule
+carries over with the other constraints (Section~\ref{sec:derive}), as
+Generate tables carries derived elements the other way. A switch in the
+Inspector of the RDF schema changes it later; as the profile is read-only
+otherwise, this is one of its few edits (with adding constraints, below).
+
+\subsection{Editing}
+
+An RDF schema is read-only, as a relational one is (\code{isReadOnlySchema}),
+for the same reason: it is the face of a file, and edits belong on the
+ORM2 side, from which a later \emph{Generate ontology} writes it again. It
+may get constraints (a carried translation, Section~\ref{sec:accounting})
+and change rule-or-constraint choices.
+
+% ════════════════════════════════════════════════════════════════════════════
+\section{Mapping rules over RDF schemas}
+\label{sec:rules}
+
+\subsection{What does not change}
+
+The rules of \texttt{schema-mappings.tex} are correspondences
+$\varphi(\bar x, \bar{\fv{y}}) \corr \psi(\bar{\fv{y}}, \bar z)$ between
+patterns, where only data values pass between the sides. An RDF schema in
+encoding~$\G$ is an FBM schema, so patterns over it are patterns as they
+are: fact atoms $p(x, y)$, type atoms $C(x)$, bindings $x \dataEq \fv{y}$,
+optional parts $\Opt{\fv{y}}$ for properties that may be missing, guarded
+negation for absence. Key-safety, coverage, runs, round trips and
+accounting apply unchanged. The IRI is a data value, the reference value
+of $\Res$, so $x \dataEq \fv{i}$ binds a frontier variable to a node's
+IRI.
+
+\subsection{Node atoms}
+
+As the table row atom abbreviates a row of encoding~B
+(Definition~5 of \texttt{schema-mappings.tex}), a \emph{node atom}
+abbreviates a node of encoding~$\G$ with some of its properties:
+\[
+  C\{\fv{i};\ p_1 = t_1, \ldots, p_n = t_n\}
+  \quad:=\quad
+  \exists x\,\big(C(x) \wedge x \dataEq \fv{i} \wedge
+    \textstyle\bigwedge_k \alpha_k(x)\big),
+\]
+with $\alpha_k$ as for row atoms (a value $\fv{y}$, an optional
+$\fv{y}?$, a constant, absence $-$, an object variable for an object
+property), and the IRI part $\fv{i}$ optional. A property with several
+values is not a column: $p = \fv{y}$ in a node atom says that \emph{some}
+value of $p$ is $\fv{y}$, so a rule over a multi-valued property has one
+match per value, which is what a fact type with a spanning uniqueness
+constraint needs. The rule editor writes node atoms where the pattern has
+that shape (\code{toRowAtoms} has the inverse for tables), and the class
+diagram draws them on mapping diagrams as table rows are drawn.
+
+\subsection{Identification: IRIs are surrogates}
+\label{sec:identification}
+
+On the RDF side every node is identified by its IRI. On the ORM2 side an
+entity type is identified by a reference mode, a composite identifier, or
+by its IRI if nothing better is known. This is the situation of Guess ORM2
+schema with surrogate keys, and the same two choices exist per class:
+\begin{description}
+  \item[keep the IRI] the ORM2 type has reference mode \emph{has IRI}, and
+    the rule passes the IRI:
+    \[
+      C\{\fv{i}\} \corr \exists x'\,(C'(x') \wedge x' \dataEq \fv{i}).
+    \]
+  \item[drop the IRI] the class has a key $\ax{HasKey}(C\ (k_1 \ldots
+    k_m))$ whose properties are functional and mandatory on $C$ (or a
+    shape says so), and the ORM2 type is identified by it:
+    \[
+      C\{k_1 = \fv{y}_1, \ldots, k_m = \fv{y}_m\}
+      \corr C'\langle \fv{y}_1, \ldots, \fv{y}_m\rangle,
+    \]
+    writing $C'\langle\ldots\rangle$ for the ORM2 instance with those
+    reference values. The IRI no longer passes; a run from ORM2 to RDF
+    invents it, by the minting the export already uses
+    (\code{nodeOf}: \iri{data\#Person\_P1}), and the round trip and the
+    equivalence summary compare IRIs up to renaming
+    (\code{surrogateRenaming}), as invented surrogates are compared now.
+\end{description}
+Key-safety of the second rule needs that $k_1, \ldots, k_m$ determine the
+node, which is the profile's key constraint read in the closed world: no
+two nodes share the key (the export's key shapes say exactly this). Under
+OWL's own semantics a \ax{HasKey} would instead merge the two nodes; the
+closed reading refuses them, as \texttt{owl-export.tex} decided. A key is
+offered as identifier only when this holds; otherwise the dialog keeps the
+IRI, today's fallback.
+
+Blank nodes are surrogates without a natural key: under ``keep the IRI''
+their labels pass and are fresh on the way back; under ``drop the IRI''
+they are identified by the key like other nodes.
+
+\subsection{The rule shapes Derive ORM2 schema writes}
+
+With $x$ an RDF node, $x'$ an ORM2 entity, and $\mathit{id}_C(x, \bar{\fv{y}})$
+the identification pattern of $C$ (its IRI or its key, as chosen):
+\begin{description}
+  \item[class] $\exists x\,(C(x) \wedge \mathit{id}_C(x, \bar{\fv{y}}))
+    \corr \exists x'\,(C'(x') \wedge \mathit{id}'_{C'}(x', \bar{\fv{y}}))$;
+    a subclass that inherits its supertype's identification needs only
+    the type atom with the supertype's identification, as Guess's
+    subtype tables do;
+  \item[object property] $\exists x\, y\,(p(x, y) \wedge
+    \mathit{id}_C(x, \bar{\fv{y}}) \wedge \mathit{id}_D(y, \bar{\fv{z}}))
+    \corr \exists x'\, y'\,(F_p(x', y') \wedge \ldots)$, with $C$, $D$
+    the players chosen for $p$'s roles;
+  \item[data property] the same with $y \dataEq \fv{v}$ and a value type
+    $V_p$ on the ORM2 side; when the property is the key that identifies
+    $C'$, no rule (its facts are the identification);
+  \item[inverse pair] $p$ and $q = p^{-}$ as one fact type $F$ with two
+    readings: the rule for $p$ as above, and $q$ either read as derived in
+    the profile ($q(y, x) \leftrightarrow p(x, y)$, Section~\ref{sec:rulesprofile})
+    or given a second rule $q(y, x) \corr F(x', y')$; the second needs the
+    profile constraint $q = p^{-}$ for bijectivity (coverage reports it
+    otherwise), and that constraint then fails on a graph that states only
+    one direction, which is the closed reading;
+  \item[reified class] a class $R$ keyed by its role properties
+    $r_1, \ldots, r_n$ and nothing else:
+    $R\{r_1 = y_1, \ldots, r_n = y_n\} \corr F_R(y'_1, \ldots, y'_n)$ with the
+    $y_i$ identified as their classes, the shape of Guess's junction
+    tables (\code{junctionRule}); objectified when something refers to $R$;
+  \item[class as unary] $C\{\fv{i}\} \corr U_C(x')$ with $x'$ of $C$'s
+    superclass, when the dialog reads a leaf class with one superclass
+    and no properties of its own as a unary (the subtype $\leftrightarrow$
+    unary transformation can change it afterwards);
+  \item[\emph{Thing}] no rule: \emph{Thing} on the ORM2 side corresponds
+    to $\Res$, and its rule is the class rule for $\Res$.
+\end{description}
+All of these are positive, acyclic, and key-safe, so the mapping is
+invertible by swapping sides, and running it RDF~$\to$~ORM2 gives today's
+sample population, while ORM2~$\to$~RDF gives the data graph the export
+writes (up to minted IRIs).
+
+\subsection{The open world and definitions spread over axioms}
+
+A first worry was that, since OWL is a set of axioms over an open world
+and a class may be defined in pieces, rule patterns would have to match
+axiom structures rather than rows. With the profile they do not:
+\begin{itemize}
+  \item \emph{Rules are about data, axioms are constraints.} A rule
+    relates classes and properties, which are vocabulary; an axiom is a
+    constraint of the RDF schema, as a CHECK or a foreign key is of a
+    relational one. A class defined in pieces over ten axioms is ten
+    constraints on one class, and one class rule.
+  \item \emph{Checks that need the axioms read them all together.}
+    Key-safety (does the key determine the node?), coverage (does every
+    fact of the RDF side come back?) and accounting read $\Sigma_S$, the
+    set of all constraints, through the chase; how the ontology spread
+    them over axioms does not matter.
+  \item \emph{Structural choices read axioms, rules do not.} That a
+    property is functional, or a class keyed, decides which rule Derive
+    writes, as a primary key decides Guess's rules. The dialog shows the
+    axioms behind each choice.
+  \item \emph{The open world is the profile's business.} The closed
+    reading and the entailment regime are fixed when the file is read
+    (Section~\ref{sec:profile}). A mapping between closed schemas is then
+    what it is for relational schemas; nothing in the rule language needs
+    to be open.
+\end{itemize}
+What remains open-world in spirit is what a reasoner would add, and the
+note on the schema says so once, as the import log does now.
+
+% ════════════════════════════════════════════════════════════════════════════
+\section{Derive ORM2 schema}
+\label{sec:derive}
+
+\subsection{The action}
+
+\emph{Schema › Derive ORM2 schema…} on an RDF schema (beside Guess ORM2
+schema…, which relational schemas have) opens a dialog in the style of
+\texttt{GuessOrmDialog.jsx}:
+\begin{itemize}
+  \item per class: identification (IRI, or one of the keys that qualify),
+    read as entity type, reified fact type (when it qualifies) or unary;
+    each with the axioms behind it;
+  \item per property: merged with its inverse or not; the name of a data
+    property's value type;
+  \item per hierarchy: whether roots get the common supertype \emph{Thing}
+    (forced when a property needs it, with the reason);
+  \item the derived elements, as the profile reads them, and whether each
+    is a view (fully derived) on the ORM2 side too;
+  \item ``Keep every constraint'' (carry what accounting finds lost, as
+    Generate tables does) and ``Keep the $n$ diagrams''.
+\end{itemize}
+Defaults are today's choices, so accepting the dialog gives today's
+schema. It adds the ORM2 schema, a diagram (auto laid out, or the twins of
+the RDF schema's diagrams by \code{carrySchemaDiagrams}) and the mapping
+as one undo step, runs the mapping to carry the sample population, and
+opens the Mappings tab.
+
+\subsection{Constraints: carried, not translated by hand}
+\label{sec:accounting}
+
+The RDF schema's constraints are FBM formulas over its vocabulary,
+produced by today's standard translation (\code{phi}). Derive does not
+translate them a second time: after the rules are written, constraint
+accounting gives each its status with respect to the ORM2 schema, and
+what is lost is carried by \code{proposeTranslation}, as Generate tables
+carries ORM2 constraints into tables. Domains and ranges then come out
+native (the role players), functional properties native (a uniqueness
+constraint Derive put in for the structure), a cardinality restriction a
+frequency, a disjointness an exclusion, and the rest formula constraints
+that \code{asGraphical} turns graphical where it can, which is what the
+importer does today, now with a reason the user can see per constraint.
+The other direction is as informative: an ORM2 constraint that the RDF
+side does not have (the disjointness of root types, implicit
+participation, a uniqueness that the closed reading assumes) is reported
+lost in the RDF schema, i.e.\ the ORM2 schema says more than the ontology.
+The equivalence summary says whether the two are equivalent.
+
+\subsection{What the colleague sees}
+
+Every choice is a rule in the Mappings tab, readable as a formula (and
+later a sentence), drawn on a mapping diagram with class boxes on the
+left and ORM2 on the right; every axiom is a constraint of the RDF schema
+with a status. Changing the mapping is done as for relational mappings:
+the dialog again, a named transformation of the ORM2 schema (objectify,
+flatten, unary $\leftrightarrow$ subtype, unary $\leftrightarrow$ boolean,
+which already rewrite the mapping), or by hand in Advanced mode.
+
+\subsection{The one-step import}
+\label{sec:shortcut}
+
+\emph{File › Import schema › OWL ontology and SHACL shapes…} keeps its
+current outcome, an ORM2 schema with its population, by reading the file
+into an RDF schema and running Derive with the defaults. The RDF schema
+and the mapping are then in the file too, so the question ``how was this
+derived'' has an answer; a checkbox in the import dialog may leave them
+out. FreeFBM's own files (with \code{ffbm:} annotations) still come back
+exactly by the existing \code{importOwl}, without a mapping, since their
+mapping is the export.
+
+\subsection{Generate ontology}
+
+The export is the other direction. In the same way as Generate tables
+makes a relational schema and a mapping from ORM2, \emph{Generate
+ontology} would make an RDF schema and a mapping, and the RDF schema would
+write Turtle. The export's choices (unaries as classes, reified fact
+types, IRIs minted from keys) then become visible rules too, and the
+correspondence of \texttt{owl-export.tex} becomes a statement about one
+mapping. This is the last stage, since the present export is complete and
+proved against its note.
+
+% ════════════════════════════════════════════════════════════════════════════
+\section{Example}
+\label{sec:example}
+
+Take the ontology
+\begin{quote}\small
+\ax{SubClassOf}(\cls{Student}\ \cls{Person}),\quad
+\ax{DataPropertyDomain}(\prop{studentNr}\ \cls{Student}),\quad
+\ax{FunctionalDataProperty}(\prop{studentNr}),\\
+\ax{HasKey}(\cls{Student}\ ()\ (\prop{studentNr})),\quad
+\ax{ObjectPropertyDomain}(\prop{enrolledIn}\ \cls{Student}),\quad
+\ax{ObjectPropertyRange}(\prop{enrolledIn}\ \cls{Course}),\\
+\ax{SubClassOf}(\cls{Student}\ \ax{ObjectMinCardinality}(1\ \prop{enrolledIn}))
+\end{quote}
+with a shape giving \prop{studentNr} \code{sh:minCount 1} on
+\cls{Student}.
+
+\emph{RDF schema.} $\Res$ (has IRI), subtypes $\cls{Person}$,
+$\cls{Student} \sqsubseteq \cls{Person}$, $\cls{Course}$; fact types
+$\prop{studentNr}(\cls{Student}, \Lit_{\mathit{string}})$ and
+$\prop{enrolledIn}(\cls{Student}, \cls{Course})$; constraints for the
+domain and range axioms, uniqueness on \prop{studentNr}'s first role
+(functional), external uniqueness on its second (the key), mandatory on
+both \prop{studentNr} (shape) and \prop{enrolledIn} (min cardinality). The
+class diagram has boxes \cls{Person}, \cls{Student} (row
+\prop{studentNr} : string $[1]$, key), \cls{Course}, a generalisation
+arrow, and a line \prop{enrolledIn} $[1..*]$ to \cls{Course}.
+
+\emph{Derive}, with \cls{Student}'s IRI dropped for its key and the
+others kept, and \emph{Thing} not needed:
+\[
+\begin{array}{l}
+\cls{Person}\{\fv{i}\} \corr \exists x'\,(\cls{Person}'(x') \wedge x' \dataEq \fv{i})\\[2pt]
+\cls{Student}\{\prop{studentNr} = \fv{n}\} \corr \cls{Student}'\langle\fv{n}\rangle\\[2pt]
+\exists x\, y\,\big(\prop{enrolledIn}(x, y) \wedge
+   \cls{Student}\{x;\ \prop{studentNr} = \fv{n}\} \wedge y \dataEq \fv{c}\big)\\
+   \qquad\corr \exists x'\, y'\,(x'\ \textit{is enrolled in}\ y' \wedge x' \dataEq \fv{n} \wedge y' \dataEq \fv{c})
+\end{array}
+\]
+(\cls{Course}'s rule as \cls{Person}'s). The first two rules disagree on
+\cls{Student}: an ORM2 \cls{Student} that inherits \cls{Person}'s
+identifier cannot also be identified by \prop{studentNr}. Either
+\cls{Student}' gets an identifier of its own (a subtype link that does
+not inherit; both rules stand, and the link fact type
+$\cls{Student}' \sqsubseteq \cls{Person}'$ relates the two via the IRI and
+the number), or \cls{Student} keeps the IRI with \prop{studentNr} an
+ordinary unique, mandatory fact type. Today's importer takes the second,
+and so would the default; the dialog shows both, which is the kind of
+choice the colleague asked about. Accounting then reports the domain and
+range constraints and the mandatory roles native, the key native (as an
+external uniqueness, or as the preferred identifier), and on the ORM2 side
+the disjointness of $\cls{Person}'$ and $\cls{Course}'$ as lost in the
+RDF schema, since the ontology does not say it.
+
+% ════════════════════════════════════════════════════════════════════════════
+\section{Plan}
+\label{sec:plan}
+
+Each stage is one or two PRs and leaves FreeFBM working.
+\begin{enumerate}
+  \item \emph{The profile.} Profile \code{rdf} (encoding~$\G$,
+    \texttt{src/rdf/}): import of a plain ontology, plain shapes or both
+    into an RDF schema, with today's parsers and today's \code{phi} for
+    the constraints, keeping \code{owlSource}; validation category ``RDF
+    Profile''; the population from the data graph with an entailment
+    regime (none or RDFS). Shown in the logical view (ORM2) only.
+  \item \emph{The class diagram.} The face of Section~\ref{sec:notation}
+    on the ERD view's machinery: class boxes, property rows with
+    multiplicities, object property lines, generalisations with
+    disjoint/complete labels, constraint nodes; RDF Inspector and Browser
+    (classes, properties, axioms and shapes, each with its source); the
+    record grid for individuals.
+  \item \emph{Derive ORM2 schema, the record-like core.} Classes,
+    subclasses, object and data properties, keys, IRIs as surrogates
+    (keep or drop), the dialog, the mapping, the run, accounting and
+    carrying; mapping diagrams with class boxes. This already covers most
+    SHACL application profiles (DCAT-AP, Core Person) and simple
+    ontologies.
+  \item \emph{Derive, the rest.} Reified classes, unaries, inverse pairs,
+    \emph{Thing} and union supertypes, derived elements; the one-step
+    import rebuilt on Derive, compared on the test set
+    (\texttt{owl-import-tests/}) with today's output, which it should
+    reproduce under the defaults.
+  \item \emph{Generate ontology.} The export as a mapping, the RDF schema
+    writing Turtle and shapes; \texttt{owl-roundtrip-check} and the
+    coverage check run through it.
+\end{enumerate}
+SHACL first or OWL first? The profile and the diagram take both from the
+start, since the parsers exist and a class box shows both. Stage~3 is
+naturally SHACL-shaped (cardinalities, datatypes, keys are what shapes
+say), so a SHACL file is the first good test of Derive, and OWL's richer
+axioms come in through accounting rather than through the rules.
+
+% ════════════════════════════════════════════════════════════════════════════
+\section{Questions for Jan}
+\label{sec:questions}
+
+\begin{enumerate}
+  \item \emph{One root $\Res$.} Encoding~$\G$ puts every class under one
+    root identified by IRI, so a node may be in unrelated classes, as RDF
+    allows. The ORM2 side then has separate roots or \emph{Thing}, as
+    today. Agreed, or should the profile already split roots?
+  \item \emph{Rule or constraint in the profile.} The choice between
+    reading $\equiv$, chains and transitivity as rules or as constraints
+    is proposed as a property of the RDF schema (asked on import, switched
+    in its Inspector), not of the mapping.
+  \item \emph{Entailment on loading data.} None, RDFS (today's default)
+    or, later, OWL~2 RL, chosen when the data graph is read.
+  \item \emph{One diagram for OWL and SHACL.} One class box per class with
+    what both say, shapes without a target class as \emph{«shape»} boxes;
+    or two faces, an ontology face and a shapes face, as the relational
+    profile has Tables and Logical.
+  \item \emph{The one-step import.} Keep it as a shortcut that leaves the
+    RDF schema and the mapping in the file (proposed), or let it make only
+    the ORM2 schema as now.
+  \item \emph{Generate ontology.} Worth doing as the last stage, or keep
+    the export as it is?
+\end{enumerate}
+
+\end{document}
