@@ -343,9 +343,10 @@ A schema $S$ is in encoding~$\G$ when
     its source text and IRI
     (\code{owlSource \{ kind, text, iri \}}, as relational constraints keep
     \code{sqlSource});
-  \item the population is a data graph read at face value: $C(a)$ for
+  \item the population is a data graph read at face value ($C(a)$ for
     each $a\ \iri{rdf:type}\ C$, $p(a, b)$ for each triple, each node an
-    instance of $\Res$ with its IRI.
+    instance of $\Res$ with its IRI), closed under the Horn part of the
+    axioms (Definition~\ref{def:closure}).
 \end{enumerate}
 \end{definition}
 
@@ -366,20 +367,53 @@ anonymous nodes); rules treat it as a surrogate that a run invents
 their sort; others keep their lexical form, as a value that does not read
 as its datatype already does (\code{\{ raw \}} in the evaluator).
 
-\subsection{Validity: the closed reading}
+\subsection{Validity: the closed reading of the closure}
 
-A population of an encoding-$\G$ schema is legal when it meets every
-constraint, read as a check on the graph as it is. This is the validity
-of \texttt{owl-export.tex} (a graph conforms to the shapes read as it is,
-with no inference first), now the meaning of the profile itself. The
-open world is therefore settled once, in the profile, and not again in
-every mapping: a mapping relates legal populations of two closed schemas,
-as for relational schemas.
+As in ORM2, where constraints over derived elements are checked on the
+stored population together with what the derivation rules give, a
+population of an encoding-$\G$ schema is the stated graph together with
+everything that follows from it \emph{by rules}, and it is legal when
+that whole meets every axiom and shape as a check.
 
-What a reasoner would infer is offered as an \emph{entailment regime} on
-loading the data graph: none, RDFS (the types that subclass links,
-domains and ranges give, which the import adds today) or OWL~2 RL
-materialisation (later). It changes the population, never the schema.
+\begin{definition}
+\label{def:closure}
+The \emph{Horn part} $H(S)$ of an encoding-$\G$ schema is the set of
+rules $\forall \bar x\,(\varphi \to \psi)$, with $\varphi$ a positive
+conjunction and $\psi$ an atom, that its axioms give: $C \sqsubseteq D$
+for named $D$ (and each conjunct of an intersection), domains and
+ranges, $E \sqsubseteq C$ for the class expressions OWL~2~RL allows on
+the left ($\sqcap$, $\sqcup$, $\exists p.D$, $\exists p.\{a\}$) and
+$C \sqsubseteq \forall p.D$, $C \sqsubseteq \exists p.\{a\}$ on the right,
+sub-properties, inverses, chains, symmetry and transitivity. The
+\emph{closure} $\overline{G}$ of a stated graph $G$ is the least
+population that contains $G$ and is closed under $H(S)$. $G$ is legal
+when $\overline{G}$ meets every axiom and shape of $S$.
+\end{definition}
+
+This is OWL~2~RL materialisation with one difference: the rules that
+infer \iri{owl:sameAs} (functional and inverse functional properties,
+\ax{HasKey}, maximum cardinality~1) are not applied, since the closed
+reading identifies a node with its IRI and reads two nodes with one key
+as a violation (one node per object, as \texttt{owl-export.tex}
+decided). Everything else that a reasoner could add is not a fact about
+named nodes: $C \sqsubseteq \exists p.D$ asks for a node nobody named,
+a disjunction for one of several facts, and these stay checks, as
+mandatory roles and inclusive-or constraints are in ORM2. The closure is
+finite and computed as semi-derived populations are now (least fixpoint,
+\code{derivedPopulation.js}); in FBM terms every class and property of
+the RDF schema is semi-derived, its stored part what the graph states and
+its rule the disjunction of the Horn rules with it as head. Today's
+import adds the RDFS part of this (types from subclass links, domains and
+ranges) and the facts of semi-derived fact types; the closure extends it
+to all of $H(S)$.
+
+On a graph that the export writes, which states every type and fact,
+the closure adds nothing, so the export's validity and this one agree
+there.
+
+The open world is therefore settled once, in the profile, and not again
+in every mapping: a mapping relates legal populations of two closed
+schemas, as for relational schemas.
 
 \subsection{Shapes without a target class}
 
@@ -402,11 +436,9 @@ open, are refused with a note, as now.
 
 In the RDF schema every axiom is a constraint: $C \equiv E$, a property
 chain, a sub-property and transitivity are checked on the graph as it is,
-which is the validity of \texttt{owl-export.tex} (every instance states
-all its types and facts). The RDF schema thus has one meaning, whatever
-ORM2 schema is derived from it. A graph that relies on inference for
-them (states $E$ but not $C$) is made legal by the entailment regime on
-loading, not by reading the axiom differently.
+on the closure of the graph (Definition~\ref{def:closure}), which already
+holds the facts such an axiom's Horn part gives. The RDF schema thus has
+one meaning, whatever ORM2 schema is derived from it.
 
 Whether such an axiom becomes a \emph{rule} on the ORM2 side is a design
 choice for the ORM2 schema, so it is made in Derive ORM2 schema's dialog
@@ -574,7 +606,7 @@ axiom structures rather than rows. With the profile they do not:
     writes, as a primary key decides Guess's rules. The dialog shows the
     axioms behind each choice.
   \item \emph{The open world is the profile's business.} The closed
-    reading and the entailment regime are fixed when the file is read
+    reading and the closure under the Horn part are fixed with the schema
     (Section~\ref{sec:profile}). A mapping between closed schemas is then
     what it is for relational schemas; nothing in the rule language needs
     to be open.
@@ -732,8 +764,8 @@ Each stage is one or two PRs and leaves FreeFBM working.
     \texttt{src/rdf/}): import of a plain ontology, plain shapes or both
     into an RDF schema, with today's parsers and today's \code{phi} for
     the constraints, keeping \code{owlSource}; validation category ``RDF
-    Profile''; the population from the data graph with an entailment
-    regime (none or RDFS). Shown in the logical view (ORM2) only.
+    Profile''; the population from the data graph and its closure
+    (Definition~\ref{def:closure}). Shown in the logical view (ORM2) only.
   \item \emph{The class diagram.} The face of Section~\ref{sec:notation}
     on the ERD view's machinery: class boxes, property rows with
     multiplicities, object property lines, generalisations with
@@ -766,8 +798,6 @@ axioms come in through accounting rather than through the rules.
 \label{sec:questions}
 
 \begin{enumerate}
-  \item \emph{Entailment on loading data.} None, RDFS (today's default)
-    or, later, OWL~2 RL, chosen when the data graph is read.
   \item \emph{One diagram for OWL and SHACL.} One class box per class with
     what both say, shapes without a target class as \emph{«shape»} boxes;
     or two faces, an ontology face and a shapes face, as the relational
