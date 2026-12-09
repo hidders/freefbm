@@ -581,7 +581,12 @@ schema…, which relational schemas have) opens a dialog in the style of
   \item per property: merged with its inverse or not; the name of a data
     property's value type;
   \item per hierarchy: whether roots get the common supertype \emph{Thing}
-    (forced when a property needs it, with the reason);
+    (forced when a property needs it, with the reason); separate ORM2 root
+    types are disjoint, which the ontology need not say, so accounting
+    reports that disjointness as lost in the RDF schema unless the ontology
+    states it (\ax{DisjointClasses}, or a shape) or no individual can be in
+    both; the RDF schema itself has no choice here, since OWL classes
+    overlap unless an axiom says otherwise;
   \item the derived elements, as the profile reads them, and whether each
     is a view (fully derived) on the ORM2 side too;
   \item ``Keep every constraint'' (carry what accounting finds lost, as
@@ -744,10 +749,6 @@ axioms come in through accounting rather than through the rules.
 \label{sec:questions}
 
 \begin{enumerate}
-  \item \emph{One root $\Res$.} Encoding~$\G$ puts every class under one
-    root identified by IRI, so a node may be in unrelated classes, as RDF
-    allows. The ORM2 side then has separate roots or \emph{Thing}, as
-    today. Agreed, or should the profile already split roots?
   \item \emph{Rule or constraint in the profile.} The choice between
     reading $\equiv$, chains and transitivity as rules or as constraints
     is proposed as a property of the RDF schema (asked on import, switched
