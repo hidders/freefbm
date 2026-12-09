@@ -971,7 +971,7 @@ export function migrateOldDiagram(diag, parsedOts, facts, constraints, constrain
 // (`schemaId`); see stampSchemaIds below and docs/logic/schema-mappings.tex.
 // `profile` says which restricted form the schema follows: 'orm2' (none) or
 // 'relational' (tables in encoding B).
-export const SCHEMA_PROFILES = ['orm2', 'relational']
+export const SCHEMA_PROFILES = ['orm2', 'relational', 'rdf']
 export const mkSchema = (name = 'Schema', profile = 'orm2') => ({ id: `schema_${uid()}`, name, profile })
 
 // The keys of the store whose items belong to a schema.

@@ -54,6 +54,13 @@ export function openOwlFiles({ path, content, shapes = null, data = null }, { im
     for (const t of pop.notes) log.push({ level: 'warn', text: t })
   }
   store.loadModel(full, null)
+  finishImport(path, log, 'owl')
+}
+
+// Lays out the diagram of a model an import just loaded (from the store),
+// marks it unsaved and shows the import log. Shared by the RDF profile's
+// import (src/rdf/openRdfFiles.js).
+export function finishImport(path, log, kind) {
   const s = useOrmStore.getState()
   const diagram = s.diagrams.find(d => d.id === s.activeDiagramId) ?? s.diagrams[0]
   const n = diagram?.occurrences?.length ?? 0
@@ -86,5 +93,5 @@ export function openOwlFiles({ path, content, shapes = null, data = null }, { im
   const st = useOrmStore.getState()
   st.markDirty()
   st.setImportedFrom(path)
-  st.setImportLog({ kind: 'owl', source: path.split(/[\\/]/).pop(), entries: log })
+  st.setImportLog({ kind, source: String(path ?? '').split(/[\\/]/).pop(), entries: log })
 }

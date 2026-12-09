@@ -16,6 +16,7 @@ import { mappingRuleIssues, mappingCoverageIssues, valuesText } from '../mapping
 import { tableRuleIssues } from '../relational/derivedTables.js'
 import { readingName } from '../mapping/mapping.js'
 import { namespaceIdOf } from './namespaces.js'
+import { rdfProfileIssues } from '../rdf/profileIssues.js'
 
 export const VALIDATION_CATEGORIES = {
   factTypeDefinition: {
@@ -53,6 +54,10 @@ export const VALIDATION_CATEGORIES = {
   relationalProfile: {
     label: 'Relational profile',
     description: 'Elements of a relational schema that are not a table, a column or a constraint over them',
+  },
+  rdfProfile: {
+    label: 'RDF profile',
+    description: 'Elements of an RDF schema that are not Resource, a class below it, a property or a constraint from an axiom or shape',
   },
   schemaScope: {
     label: 'Schemas',
@@ -867,6 +872,9 @@ export function runValidation(state, enabledCategories) {
       }
     }
   }
+
+  // ── RDF Profile (src/rdf/profileIssues.js) ──────────────────────────────────
+  if (enabledCategories.has('rdfProfile')) errors.push(...rdfProfileIssues(state))
 
   // ── Schemas ──────────────────────────────────────────────────────────────────
   // Every reference (role player, subtype end, constraint role or target, rule

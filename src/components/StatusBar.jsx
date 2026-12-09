@@ -2,7 +2,7 @@ import React from 'react'
 import { useOrmStore, useOrmStoreIgnoring } from '../store/ormStore'
 import { openDeleteFromSchema } from '../utils/deleteSelection'
 import { scopeToSchema, activeSchemaIdOf } from '../store/storeHelpers'
-import { activeRelationalFace, activeReadOnly } from '../relational/face'
+import { activeRelationalFace, activeReadOnly, isRdfSchema } from '../relational/face'
 
 const NOTICE_MS = 4000
 const ORPHAN_NOTICE_MS = 8000
@@ -191,7 +191,9 @@ export default function StatusBar() {
         <span style={{ fontSize: 11, color: 'var(--danger)', flex: 1, fontWeight: 600 }}>
           {notice.reason === 'locked'
             ? `The mapping ${notice.mapping} locks this schema to constraints only · add constraints, or unlock it in the Mappings tab`
-            : 'A relational schema is read-only · Transform… changes it, as a new version with a mapping from this one'}
+            : isRdfSchema(store, activeSchemaIdOf(store))
+              ? 'An RDF schema is read-only · it is the ontology or shapes graph it was imported from'
+              : 'A relational schema is read-only · Transform… changes it, as a new version with a mapping from this one'}
         </span>
         <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{zoomPercent(store.zoom)}%</span>
       </div>
@@ -199,6 +201,8 @@ export default function StatusBar() {
   }
   const hint = relFace
     ? 'Click a table, column or foreign key to inspect it · Drag a table to move it · Drag the canvas or Shift+click to select several · Transform… changes the schema'
+    : readOnly && isRdfSchema(store, activeSchemaIdOf(store))
+      ? 'An RDF schema, read-only · Drag to move · Its constraints are the axioms and shapes of its files'
     : readOnly
       ? 'The ORM2 schema that stores these tables, read-only · Drag to move · Adding or removing any part of a table adds or removes the whole table'
       : constructionHint || selectionHint || toolHint

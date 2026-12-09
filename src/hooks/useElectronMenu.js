@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react'
 import { useOrmStore, useOrmStoreIgnoring } from '../store/ormStore'
 import { triggerPdfExport } from '../utils/pdfExport'
-import { newModel, openModel, openModelPath, saveModel, importNormaModel, importOwlModel } from '../utils/fileActions'
+import { newModel, openModel, openModelPath, saveModel, importNormaModel, importOwlModel, importRdfModel } from '../utils/fileActions'
 import { removeSelectionFromDiagram, openDeleteFromSchema, canDeleteFromSchema } from '../utils/deleteSelection'
 import { undoRedo } from './useUndoRedo'
 import { textPanelOf, pageTextSelected } from '../utils/textPanel'
 import { isErdDiagram } from '../components/ErdView'
-import { activeReadOnly } from '../relational/face'
+import { activeReadOnly, isRdfSchema } from '../relational/face'
 import { activeSchemaIdOf } from '../store/storeHelpers'
 import { sqlSettings } from '../relational/enforcement'
 import { exportNorma } from '../export/norma'
@@ -35,6 +35,7 @@ export function useElectronMenu() {
     on('menu:open', () => openModel())
     on('menu:importNorma', () => importNormaModel())
     on('menu:importOwl', () => importOwlModel())
+    on('menu:importRdf', () => importRdfModel())
     on('menu:save', () => saveModel())
     on('menu:saveAs', () => saveModel({ saveAs: true }))
 
@@ -63,7 +64,7 @@ export function useElectronMenu() {
     on('menu:deleteFromSchema', () => {
       if (canDeleteFromSchema()) openDeleteFromSchema()
       else alert(activeReadOnly(useOrmStore.getState())
-        ? 'A relational schema changes only through transformations (Transform…).'
+        ? (isRdfSchema(useOrmStore.getState(), activeSchemaIdOf(useOrmStore.getState())) ? 'An RDF schema is read-only: it is the ontology or shapes it was imported from.' : 'A relational schema changes only through transformations (Transform…).')
         : 'Select the elements to delete first.')
     })
 

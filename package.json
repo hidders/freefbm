@@ -27,6 +27,7 @@
     "test:role-links": "node --test tests/diagram/*.test.mjs",
     "test:logic": "node --test tests/logic/*.test.mjs",
     "test:export": "node --test tests/export/*.test.mjs",
+    "test:rdf": "node --test tests/rdf/*.test.mjs",
     "test:verbalisation": "node --no-warnings scripts/verbalisation-golden.mjs",
     "verbalisation:coverage": "node --no-warnings scripts/verbalisation-golden.mjs --coverage"
   },

@@ -8,6 +8,7 @@ import { useOrmStore } from '../store/ormStore'
 import { openModelFile } from '../import/openModelFile'
 import { openOwlFiles } from '../import/openOwlFiles'
 import { importOwl } from '../import/owl'
+import { openRdfFiles } from '../rdf/openRdfFiles'
 
 const api = () => (typeof window !== 'undefined' ? window.electronAPI : null)
 
@@ -67,6 +68,18 @@ export async function importOwlModel() {
     if (first.choices?.length) useOrmStore.setState({ owlImportDialog: { files: result, first } })
     else openOwlFiles(result, { imported: first })
   } catch (err) { alert(`Failed to import the ontology.${err?.message ? `\n${err.message}` : ''}`) }
+}
+
+// File › Import schema › OWL ontology and SHACL shapes as an RDF schema…: the
+// same files read into an RDF schema (encoding G, src/rdf/encodingG.js), every
+// axiom and shape a constraint, beside the import into ORM2 above.
+export async function importRdfModel() {
+  if (!api()?.openOwl) return
+  if (!confirmDiscard('import an ontology as an RDF schema')) return
+  const result = await api().openOwl()
+  if (!result) return
+  if (result.error) { alert(result.error); return }
+  try { openRdfFiles(result) } catch (err) { alert(`Failed to import the ontology.${err?.message ? `\n${err.message}` : ''}`) }
 }
 
 // Resolves to true when the model was written.

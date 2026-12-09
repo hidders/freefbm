@@ -78,7 +78,7 @@ const pascal = (ws) => ws.map(w => w[0].toUpperCase() + w.slice(1)).join('')
 const idPart = (s) => s.replace(/[^\w]+/g, '_')
 
 const OWL1_DEFINING = new Set(['intersectionOf', 'unionOf', 'oneOf'].map(k => `${OWL}${k}`))
-function owl1Definitions(quads) {
+export function owl1Definitions(quads) {
   const classes = new Set(quads.filter(q => q.predicate.value === TYPE && q.object.value === `${OWL}Class` && q.subject.termType === 'NamedNode').map(q => q.subject.value))
   if (!quads.some(q => OWL1_DEFINING.has(q.predicate.value) && classes.has(q.subject.value) && q.subject.termType === 'NamedNode')) return quads
   const { blankNode, namedNode, quad } = DataFactory

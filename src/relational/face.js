@@ -34,10 +34,14 @@ export function activeRelationalFace(state) {
 
 // A relational schema is read-only in both faces: only transformations (and
 // the other operations that run as one undo step, store.historyBatch) change
-// it. Diagrams may still show or hide its tables, whole (tableUnits.js).
+// it. Diagrams may still show or hide its tables, whole (tableUnits.js). An
+// RDF schema (src/rdf/encodingG.js) is read-only too: it is the face of its
+// files, and changes belong on an ORM2 schema derived from it.
+export const READ_ONLY_PROFILES = ['relational', 'rdf']
 export function isReadOnlySchema(state, schemaId) {
-  return state.schemas?.find(x => x.id === schemaId)?.profile === 'relational'
+  return READ_ONLY_PROFILES.includes(state.schemas?.find(x => x.id === schemaId)?.profile)
 }
+export const isRdfSchema = (state, schemaId) => state.schemas?.find(x => x.id === schemaId)?.profile === 'rdf'
 
 // The active diagram shows a read-only schema (mapping diagrams excepted).
 // In its logical view, a relational schema that a mapping locks to

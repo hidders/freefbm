@@ -86,7 +86,7 @@ function factProblem(o, x, base) {
 // schema other than by adding constraints.
 export function refusedEdit(prev, next) {
   const schemas = next.schemas ?? prev.schemas ?? []
-  const rel = new Set(schemas.filter(s => s.profile === 'relational').map(s => s.id))
+  const rel = new Set(schemas.filter(s => s.profile === 'relational' || s.profile === 'rdf').map(s => s.id))
   const locked = (next.mappings ?? prev.mappings ?? []).some(m => m.lock) ? lockedSchemas({ mappings: next.mappings ?? prev.mappings }) : new Map()
   if (!rel.size && !locked.size) return null
   const guarded = (x) => x && !x._implicit && (rel.has(x.schemaId) || locked.has(x.schemaId))
