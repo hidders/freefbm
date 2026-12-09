@@ -3,6 +3,7 @@ import { useOrmStore, useOrmStoreIgnoring } from '../store/ormStore'
 import { activeSchemaIdOf, mappingOfDiagram, isViewMapping } from '../store/storeHelpers'
 import { NewSchemaMenu } from './SchemaStrip'
 import { isErdDiagram } from './ErdView'
+import { isClassDiagram, rdfViewOf } from '../rdf/classLayout'
 import { relationalView } from '../relational/relationalView'
 import { layoutOrmDiagram } from '../layout/ormLayout'
 import { layoutMappingDiagram } from '../layout/mappingLayout'
@@ -27,6 +28,8 @@ export default function DiagramTabs() {
     : allDiagrams.filter(d => (!activeSchemaId || d.schemaId === activeSchemaId) && !d.mappingId)
   const singleSchema    = (store.schemas?.length ?? 1) <= 1 && !(store.mappings?.length) && !(store.views?.length)
   const isRelational    = !mapping && store.schemas?.find(x => x.id === activeDiagram?.schemaId)?.profile === 'relational'
+  const isRdf           = !mapping && store.schemas?.find(x => x.id === activeDiagram?.schemaId)?.profile === 'rdf'
+  const classes         = isClassDiagram(store, activeDiagram)
   const schemaName      = (id) => store.schemas?.find(x => x.id === id)?.name ?? '?'
 
   const [editingId, setEditingId] = useState(null)
@@ -344,9 +347,16 @@ export default function DiagramTabs() {
           </div>
         )}
         {/* Growing mode: "+n" badges where neighbours are not shown, and how much of the schema is on a diagram. */}
-        {activeDiagram && !mapping && <GrowSwitch diagram={activeDiagram} />}
+        {activeDiagram && !mapping && !classes && <GrowSwitch diagram={activeDiagram} />}
         {/* Namespace tabs or fills and their legend (NamespaceLayer.jsx). */}
-        {activeDiagram && !isErdDiagram(store, activeDiagram) && (store.namespaces?.length ?? 0) > 1 && <NamespacesSwitch diagram={activeDiagram} />}
+        {activeDiagram && !isErdDiagram(store, activeDiagram) && !classes && (store.namespaces?.length ?? 0) > 1 && <NamespacesSwitch diagram={activeDiagram} />}
+        {/* An RDF schema's class diagram: Both | Ontology | Shapes, and a fresh layout. */}
+        {activeDiagram && classes && <RdfViewSwitch diagram={activeDiagram} />}
+        {activeDiagram && classes && (
+          <button title="Lay the classes out afresh (forgets the positions of moved boxes and nodes)" className="ui-btn"
+            onClick={() => useOrmStore.getState().resetErdPositions(activeDiagram.id)}
+          >Auto layout</button>
+        )}
         {/* A relational schema shows tables (an ERD), or in Advanced mode its logical (ORM2) view. */}
         {activeDiagram && isRelational && isErdDiagram(store, activeDiagram) && (
           <button title="Lay the tables out afresh (forgets the positions of moved tables)" className="ui-btn"
@@ -356,7 +366,7 @@ export default function DiagramTabs() {
         {activeDiagram && isRelational && isErdDiagram(store, activeDiagram) && <ErdLinesSwitch diagram={activeDiagram} />}
         {activeDiagram && isRelational && isErdDiagram(store, activeDiagram) && <ErdAssertionsSwitch diagram={activeDiagram} />}
         {/* An ORM2 diagram (not a mapping diagram): lay out everything afresh. */}
-        {activeDiagram && !mapping && !isErdDiagram(store, activeDiagram) && (activeDiagram.occurrences?.length ?? 0) > 0 && (
+        {activeDiagram && !mapping && !isErdDiagram(store, activeDiagram) && !classes && (activeDiagram.occurrences?.length ?? 0) > 0 && (
           <button title="Lay the whole diagram out afresh: moves every element, collapses reference modes, and draws each attribute's value type next to its entity type"
             className="ui-btn orm-auto-layout"
             onClick={() => {
@@ -366,7 +376,7 @@ export default function DiagramTabs() {
             }}
           >Auto layout</button>
         )}
-        {activeDiagram && isRelational && store.advancedMode && <FaceSwitch schemaId={activeDiagram.schemaId} logical={!!store.logicalViews?.[activeDiagram.schemaId]} />}
+        {activeDiagram && (isRelational || isRdf) && store.advancedMode && <FaceSwitch schemaId={activeDiagram.schemaId} logical={!!store.logicalViews?.[activeDiagram.schemaId]} rdf={isRdf} />}
         {/* With one schema the schema strip is hidden; a new schema starts here. */}
         {singleSchema && <NewSchemaMenu variant="tab" />}
       </div>
@@ -439,12 +449,40 @@ function ErdAssertionsSwitch({ diagram }) {
   )
 }
 
+// Both | Ontology | Shapes switch of an RDF class diagram (classLayout.js):
+// which sources it shows. Boxes keep Both's places; what a view lacks is faint.
+function RdfViewSwitch({ diagram }) {
+  const current = useOrmStore(s => rdfViewOf(s, diagram))
+  const opts = [
+    ['both', 'Both', 'Show what the ontology and the shapes say (what only the shapes say in green)'],
+    ['ontology', 'Ontology', 'Show what the ontology says (OWL and RDFS axioms)'],
+    ['shapes', 'Shapes', 'Show what the SHACL shapes say'],
+  ]
+  return (
+    <div style={{ display: 'flex', border: '1px solid var(--border)', borderRadius: 4, overflow: 'hidden', height: 22, boxSizing: 'border-box', flexShrink: 0, background: 'var(--bg-raised)' }}>
+      {opts.map(([id, label, title]) => (
+        <div key={id} title={title}
+          onClick={() => { if (id !== current) useOrmStore.getState().setRdfView(diagram.id, id) }}
+          style={{
+            padding: '0 9px', display: 'flex', alignItems: 'center', fontSize: 11, cursor: 'pointer', userSelect: 'none',
+            fontWeight: id === current ? 600 : 400,
+            background: id === current ? 'var(--col-schema-rdf)' : 'transparent',
+            color: id === current ? '#fff' : 'var(--ink-3)',
+          }}>{label}</div>
+      ))}
+    </div>
+  )
+}
+
 // Tables | Logical switch for a relational schema (Advanced mode): its
 // relational face, or its logical view, the ORM2 schema that stores it, in
 // the diagrams, the schema browser, the Inspector and the tool panel.
-function FaceSwitch({ schemaId, logical }) {
+function FaceSwitch({ schemaId, logical, rdf }) {
   const current = logical ? 'logical' : 'tables'
-  const opts = [
+  const opts = rdf ? [
+    ['tables', 'Classes', 'Show this RDF schema as a class diagram: classes with their properties, axioms and shapes as constraint nodes'],
+    ['logical', 'Logical', 'Show the ORM2 schema that stores this RDF schema (encoding G: Resource, its subtypes, binary fact types and formula constraints)'],
+  ] : [
     ['tables', 'Tables', "Show this schema as tables, keys and constraints (diagrams as crow's foot ERDs)"],
     ['logical', 'Logical', 'Show the ORM2 schema that stores this relational schema (its logical view)'],
   ]
@@ -456,7 +494,7 @@ function FaceSwitch({ schemaId, logical }) {
           style={{
             padding: '0 9px', display: 'flex', alignItems: 'center', fontSize: 11, cursor: 'pointer', userSelect: 'none',
             fontWeight: id === current ? 600 : 400,
-            background: id === current ? 'var(--col-schema-relational)' : 'transparent',
+            background: id === current ? (rdf ? 'var(--col-schema-rdf)' : 'var(--col-schema-relational)') : 'transparent',
             color: id === current ? '#fff' : 'var(--ink-3)',
           }}>{label}</div>
       ))}

@@ -65,7 +65,10 @@ export function finishImport(path, log, kind) {
   const diagram = s.diagrams.find(d => d.id === s.activeDiagramId) ?? s.diagrams[0]
   const n = diagram?.occurrences?.length ?? 0
   const c = diagram?.constraintOccurrences?.length ?? 0
-  if (n > MAX_LAID_OUT) {
+  if (kind === 'rdf') {
+    // An RDF schema's diagram is a class diagram, which lays itself out
+    // (rdf/classLayout.js); its logical view gets Auto layout when asked.
+  } else if (n > MAX_LAID_OUT) {
     // too large to lay out at once (and to read): start with an empty diagram
     s.applyDiagramLayout(diagram.id, { diagram: { ...diagram, occurrences: [], constraintOccurrences: [], subtypeOccurrences: [], subtypeEndpointOccs: {} } })
     log.push({ level: 'note', text: `The schema has ${n} types and fact types, too many for one diagram: the diagram starts empty. Grow (right of the diagram tabs) offers starting points and adds neighbours.` })
@@ -74,7 +77,7 @@ export function finishImport(path, log, kind) {
     s.applyDiagramLayout(diagram.id, { diagram: { ...diagram, constraintOccurrences: [] } })
     log.push({ level: 'note', text: `The schema has ${c} external constraints, too many to place on the diagram: it shows the types, fact types and subtype links without them. The constraints are in the schema (Browser, Constraints tab): the Browser's ready filter lists them, with Add all ready to put them on the diagram.`, action: { label: 'Show ready elements', run: 'browserReady' } })
   }
-  if (n && n <= MAX_LAID_OUT) {
+  if (kind !== 'rdf' && n && n <= MAX_LAID_OUT) {
     try {
       // value types that only give reference modes are drawn in their entity types
       const refFacts = new Set(), refValues = new Set()

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { isClassDiagram } from '../rdf/classLayout'
 import { useOrmStore, useOrmStoreIgnoring } from '../store/ormStore'
 import { triggerPdfExport } from '../utils/pdfExport'
 import { newModel, openModel, openModelPath, saveModel, importNormaModel, importOwlModel, importRdfModel } from '../utils/fileActions'
@@ -48,7 +49,8 @@ export function useElectronMenu() {
     }
     const onErd = () => {
       const st = useOrmStore.getState()
-      return isErdDiagram(st, st.diagrams?.find(d => d.id === st.activeDiagramId))
+      const ad = st.diagrams?.find(d => d.id === st.activeDiagramId)
+      return isErdDiagram(st, ad) || isClassDiagram(st, ad)
     }
     const edit = (cmd, modelAction) => on(`menu:${cmd}`, () => {
       if (typing() || ((cmd === 'copy' || cmd === 'cut') && pageTextSelected())) { api.nativeEdit(cmd); return }

@@ -13,6 +13,8 @@ import ConstraintNodes from './ConstraintNodes'
 import RoleConnectors, { MandatoryDots } from './RoleConnectors'
 import Minimap from './Minimap'
 import ErdView, { isErdDiagram } from './ErdView'
+import RdfView from './RdfView'
+import { isClassDiagram } from '../rdf/classLayout'
 import { BadgePopup, popupPos } from './BadgePopup'
 import { IMPORT_NOTE_SEVERITY } from '../utils/importNotes.js'
 import { MappingTints, MappingRules, AccountingBadges } from './MappingLayer'
@@ -532,7 +534,10 @@ export default function Canvas() {
   const activeDiagram = store.diagrams.find(d => d.id === store.activeDiagramId)
   const visibleNotes = activeDiagram?.notes ?? []
   // A relational schema's diagram may be drawn as a read-only ERD instead.
-  const erd = isErdDiagram(store, activeDiagram)
+  // An RDF schema's diagram is drawn as a class diagram (RdfView.jsx), read
+  // like an ERD: no tools, boxes found by the rubber band through the DOM.
+  const rdfClasses = isClassDiagram(store, activeDiagram)
+  const erd = isErdDiagram(store, activeDiagram) || rdfClasses
   // Namespace tabs, fills and legend (NamespaceLayer.jsx).
   const nsMarks = React.useMemo(() => (activeDiagram && !erd
       ? diagramNamespaceMarks(store, activeDiagram, [...visibleOts, ...visibleFacts]) : null),
@@ -893,7 +898,8 @@ export default function Canvas() {
     // or Space drag pans.
     {
       const st = useOrmStore.getState()
-      if (isErdDiagram(st, st.diagrams.find(d => d.id === st.activeDiagramId))) {
+      const ad = st.diagrams.find(d => d.id === st.activeDiagramId)
+      if (isErdDiagram(st, ad) || isClassDiagram(st, ad)) {
         if (e.button !== 0 && e.button !== 1) return
         e.preventDefault()
         if (e.button === 1 || spaceRef.current) {
@@ -1202,9 +1208,9 @@ export default function Canvas() {
       const occIds = []
       // ERD table boxes (ErdView.jsx: an ERD, or a mapping diagram's relational
       // sides) whose centre is in the band. An ERD draws nothing else.
-      for (const n of svgRef.current?.querySelectorAll('.erd-table[data-table-id]') ?? [])
+      for (const n of svgRef.current?.querySelectorAll('.erd-table[data-table-id], .rdf-class[data-table-id]') ?? [])
         if (inBand(Number(n.dataset.cx), Number(n.dataset.cy))) ids.push(n.dataset.tableId)
-      if (!isErdDiagram(store, diag)) {
+      if (!isErdDiagram(store, diag) && !isClassDiagram(store, diag)) {
         for (const o of visibleOts) {
           if (inBand(o.x, o.y)) { ids.push(o.id); if (o.occurrenceId) occIds.push(o.occurrenceId) }
         }
@@ -1447,7 +1453,7 @@ export default function Canvas() {
         <rect className="canvas-bg" width="100%" height="100%" fill="url(#gridLg)"/>
 
         <ViewportGroup>
-          {erd && <ErdView/>}
+          {erd && (rdfClasses ? <RdfView/> : <ErdView/>)}
           {!erd && <>
           {/* Mapping diagrams: each element tinted by its schema's side */}
           <MappingTints/>

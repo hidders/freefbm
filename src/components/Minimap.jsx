@@ -1,4 +1,5 @@
 import React, { useMemo, useCallback, useRef, useState, useEffect } from 'react'
+import { isClassDiagram, classDiagramParts } from '../rdf/classLayout'
 import { useOrmStore } from '../store/ormStore'
 import { nearestSubtypeEnds } from '../utils/subtypeEnds'
 import { useDiagramElements } from '../hooks/useDiagramElements'
@@ -21,7 +22,8 @@ export default function Minimap() {
   const { diagram, erdSchemaIds } = elems
   // A relational schema's diagram in its relational face is drawn as an ERD
   // (ErdView): the minimap shows its table boxes and foreign keys only.
-  const erd = isErdDiagram(store, diagram)
+  const classes = isClassDiagram(store, diagram)
+  const erd = isErdDiagram(store, diagram) || classes
   const visOts   = erd ? NONE : elems.objectTypes
   const visFacts = erd ? NONE : elems.facts
   const visCons  = erd ? NONE : elems.constraints
@@ -31,6 +33,11 @@ export default function Minimap() {
   const { erdBoxes, erdFks } = useMemo(() => {
     if (!diagram) return { erdBoxes: [], erdFks: [] }
     const st = useOrmStore.getState()
+    // An RDF class diagram: its class boxes (classLayout.js), no lines.
+    if (classes) {
+      try { return { erdBoxes: [...classDiagramParts(st, diagram).boxes.values()].map(b => ({ ...b, table: { id: b.id } })), erdFks: [] } }
+      catch { return { erdBoxes: [], erdFks: [] } }
+    }
     const sides = erd
       ? (() => { const model = relationalModel(st, diagram.schemaId); return [{ model, boxes: erdLayout(model, diagram) }] })()
       : (erdSchemaIds ?? []).map(sid => mappingErdBoxes(st, diagram, sid))
@@ -41,7 +48,7 @@ export default function Minimap() {
         if (a && b && a !== b) fks.push({ key: fk.constraintId, a, b })
       }
     return { erdBoxes: sides.flatMap(s => [...s.boxes.values()]), erdFks: fks }
-  }, [diagram, erd, erdSchemaIds?.join(), store.objectTypes, store.facts, store.constraints])   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [diagram, erd, classes, erdSchemaIds?.join(), store.objectTypes, store.facts, store.constraints])   // eslint-disable-line react-hooks/exhaustive-deps
 
   const [collapsed,  setCollapsed]  = useState(false)
   const [expandFrom, setExpandFrom] = useState(null)  // { x, y } pill coords held during expand start
