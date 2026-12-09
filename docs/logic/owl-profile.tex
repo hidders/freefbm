@@ -916,19 +916,18 @@ say), so a SHACL file is the first good test of Derive, and OWL's richer
 axioms come in through accounting rather than through the rules.
 
 % ════════════════════════════════════════════════════════════════════════════
-\section{Questions for Jan}
+\section{Decisions}
 \label{sec:questions}
 
-The earlier questions are settled (the notes dated 9 December above).
-New ones, from Section~\ref{sec:ontomode}:
+All questions are settled; Jan's decisions of 9 December 2026 are in
+the sections above. The last three, from Section~\ref{sec:ontomode}:
 \begin{enumerate}
-  \item \emph{Ontology-bound per schema} (proposed), or a global mode
-    like Basic and Advanced.
-  \item \emph{Alignment}: unchecked annotations first, then checked
-    through a mapping once the other ontology is imported (proposed), or
-    only through mappings.
-  \item \emph{Which of the eight features first.} Proposed: names and
-    IRIs, reuse and alignment, OWL or SHACL per constraint.
+  \item ontology-bound is a setting per schema (\code{schema.owl}), not
+    a global mode;
+  \item alignments start as unchecked annotations, and are checked
+    through a mapping once the other ontology is imported into the file;
+  \item the first features are names and IRIs, reuse and alignment, and
+    OWL or SHACL per constraint (items 1, 2 and 4).
 \end{enumerate}
 
 \end{document}
