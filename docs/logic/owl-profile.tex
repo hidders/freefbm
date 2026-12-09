@@ -306,6 +306,25 @@ sentence a click away. The cost is that a class box merges what several
 axioms say; the Inspector lists, for each row and line, the axioms and
 shapes it comes from.
 
+\paragraph{Ontology, shapes or both.} The diagram shows both by default
+(Jan, 9 December 2026: one picture of all that defines a concept), with a
+switch beside the diagram tabs, in the way of the ERD's Assertions
+switch: \emph{Both} | \emph{Ontology} | \emph{Shapes}. \emph{Ontology}
+leaves out what only shapes say (rows and lines no axiom gives,
+multiplicities from \code{sh:minCount}/\code{sh:maxCount}, SPARQL and
+other shape nodes, \emph{«shape»} boxes); \emph{Shapes} is the converse,
+and is the default for a file that is a shapes graph and declares little
+or no OWL, such as the SHACL application profiles (DCAT-AP, Core Person),
+where the shapes are the structure. Where both say something of one row
+the two are told apart: a multiplicity, datatype or class the shapes
+give is drawn in a second colour (or with a small \emph{sh} mark), and
+the Inspector names each source. Among existing tools, TopBraid EDG's
+diagrams put classes and property shapes in one diagram, and
+metaphactory's visual ontology editor shows one diagram of classes,
+relations and attributes with cardinalities while storing the ontology
+as OWL and SHACL (its published material does not say which part goes
+where); neither offers the switch.
+
 A force-directed overview in the style of VOWL is not needed: Grow,
 starting points and Add neighbours already handle large schemas, and
 apply to class boxes as they do to table boxes.
@@ -798,10 +817,6 @@ axioms come in through accounting rather than through the rules.
 \label{sec:questions}
 
 \begin{enumerate}
-  \item \emph{One diagram for OWL and SHACL.} One class box per class with
-    what both say, shapes without a target class as \emph{«shape»} boxes;
-    or two faces, an ontology face and a shapes face, as the relational
-    profile has Tables and Logical.
   \item \emph{The one-step import.} Keep it as a shortcut that leaves the
     RDF schema and the mapping in the file (proposed), or let it make only
     the ORM2 schema as now.
