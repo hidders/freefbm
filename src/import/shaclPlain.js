@@ -90,7 +90,13 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
   const named = (t) => t?.termType === 'NamedNode'
   const local = (iri) => iri.replace(/^.*[#/]/, '')
   const out = []
-  const add = (s, p, o) => { out.push(quad(s, typeof p === 'string' ? namedNode(p) : p, o)); return s }
+  // origin: each axiom's quad → the shapes it was read from (the RDF profile
+  // keeps each constraint's source text, src/rdf/encodingG.js)
+  const origin = new Map()
+  let cur = null
+  const add = (s, p, o) => { const q = quad(s, typeof p === 'string' ? namedNode(p) : p, o); out.push(q); if (cur) origin.set(q, cur); return s }
+  const from = (shapes, fn) => { const was = cur; cur = shapes; try { return fn() } finally { cur = was } }
+  const shapesOfUses = (p) => [...new Set((uses.get(p) ?? []).map(u => u.shape))]
   const node = (pairs) => { const b = blankNode(); for (const [p, o] of pairs) add(b, p, o); return b }
   const list = (items) => {
     if (!items.length) return namedNode(`${RDF}nil`)
@@ -205,11 +211,11 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
   const P = (p) => namedNode(p)
   const classOrUnion = (cs) => cs.length === 1 ? namedNode(cs[0]) : node([[`${OWL}unionOf`, list(cs.map(namedNode))]])
   for (const c of classes) add(namedNode(c), TYPE, namedNode(`${OWL}Class`))
-  for (const [c, bs] of sups) for (const b of bs) add(namedNode(c), `${RDFS}subClassOf`, namedNode(b))
+  for (const [c, bs] of sups) for (const b of bs) from(topShapes.filter(s => targetClasses(s).some(t => t.value === c) && g.objects(s, `${SH}class`).some(t => t.value === b)), () => add(namedNode(c), `${RDFS}subClassOf`, namedNode(b)))
   for (const p of objProps) add(P(p), TYPE, namedNode(`${OWL}ObjectProperty`))
   for (const p of dataProps) add(P(p), TYPE, namedNode(`${OWL}DatatypeProperty`))
-  for (const [p, cs] of domains) if (!og?.objects(p, `${RDFS}domain`).length) add(P(p), `${RDFS}domain`, classOrUnion(mostGeneral(cs)))
-  for (const [p, cs] of ranges) if (objProps.has(p) && !og?.objects(p, `${RDFS}range`).length) add(P(p), `${RDFS}range`, classOrUnion(mostGeneral(cs)))
+  for (const [p, cs] of domains) if (!og?.objects(p, `${RDFS}domain`).length) { const c = classOrUnion(mostGeneral(cs)); from(shapesOfUses(p), () => add(P(p), `${RDFS}domain`, c)) }
+  for (const [p, cs] of ranges) if (objProps.has(p) && !og?.objects(p, `${RDFS}range`).length) { const c = classOrUnion(mostGeneral(cs)); from(shapesOfUses(p), () => add(P(p), `${RDFS}range`, c)) }
 
   // ── value ranges of data properties ───────────────────────────────────────
   const FACETS = ['minInclusive', 'minExclusive', 'maxInclusive', 'maxExclusive']
@@ -273,7 +279,7 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
     const r = ranged.length === 1 ? dataRangeOf(ranged[0], dt) : null
     if (r) { consumedRange.add(ranged[0]); add(dtIri, `${OWL}equivalentClass`, r) }
     else if (dt) add(dtIri, `${OWL}equivalentClass`, namedNode(dt))
-    for (const p of ps) { sharedDatatypes.set(p, dtIri); add(P(p), `${RDFS}range`, dtIri) }
+    for (const p of ps) { sharedDatatypes.set(p, dtIri); from(shapesOfUses(p), () => add(P(p), `${RDFS}range`, dtIri)) }
     note(`${ps.map(local).join(', ')} share one value type, ${base}: a shape names their values together.`)
   }
   for (const p of dataProps) {
@@ -287,8 +293,7 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
       r = dataRangeOf(ranged[0].shape, dt)
       if (r) consumedRange.add(ranged[0].shape)
     }
-    if (r) add(P(p), `${RDFS}range`, r)
-    else if (dt) add(P(p), `${RDFS}range`, namedNode(dt))
+    from(shapesOfUses(p), () => { if (r) add(P(p), `${RDFS}range`, r); else if (dt) add(P(p), `${RDFS}range`, namedNode(dt)) })
   }
 
   // ── class expressions of shapes ───────────────────────────────────────────
@@ -394,7 +399,7 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
     }
     for (const k of ['equals', 'disjoint', 'lessThan', 'lessThanOrEquals']) for (const o of g.objects(ps, SH + k)) {
       if (!top || !named(o)) throw new Skip(`sh:${k} inside another shape`)
-      residual.push({ kind: k, focus, p: pe(pa), q: P(o.value), deontic: isDeontic(shape), what: what(shape) })
+      residual.push({ kind: k, focus, p: pe(pa), q: P(o.value), deontic: isDeontic(shape), what: what(shape), shape })
     }
     for (const k of ['pattern', 'minLength', 'maxLength', 'languageIn', 'uniqueLang', 'flags']) if (g.objects(ps, SH + k).length) leaveOut(`the string constraint sh:${k}`)
     return parts
@@ -402,7 +407,7 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
   // ── axioms ────────────────────────────────────────────────────────────────
   const SUB = `${RDFS}subClassOf`
   const axiom = (lhs, part, s) => {
-    add(lhs, SUB, part)
+    from([s], () => add(lhs, SUB, part))
     if (isDeontic(s) && part.termType === 'BlankNode') deontic.add(part.value)
   }
   const what = (s) => named(s) ? `The shape ${local(s.value)}` : 'A shape'
@@ -456,13 +461,13 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
       if (k) {
         if (isDeontic(s) || isDeontic(c)) warn(`The key of ${local(k.cls)} is deontic; it is read as a key.`)
         if (og && og.objects(k.cls, `${OWL}hasKey`).some(l => sameKey(og.list(l), k.paths))) continue
-        add(namedNode(k.cls), `${OWL}hasKey`, list(k.paths.map(pe)))
+        { const l = list(k.paths.map(pe)); from([s], () => add(namedNode(k.cls), `${OWL}hasKey`, l)) }
         for (const pa of k.paths) if (!objProps.has(pa.p) && !dataProps.has(pa.p) && !declaredKind(pa.p)) { dataProps.add(pa.p); add(P(pa.p), TYPE, namedNode(`${OWL}DatatypeProperty`)) }
         continue
       }
       const onGraph = !targetClasses(s).length && g.objects(s, `${SH}targetNode`).length > 0
       if (!focusClass && !onGraph) { leaveOut('a SPARQL constraint on subjects or objects of a property'); continue }
-      sparqlOut.push({ select, focus: onGraph ? null : focusClass, deontic: isDeontic(s) || isDeontic(c), what: what(s) })
+      sparqlOut.push({ select, focus: onGraph ? null : focusClass, deontic: isDeontic(s) || isDeontic(c), what: what(s), shape: s })
     }
   }
 
@@ -477,7 +482,7 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
   add(namedNode(ontIri ? ontIri.value : 'urn:freefbm:shapes'), `${RDFS}label`, literal(name))
   for (const [w, n] of left) warn(`Left out: ${w}${n > 1 ? ` (${n} times)` : ''}.`)
   note('The shapes graph is read as the ontology it describes: target classes are entity types, property shapes fact types, counts and value constraints constraints.')
-  return { quads: out, deontic, sparql: sparqlOut, residual, log, name }
+  return { quads: out, deontic, sparql: sparqlOut, residual, log, name, origin }
 
   // an ontology's key (its list's terms) is the key a query says
   function sameKey(terms, paths) {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { useOrmStore, useOrmStoreIgnoring } from '../store/ormStore'
-import { activeRelationalFace, activeReadOnly } from '../relational/face'
+import { activeRelationalFace, activeReadOnly, isRdfSchema } from '../relational/face'
 import { activeSchemaIdOf } from '../store/storeHelpers'
 import { DIAGRAM_FONT } from '../diagram/diagramFont'
 
@@ -553,6 +553,18 @@ export function NoteConnectorIcon({ active }) {
   )
 }
 
+// In place of the drawing tools for an RDF schema (src/rdf/encodingG.js): it
+// is the face of the files it was imported from, so it is not drawn by hand.
+function RdfTools() {
+  return (
+    <div style={{ padding: '6px 6px', fontSize: 11, color: 'var(--ink-2)', lineHeight: 1.45 }}>
+      An RDF schema is read-only: it is an ontology or a shapes graph as FreeFBM reads it, one root Resource with its
+      classes below it, each property a fact type and each axiom or shape a constraint, with its source text in the
+      Inspector. Add or remove its elements on a diagram from the schema browser.
+    </div>
+  )
+}
+
 // In place of the drawing tools for a relational schema showing its tables:
 // such a schema changes only by transformations (or by importing DDL).
 function RelationalTools({ advanced, logical }) {
@@ -595,6 +607,7 @@ export default function ToolPanel() {
   // In its logical view too: a relational schema is read-only.
   const relational = useOrmStore(s => activeReadOnly(s))
   const logical = useOrmStore(s => activeReadOnly(s) && !activeRelationalFace(s))
+  const rdf = useOrmStore(s => activeReadOnly(s) && isRdfSchema(s, activeSchemaIdOf(s)))
 
   return (
     <div style={{
@@ -650,7 +663,7 @@ export default function ToolPanel() {
         </span>
       </div>
 
-      {relational ? <RelationalTools advanced={advanced} logical={logical} /> : <>
+      {rdf ? <RdfTools /> : relational ? <RelationalTools advanced={advanced} logical={logical} /> : <>
       <button
         title="Select (S)"
         onClick={() => store.setTool('select')}
