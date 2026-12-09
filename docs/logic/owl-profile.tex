@@ -756,7 +756,68 @@ write Turtle. The export's choices (unaries as classes, reified fact
 types, IRIs minted from keys) then become visible rules too, and the
 correspondence of \texttt{owl-export.tex} becomes a statement about one
 mapping. This is the last stage, since the present export is complete and
-proved against its note.
+proved against its note. Jan (9 December 2026): worth doing, if only to
+show that ORM2 is a good vehicle for designing ontologies, which asks for
+the features of Section~\ref{sec:ontomode}.
+
+\subsection{Designing an ontology in ORM2}
+\label{sec:ontomode}
+
+When an ORM2 schema is meant to become an ontology, its author needs to
+say things that ORM2 does not, and that today's export decides alone.
+These belong to the ORM2 schema (they are the defaults of Generate
+ontology, as surrogates and views are of Generate tables, and they travel
+in the \code{ffbm:} annotations), and they are shown only when the schema
+is \emph{ontology-bound}: a setting of the schema (\code{schema.owl},
+beside \code{schema.sql}), not a global mode, so a file can hold an
+ontology-bound schema next to a plain one. When it is on, the Inspector
+has an \emph{Ontology} section per element, the schema Inspector the
+ontology header, and a diagram switch (in the way of the Namespaces
+switch) shows prefixed names and alignment badges on the shapes.
+\begin{enumerate}
+  \item \emph{Names and IRIs.} The namespace (built), and per element
+    the local name when it should differ from the ORM2 name; per fact type
+    the property name, which role is the subject, and the inverse
+    property's name if any (\emph{enrols in} reads well, \iri{ex:enrolledIn}
+    and \iri{ex:hasStudent} are what ontologies use).
+  \item \emph{Reuse and alignment.} An element whose namespace is an
+    existing vocabulary (\iri{foaf:}, \iri{schema:}) \emph{is} that term:
+    the export writes no declaration for it, only what this schema adds.
+    An element of the schema's own namespace may be \emph{aligned} with
+    existing terms: equivalent to, a subclass or sub-property of, or the
+    inverse of an IRI, exported as the OWL axiom. Unchecked at first;
+    once that ontology is imported into the file as an RDF schema, an
+    alignment is a mapping rule and accounting says whether the two agree.
+  \item \emph{Identification as IRIs.} Per entity type, an IRI template
+    built from its reference values (\iri{https://ex.org/person/\{PersonNr\}}),
+    or IRIs as identity (reference mode \emph{has IRI}, which FBM needs
+    when no natural key exists); the export's minting is the default.
+  \item \emph{OWL axiom, SHACL shape or both.} Per constraint, where it
+    goes: many ontology engineers keep cardinalities and keys out of OWL
+    (they infer instead of checking) and want them as shapes only, others
+    want domains and ranges in OWL only. Today's export writes both where
+    exact; the setting overrides it, and accounting on Generate's mapping
+    then says what an OWL-only or shape-only choice gives up.
+  \item \emph{Encoding choices per element.} A unary as a class or a
+    boolean property; an $n$-ary or objectified fact type as a reified
+    class, with its class and role property names (the qualified patterns
+    of PROV-O); a value type as a datatype restriction or a plain XML
+    Schema type.
+  \item \emph{Language-tagged text.} A value type of
+    \iri{rdf:langString} (a text with its language), which labels and
+    names need; and the model's languages (built: lexicon, base and view
+    language) as \iri{rdfs:label}s per language.
+  \item \emph{The ontology header.} Ontology IRI, version IRI,
+    \iri{owl:imports}, licence, creators and other Dublin Core terms;
+    SKOS-style definitions and notes (built: definitions and notes) and
+    annotation properties (built: custom properties).
+  \item \emph{Named individuals.} Reference data that belongs to the
+    ontology (countries, statuses): today a value range can only list data
+    values; an entity type whose instances are fixed named individuals is
+    exported as \ax{ObjectOneOf} and its population as the ABox.
+\end{enumerate}
+Items 1, 3, 5 and 7 are Generate's choices made visible; 2, 4 and 8 add
+meaning; 6 is small.
 
 % ════════════════════════════════════════════════════════════════════════════
 \section{Example}
@@ -844,6 +905,9 @@ Each stage is one or two PRs and leaves FreeFBM working.
   \item \emph{Generate ontology.} The export as a mapping, the RDF schema
     writing Turtle and shapes; \texttt{owl-roundtrip-check} and the
     coverage check run through it.
+  \item \emph{Ontology-bound schemas.} The setting and the features of
+    Section~\ref{sec:ontomode}, as Generate's defaults; alignment checked
+    against imported ontologies last.
 \end{enumerate}
 SHACL first or OWL first? The profile and the diagram take both from the
 start, since the parsers exist and a class box shows both. Stage~3 is
@@ -855,9 +919,16 @@ axioms come in through accounting rather than through the rules.
 \section{Questions for Jan}
 \label{sec:questions}
 
+The earlier questions are settled (the notes dated 9 December above).
+New ones, from Section~\ref{sec:ontomode}:
 \begin{enumerate}
-  \item \emph{Generate ontology.} Worth doing as the last stage, or keep
-    the export as it is?
+  \item \emph{Ontology-bound per schema} (proposed), or a global mode
+    like Basic and Advanced.
+  \item \emph{Alignment}: unchecked annotations first, then checked
+    through a mapping once the other ontology is imported (proposed), or
+    only through mappings.
+  \item \emph{Which of the eight features first.} Proposed: names and
+    IRIs, reuse and alignment, OWL or SHACL per constraint.
 \end{enumerate}
 
 \end{document}
