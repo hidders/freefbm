@@ -121,9 +121,10 @@ rules, runs, round trips, accounting, carrying constraints, mapping
 diagrams, Fold and the named transformations. What is new is the profile,
 its notation, and the rule shapes particular to RDF.
 
-The current one-step import stays, as a shortcut that does both steps
-(Section~\ref{sec:shortcut}), and so does the exact round trip of
-FreeFBM's own exports, which needs no mapping.
+The current one-step import goes (Jan, 9 December 2026): importing an
+ontology or shapes graph always gives an RDF schema, and the ORM2 schema
+always comes from Derive, as for relational schemas
+(Section~\ref{sec:shortcut}).
 
 % ════════════════════════════════════════════════════════════════════════════
 \section{What the importer does today}
@@ -696,17 +697,22 @@ the dialog again, a named transformation of the ORM2 schema (objectify,
 flatten, unary $\leftrightarrow$ subtype, unary $\leftrightarrow$ boolean,
 which already rewrite the mapping), or by hand in Advanced mode.
 
-\subsection{The one-step import}
+\subsection{No one-step import}
 \label{sec:shortcut}
 
-\emph{File › Import schema › OWL ontology and SHACL shapes…} keeps its
-current outcome, an ORM2 schema with its population, by reading the file
-into an RDF schema and running Derive with the defaults. The RDF schema
-and the mapping are then in the file too, so the question ``how was this
-derived'' has an answer; a checkbox in the import dialog may leave them
-out. FreeFBM's own files (with \code{ffbm:} annotations) still come back
-exactly by the existing \code{importOwl}, without a mapping, since their
-mapping is the export.
+There is none (Jan, 9 December 2026: simpler, unambiguous, and the same
+as for relational schemas; it can come back if users ask for it).
+\emph{File › Import schema › OWL ontology and SHACL shapes…} reads the
+files into an RDF schema with its population and its class diagram, and
+\emph{Schema › Derive ORM2 schema…} is the one way to an ORM2 schema.
+
+FreeFBM's own files keep their exact round trip through the same two
+steps: the \code{ffbm:} annotations (which element a class or property
+stands for, readings, identifiers, the reading of an axiom as a rule)
+become the defaults of Derive's dialog, so that Derive with its defaults
+gives back the schema that was exported, and \texttt{owl-roundtrip-check}
+tests export, import and Derive together. Until Derive can do this
+(stage~4), the menu keeps today's behaviour for those files.
 
 \subsection{Generate ontology}
 
@@ -798,10 +804,10 @@ Each stage is one or two PRs and leaves FreeFBM working.
     SHACL application profiles (DCAT-AP, Core Person) and simple
     ontologies.
   \item \emph{Derive, the rest.} Reified classes, unaries, inverse pairs,
-    \emph{Thing} and union supertypes, derived elements; the one-step
-    import rebuilt on Derive, compared on the test set
-    (\texttt{owl-import-tests/}) with today's output, which it should
-    reproduce under the defaults.
+    \emph{Thing} and union supertypes, derived elements, the \code{ffbm:} annotations as defaults; then
+    the one-step import is removed, after Derive with its defaults is
+    compared on the test set (\texttt{owl-import-tests/}) with today's
+    output, which it should reproduce.
   \item \emph{Generate ontology.} The export as a mapping, the RDF schema
     writing Turtle and shapes; \texttt{owl-roundtrip-check} and the
     coverage check run through it.
@@ -817,9 +823,6 @@ axioms come in through accounting rather than through the rules.
 \label{sec:questions}
 
 \begin{enumerate}
-  \item \emph{The one-step import.} Keep it as a shortcut that leaves the
-    RDF schema and the mapping in the file (proposed), or let it make only
-    the ORM2 schema as now.
   \item \emph{Generate ontology.} Worth doing as the last stage, or keep
     the export as it is?
 \end{enumerate}
