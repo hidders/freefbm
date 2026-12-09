@@ -20,6 +20,7 @@
 // A transitive closure [TC_{v,w} φ](s, t) holds when a chain of φ-steps
 // leads from s to t (or s = t, for TC*).
 
+import { constraintLabel, shortIris } from '../rdf/sourceLabel.js'
 import { readingLabel } from './atomReading.js'
 import { canonicalizePopulationData, factTupleSource, projCellKey } from '../utils/populationValidation.js'
 import { findRefMode, findCompositePI, findInheritedPI, propagateValueToPlayer } from '../utils/refMode.js'
@@ -1422,13 +1423,16 @@ export function formulaConstraintPopulationIssues(data, only) {
     const rule = upgradeRule(c.rule)
     const r = ev.closedFormula(rule, typing)
     if (r.error || r.holds) continue
-    const name = c.name ? `Formula constraint ${c.name}` : 'The formula constraint'
+    const nss = c.owlSource ? (data.namespaces ?? []) : null
+    const dflt = nss && (data.schemas ?? []).find(sc => sc.id === c.schemaId)?.namespaceId
+    const name = (nss && constraintLabel(c, nss, dflt)) || (c.name ? `Formula constraint ${c.name}` : 'The formula constraint')
     if (!r.counterexamples.length) {
       issues.push({ kind: 'formulaViolated', elementId: c.id, constraintId: c.id, message: `${name} does not hold for this population` })
       continue
     }
     for (const ce of r.counterexamples) {
-      const vals = r.vars.map(v => `${ctx.typeName(v.typeId)} ${formatCell(ce.get(v.id))}`).join(', ')
+      let vals = r.vars.map(v => `${ctx.typeName(v.typeId)} ${formatCell(ce.get(v.id))}`).join(', ')
+      if (nss) vals = shortIris(vals, nss, dflt)
       issues.push({ kind: 'formulaViolated', elementId: c.id, constraintId: c.id, message: `${name} fails for ${vals}` })
     }
     if (r.total > r.counterexamples.length)

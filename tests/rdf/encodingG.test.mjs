@@ -108,3 +108,15 @@ test('a data sub-property with another datatype meets its super-property by valu
   assert.ok(sub)
   assert.equal(makePopulationEvaluator(state(m)).closedFormula(sub.rule).holds, true)
 })
+
+test('problem messages name the axiom in DL notation, IRIs short', async () => {
+  const { constraintLabel } = await import('../../src/rdf/sourceLabel.js')
+  const ttl = `@prefix : <http://example.org/f#> . @prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+:Man owl:equivalentClass [ owl:intersectionOf ( :Person [ a owl:Restriction ; owl:onProperty :hasSex ; owl:someValuesFrom :Male ] ) ] .
+:hasSex a owl:ObjectProperty . :Person a owl:Class . :Male a owl:Class .`
+  const m = importRdf({ ontology: ttl }).data
+  const c = m.schema.externalConstraints.find(c => /equivalentClass/.test(c.owlSource.text))
+  assert.equal(c.owlSource.dl, '<http://example.org/f#Man> ≡ <http://example.org/f#Person> ⊓ ∃<http://example.org/f#hasSex>.<http://example.org/f#Male>')
+  const nss = m.schema.namespaces
+  assert.equal(constraintLabel(c, nss, m.schema.schemas[0].namespaceId), 'The axiom Man ≡ Person ⊓ ∃hasSex.Male')
+})

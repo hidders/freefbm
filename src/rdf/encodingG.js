@@ -38,6 +38,7 @@ import { owl1Definitions } from '../import/owlPlain.js'
 import { shapesAsOntology, isShapesGraph, declaresVocabulary } from '../import/shaclPlain.js'
 import { sparqlFormula, tidyCounts } from '../import/shapeFormulas.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
+import { dlAxiom } from './dl.js'
 import { mkNamespace, prefixFrom } from '../utils/namespaces.js'
 import { rlClosure, keyOf } from './closure.js'
 import { turtleOf, shapeTurtle } from './turtle.js'
@@ -255,7 +256,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
     else bs.add(b)
   }
   const prefixesAll = { ...prefixes }
-  const srcOfQuad = (gr, q) => ({ kind: 'axiom', text: turtleOf(gr, [q], prefixesAll), ...(named(q.subject) ? { iri: q.subject.value } : {}) })
+  const srcOfQuad = (gr, q) => { const dl = dlAxiom(gr, q); return { kind: 'axiom', text: turtleOf(gr, [q], prefixesAll), ...(dl ? { dl } : {}), ...(named(q.subject) ? { iri: q.subject.value } : {}) } }
   for (const ot of objectTypes) {
     if (ot.kind !== 'entity' || ot.id === RESOURCE_ID) continue
     const bs = [...(supsOf.get(ot.id) ?? [])]
@@ -463,7 +464,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
     const had = conKeys.get(key)
     if (had) {
       // one constraint, the sources of both
-      if (had.owlSource.text !== src.text) had.owlSource = { ...had.owlSource, text: `${had.owlSource.text}\n${src.text}`, ...(had.owlSource.kind !== src.kind ? { kind: 'both' } : {}) }
+      if (had.owlSource.text !== src.text) had.owlSource = { ...had.owlSource, text: `${had.owlSource.text}\n${src.text}`, ...(had.owlSource.kind !== src.kind ? { kind: 'both' } : {}), ...(had.owlSource.dl && src.dl && had.owlSource.dl !== src.dl ? { dl: `${had.owlSource.dl}\n${src.dl}` } : {}) }
       return
     }
     const c = { id: uid(`c_${++nCon}`), kind: 'constraint', constraintType: 'formula', rule, owlSource: src, ...(nameOfSource(src) ? { name: nameOfSource(src) } : {}), ...(deontic ? { deontic: true } : {}) }
