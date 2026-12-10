@@ -5,6 +5,7 @@ import { DIALECT_NAMES } from '../../relational/sqlNames.js'
 import { exportPostgresDdl } from '../../relational/ddlExport.js'
 import { exportSqlDdl } from '../../relational/sqlExport.js'
 import { guessOrmSchema } from '../../relational/guessOrm.js'
+import { deriveOrmSchema } from '../../rdf/deriveOrm.js'
 import { generateRelational, withViewChoices } from '../../relational/rmap.js'
 import { runMapping, withRunApplied } from '../../mapping/runMapping.js'
 import { carryLost } from './mappingSlice.js'
@@ -362,6 +363,78 @@ export const createSchemaSlice = (set, get) => ({
     const svg = typeof document !== 'undefined' ? document.querySelector('.canvas-bg')?.closest('svg') : null
     const r = svg?.getBoundingClientRect()
     get().fitToContent?.(r?.width || 1200, r?.height || 700)
+    get().setBottomPanelTab?.('mappings')
+    get().setBottomPanelCollapsed?.(false)
+    return { schemaId: schema.id, mappingId: built.mapping.id, stats: n }
+  },
+
+  // Derives an ORM2 schema from an RDF one (stage 3 of
+  // docs/logic/owl-profile.tex, rdf/deriveOrm.js): a new ORM2 schema with one
+  // diagram and the mapping from the RDF schema to it, as one undo step.
+  // ident: { classId: 'iri' | keyConstraintId } overrides the defaults. With
+  // assertions, each axiom and shape the ORM2 schema doesn't keep (constraint
+  // accounting) is carried as its translation; the sample population is
+  // carried by running the mapping. layout(state, diagramId) lays the new
+  // diagram out. Returns { schemaId, mappingId, stats }.
+  deriveOrmFromRdf(rdfSchemaId, { ident = {}, assertions = true, diagrams = true, layout = null } = {}) {
+    const st = get()
+    const rdf = st.schemas.find(x => x.id === rdfSchemaId)
+    if (!rdf) return null
+    const used = new Set(st.schemas.map(x => x.name))
+    let unique = `${rdf.name} (ORM2)`
+    for (let i = 2; used.has(unique); i++) unique = `${rdf.name} (ORM2) ${i}`
+    const schema = mkSchema(unique, 'orm2')
+    const built = deriveOrmSchema(st, rdfSchemaId, { schemaId: schema.id, ident, mappingName: `${rdf.name} to ${unique}` })
+    let added = [], carried = null, twins = [], laid = []
+    set(s => ({ historyBatch: (s.historyBatch ?? 0) + 1 }))
+    try {
+      set(s => ({
+        schemas: [...s.schemas, schema],
+        objectTypes: [...s.objectTypes, ...built.objectTypes],
+        facts: [...s.facts, ...built.facts],
+        subtypes: [...s.subtypes, ...built.subtypes],
+        constraints: [...s.constraints, ...built.constraints],
+        diagrams: [...s.diagrams, built.diagram],
+        mappings: [...(s.mappings ?? []), built.mapping],
+        isDirty: true,
+      }))
+      get().setActiveDiagram(built.diagram.id)
+      for (const c of built.constraints) get()._refreshInferredQueries(c.id)
+      if (assertions) {
+        try { added = carryLost(get, get().mappings.find(m => m.id === built.mapping.id), rdfSchemaId, null, { to: unique }) }
+        catch (err) { added = [`Axioms and shapes the ORM2 schema doesn't keep were not carried: ${err?.message ?? err}`] }
+      }
+      // the sample population
+      const now = get()
+      const rdfIds = new Set([...now.objectTypes, ...now.facts].filter(x => x.schemaId === rdfSchemaId).map(x => x.id))
+      if ([...rdfIds].some(id => now.populations?.[id]?.length || now.factPopulations?.[id]?.length)) {
+        try {
+          const run = runMapping(now, built.mapping, 'forward')
+          set(s => ({ ...withRunApplied(s, run) }))
+          const n = built.objectTypes.filter(o => o.kind === 'entity').reduce((k, o) => k + (run.populations?.[o.id]?.length ?? 0), 0)
+          carried = { n, problems: run.log.filter(l => l.level !== 'note') }
+        } catch (err) {
+          carried = { n: 0, problems: [{ level: 'warn', text: `The population was not carried over: ${err?.message ?? err}` }] }
+        }
+      }
+      laid = layoutDerived(get, built.diagram.id, layout)
+      if (diagrams) twins = get().carrySchemaDiagrams(built.mapping.id, rdfSchemaId, built.diagram.id, { layout })
+    } finally {
+      set(s => ({ historyBatch: Math.max(0, (s.historyBatch ?? 1) - 1) }))
+    }
+    const n = built.stats
+    get().setImportLog({ kind: 'derive', source: `${rdf.name} (derived ORM2 schema)`, entries: [
+      { level: 'note', text: `Schema ${unique}: ${n.entityTypes} entity types, ${n.valueTypes} value types, ${n.factTypes} fact types${n.subtypes ? `, ${n.subtypes} subtype links` : ''}${n.keys ? `; ${n.keys} classes identified by a key` : ''}` },
+      { level: 'note', text: `Mapping ${built.mapping.name}: ${n.rules} rules (Mappings tab: Run, Round trip, Account for constraints)` },
+      ...added.map(text => ({ level: /^Added/.test(text) ? 'note' : 'warn', text })),
+      ...(carried ? [{ level: 'note', text: `Carried the population over by running the mapping: ${carried.n} instances` }, ...carried.problems.slice(0, 20).map(l => ({ level: 'warn', text: l.text }))] : []),
+      ...(twins.length ? [{ level: 'note', text: `Diagrams of ${rdf.name} carried over: ${twins.length}` }] : []),
+      ...laid,
+      ...built.log,
+    ] })
+    const svg = typeof document !== 'undefined' ? document.querySelector('.canvas-bg')?.closest('svg') : null
+    const r = svg?.getBoundingClientRect()
+    get().fitToContent?.(r?.width || 1200, r?.height || 700)
     return { schemaId: schema.id, mappingId: built.mapping.id, stats: n }
   },
 
@@ -468,3 +541,27 @@ export const createSchemaSlice = (set, get) => ({
     if (target) get().setActiveDiagram(target.id)
   },
 })
+
+// Lays out a derived schema's diagram as the OWL import lays out its own:
+// past 250 types and fact types it starts empty, past 60 external
+// constraints it shows them off the diagram. Returns log entries.
+function layoutDerived(get, diagramId, layout) {
+  const out = []
+  const d = get().diagrams.find(x => x.id === diagramId)
+  if (!d || !layout) return out
+  const n = d.occurrences?.length ?? 0, c = d.constraintOccurrences?.length ?? 0
+  if (n > 250) {
+    get().applyDiagramLayout(diagramId, { diagram: { ...d, occurrences: [], constraintOccurrences: [], subtypeOccurrences: [], subtypeEndpointOccs: {} } })
+    out.push({ level: 'note', text: `The schema has ${n} types and fact types, too many for one diagram: the diagram starts empty. Grow (right of the diagram tabs) offers starting points and adds neighbours.` })
+    return out
+  }
+  if (c > 60) {
+    get().applyDiagramLayout(diagramId, { diagram: { ...d, constraintOccurrences: [] } })
+    out.push({ level: 'note', text: `The schema has ${c} external constraints, too many to place on the diagram: the Browser's ready filter lists them, with Add all ready to put them on the diagram.`, action: { label: 'Show ready elements', run: 'browserReady' } })
+  }
+  try {
+    const res = layout(get(), diagramId)
+    if (res) get().applyDiagramLayout(diagramId, res)
+  } catch (err) { out.push({ level: 'warn', text: `The diagram could not be laid out (${err?.message ?? err}); use Auto layout.` }) }
+  return out
+}

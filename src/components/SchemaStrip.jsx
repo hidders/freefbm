@@ -9,6 +9,7 @@ const FONT = 'var(--font-ui)'
 export const PROFILE_LABELS = {
   orm2:       { tag: 'ORM2', name: 'ORM2 schema',       color: 'var(--col-schema-orm2)' },
   relational: { tag: 'RM',   name: 'Relational schema', color: 'var(--col-schema-relational)' },
+  rdf:        { tag: 'RDF',  name: 'RDF schema',        color: 'var(--col-schema-rdf)' },
 }
 
 // The schemas of the file as a row of chips above the diagram tabs (workbench
@@ -190,7 +191,8 @@ export function NewSchemaMenu({ variant = 'strip' }) {
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
   const relSchemas = useOrmStore(useShallow(s => (s.schemas ?? []).filter(x => x.profile === 'relational')))
-  const ormSchemas = useOrmStore(useShallow(s => (s.schemas ?? []).filter(x => x.profile !== 'relational')))
+  const rdfSchemas = useOrmStore(useShallow(s => (s.schemas ?? []).filter(x => x.profile === 'rdf')))
+  const ormSchemas = useOrmStore(useShallow(s => (s.schemas ?? []).filter(x => x.profile !== 'relational' && x.profile !== 'rdf')))
   // Schemas with derived or semi-derived elements, which Refactor folds into a new version.
   const refactorable = useOrmStore(useShallow(s => (s.schemas ?? []).filter(x =>
     (s.objectTypes ?? []).some(o => o.schemaId === x.id && (o.derivation === 'derived' || o.derivation === 'semiDerived')) || (s.facts ?? []).some(f => f.schemaId === x.id && (f.derivation === 'derived' || f.derivation === 'semiDerived')))))
@@ -226,6 +228,22 @@ export function NewSchemaMenu({ variant = 'strip' }) {
           background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 6,
           boxShadow: 'var(--shadow-md)', padding: 4, fontFamily: FONT,
         }}>
+          {rdfSchemas.map(sc => (
+            <div key={`derive-${sc.id}`}
+              className="derive-orm-item"
+              onClick={() => { setOpen(false); useOrmStore.setState({ deriveOrmDialog: { rdfSchemaId: sc.id } }) }}
+              title="A new ORM2 schema derived from the classes and properties, with the mapping between them"
+              style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', borderRadius: 4, fontSize: 12, cursor: 'pointer', color: 'var(--ink-1)' }}
+              onMouseEnter={e => { e.currentTarget.style.background = 'var(--bg-hover)' }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}
+            >
+              <span style={{
+                fontSize: 9, fontWeight: 700, color: '#fff', background: PROFILE_LABELS.orm2.color,
+                borderRadius: 8, padding: '1px 5px', lineHeight: '12px',
+              }}>{PROFILE_LABELS.orm2.tag}</span>
+              ORM2 schema derived from {sc.name}…
+            </div>
+          ))}
           {relSchemas.map(sc => (
             <div key={sc.id}
               className="guess-orm-item"

@@ -298,6 +298,7 @@ function buildMenu(win) {
         { type: 'separator' },
         { id: 'schema:generateTables', label: 'Generate tables…',       click: schemaAction('schema:generateTables') },
         { id: 'schema:guessOrm',       label: 'Guess ORM2 schema…',     click: schemaAction('schema:guessOrm') },
+        { id: 'schema:deriveOrm',      label: 'Derive ORM2 schema…',    click: schemaAction('schema:deriveOrm') },
         { id: 'schema:transform',      label: 'Transform…',             click: schemaAction('schema:transform') },
         { id: 'schema:refactor',       label: 'Refactor derived elements…', click: schemaAction('schema:refactor') },
         { id: 'schema:derivedTable',   label: 'Add derived table',      click: schemaAction('schema:derivedTable') },

@@ -65,6 +65,11 @@ export function prepareLayout(state, diagramId, opts = {}) {
     if (ot?.kind === 'entity' || f?.objectified) nodeIds.push(id)
   }
   const isNode = new Set(nodeIds)
+  // Types drawn once per fact type they play (`spreadOccurrences`: a Thing the OWL
+  // import or Derive adds where a domain or range is missing), so they don't sit in
+  // the middle of every fact type as if they were central; one more occurrence
+  // holds their subtype links and their satellites (attributes, unaries, rings).
+  const spread = new Set(nodeIds.filter(id => otById.get(id)?.spreadOccurrences))
   const entityOf = (id) => otById.get(id) ?? factById.get(id)
 
   // Reference modes: collapsed unless a constraint on the entity's own role blocks it.
@@ -215,6 +220,26 @@ export function prepareLayout(state, diagramId, opts = {}) {
     const w = Math.max(s, readingW(f) + 16)
     nodes.push({ id: `f:${f.id}`, kind: 'fact', factId: f.id, w, h: s, offX: 0, er: (w + s) / 4 })
   }
+  // A spread type's copies: one per fact type (or objectified fact type) it plays in,
+  // its own expanded reference mode excepted.
+  const copies = []
+  const copyId = (typeId, fid) => `c:${typeId}:${fid}`
+  const copyFor = (typeId, fid) => spread.has(typeId) && refMode.get(typeId)?.rm.factId !== fid
+  for (const f of [...coreFacts, ...nodeIds.map(id => factById.get(id)).filter(f => f?.objectified)]) {
+    for (const p of new Set(players(f))) {
+      if (!copyFor(p, f.id)) continue
+      const { w, h } = sizeOf(p)
+      copies.push({ id: copyId(p, f.id), typeId: p, factId: f.id })
+      nodes.push({ id: copyId(p, f.id), kind: 'copy', w, h, offX: 0, er: (w + h) / 4 })
+    }
+  }
+  // The type's own occurrence stays only for its subtype links and satellites (or
+  // when nothing else shows it, or its reference mode is drawn expanded).
+  for (const id of spread) {
+    if (inSubtype.has(id) || blocks.get(id)?.rows.length || !copies.some(c => c.typeId === id) || refMode.get(id)?.collapsed === false) continue
+    blocks.delete(id)
+    nodes.splice(nodes.findIndex(n => n.id === id), 1)
+  }
 
   // Subtype hierarchies: each tree of subtype links (a subtype with several supertypes
   // hangs under its first) is laid out as a tidy tree, supertypes above, and takes part
@@ -263,10 +288,11 @@ export function prepareLayout(state, diagramId, opts = {}) {
     edges.push({ a, b, kind, oa: o(ma), ob: o(mb), len: radOf(ma) + radOf(mb) + GAP })
   }
   const memberOf = (typeId) => nodeOf(typeId) ? typeId : null
-  for (const f of coreFacts) for (const p of players(f)) addEdge(`f:${f.id}`, memberOf(p), 'role')
+  const playerMember = (p, fid) => copyFor(p, fid) ? copyId(p, fid) : memberOf(p)
+  for (const f of coreFacts) for (const p of players(f)) addEdge(`f:${f.id}`, playerMember(p, f.id), 'role')
   for (const id of nodeIds) {
     const f = factById.get(id)
-    if (f?.objectified) for (const p of players(f)) addEdge(id, memberOf(p), 'role')
+    if (f?.objectified) for (const p of players(f)) addEdge(id, playerMember(p, id), 'role')
   }
   for (const st of subtypes) addEdge(memberOf(st.subId), memberOf(st.superId), 'subtype')
   // A type or fact type that only constraints tie to the rest (a class defined as the
@@ -315,7 +341,7 @@ export function prepareLayout(state, diagramId, opts = {}) {
   return {
     diagram, state, otById, factById, firstOcc, refMode, collapsedFacts,
     facts, valueIds, satVts, subtypes, blocks, coreFacts, sizeOf,
-    nodes, edges, below, trees,
+    nodes, edges, below, trees, copies,
   }
 }
 
@@ -723,6 +749,13 @@ export function finishLayout(plan, placed) {
       emit(row.fact.id, ex + flip * row.fx, ey + drop + row.fy, { ...keepFrom(row.fact.id), orientation: 'horizontal', ...(roleOrder ? { roleOrder } : {}), uniquenessBelow: false, ...beside })
     }
   }
+  // Copies of spread types, one beside each fact type they play in.
+  const copyOcc = new Map()   // `${typeId}|${factId}` → occurrence id
+  for (const cp of plan.copies ?? []) {
+    const c = centres.get(cp.id)
+    if (!c) continue
+    copyOcc.set(`${cp.typeId}|${cp.factId}`, emit(cp.typeId, c.x, c.y, {}, sizeOf(cp.typeId)).id)
+  }
   // Other value types.
   for (const v of valueIds) {
     if (satVts.has(v)) continue
@@ -730,13 +763,13 @@ export function finishLayout(plan, placed) {
     emit(v, c.x, c.y, {}, sizeOf(v))
   }
   // Core fact types.
-  const typeAt = (typeId) => {
-    const id = newId.get(typeId)
+  const typeAt = (typeId, factId) => {
+    const id = (factId && copyOcc.get(`${typeId}|${factId}`)) ?? newId.get(typeId)
     return id ? at.get(id) : null
   }
   for (const f of coreFacts) {
     const c = centres.get(`f:${f.id}`)
-    const o = orientFact(f, c, (ri) => typeAt(f.roles[ri].objectTypeId))
+    const o = orientFact(f, c, (ri) => typeAt(f.roles[ri].objectTypeId, f.id))
     const extra = { ...keepFrom(f.id), orientation: o.orientation, uniquenessBelow: o.uniquenessBelow }
     if (o.roleOrder) extra.roleOrder = o.roleOrder
     emit(f.id, c.x, c.y, extra)
@@ -747,13 +780,21 @@ export function finishLayout(plan, placed) {
     if (!f?.objectified) continue
     const occ = out.find(o => o.id === nodeOccId.get(id))
     // Bars away from the players' side.
-    const above = f.roles.filter(r => { const p = typeAt(r.objectTypeId); return p && p.y < occ.y }).length
+    const above = f.roles.filter(r => { const p = typeAt(r.objectTypeId, id); return p && p.y < occ.y }).length
     occ.uniquenessBelow = above > f.roles.length / 2
   }
 
   // Reference modes: hidden owned occurrences when collapsed; owned visible ones when not.
   const expandedRefModeOccs = []
   for (const [id, { rm, collapsed }] of refMode) {
+    // A spread type's copies each show the collapsed reference mode too.
+    const copyOwners = collapsed ? (plan.copies ?? []).filter(c => c.typeId === id).map(c => copyOcc.get(`${id}|${c.factId}`)).filter(Boolean) : []
+    for (const ownerOcc of copyOwners) {
+      const ownerAt = at.get(ownerOcc)
+      const ft = mkOcc(rm.factId, ownerAt.x + 80, ownerAt.y, { refModeOwnerOccId: ownerOcc })
+      out.push(mkOcc(rm.vtId, ownerAt.x + 160, ownerAt.y, { refModeOwnerOccId: ownerOcc }), ft)
+      if (!newId.has(rm.factId) && !nodeOccId.has(id)) newId.set(rm.factId, ft.id)
+    }
     const ownerOcc = nodeOccId.get(id)
     if (!ownerOcc) continue
     const ownerAt = at.get(ownerOcc)

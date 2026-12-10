@@ -463,7 +463,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
     if (objectifiedIris.has(c)) continue
     const node = c.startsWith('union:') || c === THING ? null : DataFactory.namedNode(c)
     const key = node ? nsOfIri(c) : defaultKey
-    const ot = { id: uid(`ot_${nameOfKey(c)}`), kind: 'entity', name: freshName(nameOfKey(c), key), _ns: key, ...(node ? { ...lexiconOf(node), ...docOf(node) } : {}) }
+    const ot = { id: uid(`ot_${nameOfKey(c)}`), kind: 'entity', name: freshName(nameOfKey(c), key), _ns: key, ...(node ? { ...lexiconOf(node), ...docOf(node) } : {}), ...(c === THING ? { spreadOccurrences: true } : {}) }
     objectTypes.push(ot)
     typeOfKey.set(c, ot.id)
   }
