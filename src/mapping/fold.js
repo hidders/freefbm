@@ -42,6 +42,7 @@ import { projCellKey } from '../utils/populationValidation.js'
 import { uid, mkConstraint } from '../store/storeHelpers.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 import { withImplicitRules } from './sameModel.js'
+import { formulaKey } from '../rdf/keys.js'
 
 const other = (side) => (side === 'source' ? 'target' : 'source')
 const keyOf = (cell) => JSON.stringify(projCellKey(cell))
@@ -84,6 +85,42 @@ export function schemeParts(typeId, ctx, els) {
   })
 }
 
+// Keys said as formulas (an RDF schema's HasKey axioms, rdf/keys.js) of a
+// type or its supertypes, nearest first, each as scheme parts like
+// schemeParts' ({ factId, entityRoleIndex, roleIndex, player, from, n }).
+const formulaKeyCache = new WeakMap()
+export function formulaKeyParts(typeId, ctx, els) {
+  const cons = els.constraints ?? []
+  let byType = formulaKeyCache.get(cons)
+  if (!byType) {
+    byType = new Map()
+    for (const c of cons) {
+      if (c.constraintType !== 'formula' || c.deontic || !c.rule) continue
+      const k = formulaKey(c.rule)
+      if (!k) continue
+      if (!byType.has(k.typeId)) byType.set(k.typeId, [])
+      byType.get(k.typeId).push(k.parts)
+    }
+    formulaKeyCache.set(cons, byType)
+  }
+  const out = []
+  const order = [typeId, ...supertypesOf(typeId, els)]
+  for (const t of order) for (const parts of byType.get(t) ?? []) {
+    let from = 0, ok = true
+    const ps = parts.map(({ factId, end }) => {
+      const f = ctx.factById.get(factId)
+      const player = f?.roles[1 - end]?.objectTypeId
+      if (!f || f.roles.length !== 2 || !player) ok = false
+      const n = ok ? (keyLeaves(player, ctx, els)?.length ?? 1) : 1
+      const q = { factId, entityRoleIndex: end, roleIndex: 1 - end, player, from, n }
+      from += n
+      return q
+    })
+    if (ok) out.push(ps)
+  }
+  return out
+}
+
 // All supertypes of a type.
 function supertypesOf(typeId, els) {
   const out = new Set(), todo = [typeId]
@@ -115,6 +152,7 @@ function atomicOf(side, ctx, els) {
   const partVars = new Set()  // variables that are reference parts of another
   const alts = new Map()      // variable → [{ typeId, key }]: supertypes' identifiers it names
   const memo = new Map()
+  const byKey = new Map()     // variable → the formula key's parts that name it
   const keyOfVar = (id, depth = 0) => {
     if (memo.has(id)) return memo.get(id)
     let out = null
@@ -122,17 +160,24 @@ function atomicOf(side, ctx, els) {
     else if (consts.has(id)) out = [{ c: consts.get(id) }]
     else if (depth < 6) {
       const v = vars.get(id)
-      const parts = v && schemeParts(v.typeId, ctx, els)
-      if (parts) {
-        out = []
+      const by = (parts) => {
+        const got = [], atoms = []
         for (const p of parts) {
           const a = facts.find(x => x.factId === p.factId && x.args[p.entityRoleIndex] === id && x.args[p.roleIndex])
           const sub = a && keyOfVar(a.args[p.roleIndex], depth + 1)
-          if (!sub) { out = null; break }
-          used.add(a)
-          partVars.add(a.args[p.roleIndex])
-          out.push(...sub)
+          if (!sub) return null
+          atoms.push([a, p]); got.push(...sub)
         }
+        for (const [a, p] of atoms) { used.add(a); partVars.add(a.args[p.roleIndex]) }
+        return got
+      }
+      const parts = v && schemeParts(v.typeId, ctx, els)
+      if (parts) out = by(parts)
+      // A node named by a key said as a formula instead of its IRI (Derive's
+      // rules for a class identified by a key).
+      if (!out && v) for (const kp of formulaKeyParts(v.typeId, ctx, els)) {
+        out = by(kp)
+        if (out) { byKey.set(id, kp); break }
       }
     }
     memo.set(id, out)
@@ -186,7 +231,8 @@ function atomicOf(side, ctx, els) {
       && !facts.some(a => used.has(a) && a.args.some((x, i) => x === v.id && !at(v.typeId, ctx.factById.get(a.factId)?.roles[i]?.objectTypeId))))
     if (roots.length !== 1 || !roots[0]) return null
     const key = keyOfVar(roots[0].id)
-    return key ? { kind: 'entity', typeId: typed ? typed.typeId : roots[0].typeId, key, ...(alts.has(roots[0].id) ? { alt: alts.get(roots[0].id) } : {}) } : null
+    return key ? { kind: 'entity', typeId: typed ? typed.typeId : roots[0].typeId, key, ...(alts.has(roots[0].id) ? { alt: alts.get(roots[0].id) } : {}),
+      ...(byKey.has(roots[0].id) ? { parts: byKey.get(roots[0].id) } : {}) } : null
   }
   return null
 }

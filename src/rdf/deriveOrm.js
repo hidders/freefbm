@@ -127,10 +127,10 @@ export function analyseRdf(state, schemaId) {
     if (!root) forcedIri = 'a subclass is identified as its superclass is'
     else if (thing.needed) forcedIri = 'every root class is below Thing, identified by IRI'
     for (const k of keys) if (forcedIri) { k.ok = false; if (!k.why.includes(forcedIri)) k.why.push(forcedIri) }
-    // (The IRI is kept by default: constraint accounting and carrying follow
-    // a class's IRI; a key is offered, and identifies the class when chosen.)
+    // A qualifying key identifies the class by default (the fewest
+    // properties); carrying names its nodes by the key (translate.js).
     const best = keys.filter(k => k.ok).sort((a, b) => a.parts.length - b.parts.length)[0]
-    return { id, name: c.name, iri: c.ot.iri ?? null, supers, root, keys, ident: 'iri', bestKey: best?.id ?? null, forcedIri }
+    return { id, name: c.name, iri: c.ot.iri ?? null, supers, root, keys, ident: best?.id ?? 'iri', bestKey: best?.id ?? null, forcedIri }
   })
   // a key over an object property needs its range identified first: no cycles
   const byId = new Map(classes.map(c => [c.id, c]))

@@ -81,13 +81,20 @@ export function carryLost(get, m, schemaId, elementIds, { to = 'the new version'
   // Lost ones, and ones accounting cannot decide (the chase may not end,
   // say a mandatory role its own type plays): carried when the translation
   // is found to keep them, which settles the question either way.
-  for (const x of xs.filter(e => e.status === 'lost' || e.status === 'unknown')) {
+  // Each translation is checked against the state as it was before this
+  // pass carried anything (one state, so the checks share their caches;
+  // checking each against the ones carried before it made Pizza's hundreds
+  // take a quarter of an hour). A translation that keeps its constraint
+  // keeps it with more constraints too; one that needs the others is
+  // undecided here and checked again, with all of them, in the second pass.
+  const base = get()
+  const proposals = xs.filter(e => e.status === 'lost' || e.status === 'unknown').map(x => ({ x, p: proposeTranslation(base, m, x, 'source') }))
+  for (const { x, p } of proposals) {
     const kind = x.entry?.kind ?? 'constraint'
     let what = x.label || (x.entry?.subject ? `${kind} · ${x.entry.subject}` : kind)
     if (!x.label && !x.entry?.subject && x.entry?.formula) {
       try { what = `${kind} ${formulaToString(x.entry.formula, (ctx ??= makeContext(get())))}` } catch { /* the kind alone */ }
     }
-    const p = proposeTranslation(get(), m, x, 'source')
     if (!last && x.status === 'unknown' && (p.error || p.errors?.length || !['native', 'implied'].includes(p.status))) { undecided.set(x.key, x); continue }
     // A lost one whose translation accounting could not check (the chase
     // did not end) is carried all the same: without it, it is lost for sure.

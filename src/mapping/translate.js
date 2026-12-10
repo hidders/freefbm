@@ -58,6 +58,33 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
     const deontic = f.t === 'obligatory'
     if (deontic) f = f.arg
     const atomics = atomicRules(mapping, X, ctxX, els)
+    // A type whose rule names its instances by a key said as a formula (an
+    // RDF class Derive identified by a key: fold.js formulaKeyParts) is named
+    // by that key here too, not by its reference scheme (the IRI).
+    const keyedMemo = new Map()
+    const keyedParts = (typeId) => {
+      if (keyedMemo.has(typeId)) return keyedMemo.get(typeId)
+      keyedMemo.set(typeId, null)
+      let out = null
+      const seen = new Set(), todo = [typeId]
+      while (todo.length && !out) {
+        const t = todo.shift()
+        if (seen.has(t)) continue
+        seen.add(t)
+        out = (atomics.types.get(t) ?? []).find(e => e.atomic.parts)?.atomic.parts ?? null
+        for (const st of ctxX.subtypes) if (st.subId === t) todo.push(st.superId)
+      }
+      keyedMemo.set(typeId, out)
+      return out
+    }
+    const partsFor = (typeId) => keyedParts(typeId) ?? schemeParts(typeId, ctxX, els)
+    const leavesFor = (typeId, depth = 0) => {
+      const kp = keyedParts(typeId)
+      if (!kp || depth > 6) return keyLeaves(typeId, ctxX, els)
+      const out = []
+      for (const p of kp) { const l = leavesFor(p.player, depth + 1); if (!l) return null; out.push(...l) }
+      return out
+    }
     // A fully derived subtype that no rule maps on its own (Guess ORM2's
     // subtypes of a type column) is said by its rule: D(x) becomes φ_D(x).
     const unmapped = new Set(ctxX.objectTypes.filter(o => o.derivation === 'derived' && o.kind === 'entity' && !atomics.types.has(o.id)
@@ -199,13 +226,13 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
     // others, so it says nothing of x's existence on the other side.)
     const identifying = (factId, i) => {
       const f = ctxX.factById.get(factId)
-      return f?.roles.length === 2 && !!schemeParts(f.roles[i]?.objectTypeId, ctxX, els)?.some(q => q.factId === factId && q.entityRoleIndex === i)
+      return f?.roles.length === 2 && !!partsFor(f.roles[i]?.objectTypeId)?.some(q => q.factId === factId && q.entityRoleIndex === i)
     }
     const playsIn = (atoms, x) => atoms.some(a => a.t === 'fact' && a.args.some((v, i) => v === x
       && subOf(ctxX.factById.get(a.factId)?.roles[i]?.objectTypeId, x.typeId) && !identifying(a.factId, i)))
 
     const bind = (x) => {
-      const leaves = keyLeaves(x.typeId, ctxX, els) ?? fail(`${ctxX.otById.get(x.typeId)?.name ?? 'a type'} has no reference scheme to carry over`)
+      const leaves = leavesFor(x.typeId) ?? fail(`${ctxX.otById.get(x.typeId)?.name ?? 'a type'} has no reference scheme to carry over`)
       const slots = leaves.map(() => newSlot())
       slotOwner.set(slots, ownerOf(x.typeId))
       env.set(x, slots)
@@ -214,7 +241,7 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
     // Whose identifier a type's instances are named by: a subtype with a
     // preferred identifier of its own names them by that one, others by
     // their supertype's. Slots of an entity are of one owner.
-    const ownerOf = (typeId) => (schemeParts(typeId, ctxX, els) ?? []).map(p => p.factId).join(',') || typeId
+    const ownerOf = (typeId) => (partsFor(typeId) ?? []).map(p => p.factId).join(',') || typeId
     const slotOwner = new WeakMap()
     // slots of an entity named by another identifier than typeId's: typeId's
     // own key, found through the rule of a subtype that names both (an Rmap
@@ -290,7 +317,21 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
       if (op === '=' && n === 1) return andOf([atLeastOne(), atMostOne()])
       return fail('it counts entities with a composite identifier')
     }
-    const declared = (slots) => slots.map(id => ({ id, typeId: slotType.get(id) ?? fail('a value of the constraint has no counterpart in the other schema') }))
+    const sameSlot = []   // slot pairs an identifying fact equates
+    const typeOfSlot = (id) => {
+      if (slotType.has(id)) return slotType.get(id)
+      const seen = new Set([id]), todo = [id]
+      while (todo.length) {
+        const a = todo.pop()
+        for (const [x, y] of sameSlot) for (const [u, w] of [[x, y], [y, x]]) {
+          if (u !== a || seen.has(w)) continue
+          if (slotType.has(w)) { slotType.set(id, slotType.get(w)); return slotType.get(w) }
+          seen.add(w); todo.push(w)
+        }
+      }
+      return undefined
+    }
+    const declared = (slots) => slots.map(id => ({ id, typeId: typeOfSlot(id) ?? fail('a value of the constraint has no counterpart in the other schema') }))
 
     const term = (t) => {
       if (t && !t.t && t.typeId) {
@@ -362,7 +403,7 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
         }
         case 'count': {
           if (g.vars.length !== 1) fail('it counts tuples of several variables')
-          if (keyLeaves(g.vars[0].typeId, ctxX, els)?.length > 1) return countOfComposite(g)
+          if (leavesFor(g.vars[0].typeId)?.length > 1) return countOfComposite(g)
           const slots = bind(g.vars[0])
           const guard = entityGuard(g.vars[0].typeId, slots, g.vars[0])
           const body = andOf([guard, tr(g.body)])
@@ -383,7 +424,7 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
           const args = g.args.map(slotsOf)
           // An identifying fact: the reference values are the same.
           for (let e = 0; e < fact.roles.length && fact.roles.length === 2; e++) {
-            const p = schemeParts(fact.roles[e].objectTypeId, ctxX, els)?.find(q => q.factId === fact.id && q.entityRoleIndex === e)
+            const p = partsFor(fact.roles[e].objectTypeId)?.find(q => q.factId === fact.id && q.entityRoleIndex === e)
             if (!p) continue
             // (The part's value named by its own type's identifier.)
             return withKeyOf(fact.roles[e].objectTypeId, args[e], (es) => withKeyOf(fact.roles[p.roleIndex].objectTypeId, args[p.roleIndex], (vs) => {
@@ -391,6 +432,8 @@ export function translateEntry(state, mapping, entry, side, { roots = null } = {
                 const t = es[p.from + i]
                 if (!slotType.has(s) && slotType.has(t)) slotType.set(s, slotType.get(t))
                 if (!slotType.has(t) && slotType.has(s)) slotType.set(t, slotType.get(s))
+                // (Neither known yet: a later atom may give one.)
+                sameSlot.push([s, t])
               })
               return andOf(vs.map((s, i) => ({ t: 'vcmp', op: '≈', left: { t: 'var', id: es[p.from + i] }, right: { t: 'var', id: s } })))
             }))

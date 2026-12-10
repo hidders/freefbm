@@ -81,7 +81,7 @@ function Dialog({ rdfSchemaId }) {
             </div>
             <div style={{ color: 'var(--ink-2)', marginBottom: 6, lineHeight: 1.45 }}>
               A class is referred to by its IRI, or by a key (HasKey, or a key shape) of functional, mandatory properties it plays, which
-              then drops the IRI. Axioms and shapes about a class identified by a key are not carried over yet.
+              then drops the IRI. A key is chosen where one qualifies.
             </div>
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <tbody>
@@ -122,7 +122,7 @@ function Dialog({ rdfSchemaId }) {
           <label title={`Constraint accounting finds the axioms and shapes the ORM2 schema doesn't keep, and each is added to it as its translation (a graphical constraint where one fits, else a formula). With ${nConstraints} axioms and shapes this can take a while.`}
             style={{ marginRight: 'auto', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer' }}>
             <input type="checkbox" checked={carry} onChange={e => setCarry(e.target.checked)} />
-            Keep every constraint{nConstraints > CARRY_BY_DEFAULT ? ` (${nConstraints} axioms and shapes: slow)` : ''}
+            Keep every constraint{nConstraints > CARRY_BY_DEFAULT ? ` (${nConstraints} axioms and shapes: may take minutes)` : ''}
           </label>
           {nDiagrams > 1 && (
             <label title={`One diagram in the new schema per diagram of ${schema?.name ?? 'this schema'}, with what the mapping makes of its classes`}
