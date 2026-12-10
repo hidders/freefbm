@@ -16,7 +16,7 @@
 import { measureDiagramText } from '../diagram/diagramFont.js'
 import { inDiag } from '../store/storeHelpers.js'
 import { rdfClassModel, classView, defaultRdfView, RDF_VIEWS } from './classModel.js'
-import { isRdfSchema } from '../relational/face.js'
+import { isRdfFace } from '../relational/face.js'
 import { RESOURCE_ID } from './encodingG.js'
 
 export const HEAD_H = 24, ROW_H = 19, PAD_X = 8, MIN_W = 120, BADGE_H = 15
@@ -26,7 +26,7 @@ const GAP_X = 70, GAP_Y = 90, MAX_ROW_W = 1800
 // that shows its class face (not its logical view, Advanced mode).
 export function isClassDiagram(state, diagram) {
   if (!diagram || diagram.mappingId) return false
-  return isRdfSchema(state, diagram.schemaId) && !(state.advancedMode && state.logicalViews?.[diagram.schemaId])
+  return isRdfFace(state, diagram.schemaId)
 }
 
 // The view a diagram shows.

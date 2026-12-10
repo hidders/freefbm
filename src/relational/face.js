@@ -43,6 +43,18 @@ export function isReadOnlySchema(state, schemaId) {
 }
 export const isRdfSchema = (state, schemaId) => state.schemas?.find(x => x.id === schemaId)?.profile === 'rdf'
 
+// An RDF schema shows its RDF face (class diagrams, the RDF Browser,
+// Inspector and record grid: src/rdf/vocabulary.js) unless its logical view
+// is on (Advanced mode), as a relational schema shows its tables.
+export function isRdfFace(state, schemaId) {
+  return isRdfSchema(state, schemaId) && !(state.advancedMode && state.logicalViews?.[schemaId])
+}
+export function activeRdfFace(state) {
+  const d = state.diagrams?.find(x => x.id === state.activeDiagramId)
+  if (d?.mappingId) return false
+  return isRdfFace(state, activeSchemaIdOf(state))
+}
+
 // The active diagram shows a read-only schema (mapping diagrams excepted).
 // In its logical view, a relational schema that a mapping locks to
 // constraints only (mapping/pairLock.js) takes new constraints, so it shows

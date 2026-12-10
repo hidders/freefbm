@@ -11,7 +11,8 @@ import { makePopulationEvaluator, derivedInOwnCells, formatCell } from '../logic
 import RelationalPopulation from './RecordGrid'
 import { removeBtnStyle, removeBtnHandlers, addBtnStyle } from './populationStyles'
 import OptionList from './OptionList'
-import { activeRelationalFace } from '../relational/face'
+import { activeRelationalFace, activeRdfFace } from '../relational/face'
+import RdfPopulation from './RdfRecords'
 import Splitter from './Splitter.jsx'
 
 const MIN_HEIGHT = 80
@@ -149,7 +150,10 @@ export default function BottomPanel() {
 function PopulationTab() {
   // A relational schema showing its tables: the records of a table.
   const relational = useOrmStore(s => activeRelationalFace(s))
+  // An RDF schema showing its RDF face: the individuals of a class.
+  const rdf = useOrmStore(s => activeRdfFace(s))
   if (relational) return <RelationalPopulation />
+  if (rdf) return <RdfPopulation />
   return <OrmPopulationTab />
 }
 

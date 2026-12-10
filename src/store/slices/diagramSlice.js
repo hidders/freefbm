@@ -1,5 +1,6 @@
 import { findRefMode } from '../../utils/refMode.js'
-import { isClassDiagram, classDiagramBounds } from '../../rdf/classLayout.js'
+import { isClassDiagram, classDiagramBounds, classDiagramParts } from '../../rdf/classLayout.js'
+import { nodeReads } from '../../rdf/classModel.js'
 import {
   mkDiagram, occOf, inDiag, cInDiag, cOccOf,
   addOccIfAbsent, addOwnedRefModeOccsIfAbsent, mkOcc,
@@ -79,6 +80,24 @@ export function createDiagramSlice(set, get) {
       const erdParts = erdPartsOfDiagram(get(), diagram)
       const erdAt = erdParts.length ? erdTargetOf(get(), erdParts, id) : null
       if (erdAt) { wx = erdAt.x + erdAt.w / 2; wy = erdAt.y + erdAt.h / 2 }
+      // A class diagram (src/rdf/classLayout.js): a class's box, a property's
+      // row or the box its line leaves, a constraint node where it was
+      // dragged, else the first box it reads.
+      if (wx == null && isClassDiagram(get(), diagram)) {
+        const parts = classDiagramParts(get(), diagram)
+        const at = (b) => { wx = b.x + b.w / 2; wy = b.y + b.h / 2 }
+        const c = constraints.find(x => x.id === id)
+        const pos = diagram.erdAssertionPositions?.[id]
+        if (parts.boxes.has(id)) at(parts.boxes.get(id))
+        else if (c && pos) { wx = pos.x; wy = pos.y }
+        else if (c?.rule) { const t = nodeReads(c.rule).types.find(t => parts.boxes.has(t.id)); if (t) at(parts.boxes.get(t.id)) }
+        else {
+          const b = [...parts.boxes.values()].find(b => b.box.rows.some(r => r?.factId === id))
+            ?? parts.boxes.get(parts.cv.lines.find(l => l.factId === id)?.from)
+          if (b) at(b)
+        }
+        if (wx == null) return
+      }
       const ot = wx == null ? objectTypes.find(o => o.id === id) : null
       if (ot) { const p = getElemPos(ot); wx = p.x; wy = p.y }
       if (wx == null) {

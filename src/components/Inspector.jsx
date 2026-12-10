@@ -4,7 +4,8 @@ import { openDeleteFromSchema, schemaDeletionIds } from '../utils/deleteSelectio
 import { activeSchemaIdOf } from '../store/storeHelpers'
 import { namespaceIdOf } from '../utils/namespaces'
 import { NamespaceSwatch } from './NamespacesDialog'
-import { activeRelationalFace } from '../relational/face'
+import { activeRelationalFace, activeRdfFace } from '../relational/face'
+import RdfInspector, { selectedRdfItem } from './RdfInspector.jsx'
 import RelationalInspector, { selectedRmObject } from './RelationalInspector'
 import { NAME_STYLES } from '../verbalisation/nameStyle.js'
 import { findRefMode, refModeLabel, findCompositePI, canBeExternalUniquenessPI } from '../utils/refMode'
@@ -4789,6 +4790,19 @@ function FormulaConstraintInspector({ c }) {
   )
 }
 
+// The formula an RDF schema's axiom or shape is checked as (RdfInspector).
+function RdfFormula({ c }) {
+  const store = useScopedStore()
+  const ctx = makeContext(store)
+  const entry = formulaConstraintEntry(c, store, ctx)
+  return (
+    <div className="copyable" style={{ padding: '6px 8px', border: '1px solid var(--border-soft)', borderRadius: 4, background: 'var(--bg-text-panel)' }}>
+      {entry.formula ? <Formula formula={entry.formula} ctx={ctx} />
+        : <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>{entry.note}</span>}
+    </div>
+  )
+}
+
 function ConstraintInspector({ c }) {
   const store = useScopedStore()
   const factMap = Object.fromEntries(store.facts.map(f => [f.id, f]))
@@ -5036,6 +5050,10 @@ export default function Inspector() {
   const relFace = useOrmStore(s => activeRelationalFace(s))
   const rmSchemaId = activeSchemaIdOf(store)
   const rmObj = relFace ? selectedRmObject(useOrmStore.getState(), rmSchemaId) : null
+  // An RDF schema showing its RDF face: its classes, properties, axioms and
+  // shapes instead of the ORM2 elements of encoding G.
+  const rdfFace = useOrmStore(s => activeRdfFace(s))
+  const rdfSel = rdfFace ? selectedRdfItem(useOrmStore.getState(), rmSchemaId) : null
 
   return (
     <div style={{ width, flexShrink: 0, display: 'flex', background: 'var(--bg-surface)' }}>
@@ -5043,7 +5061,11 @@ export default function Inspector() {
     <Splitter orientation="v" dragging={resizing} onMouseDown={onResizeMouseDown} />
     <div style={{ flex: 1, minWidth: 0, position: 'relative', overflowY: 'auto', padding: 14 }}>
 
-      {constructionContent ? constructionContent : rmObj ? (
+      {constructionContent ? constructionContent : rdfSel ? (
+        <RdfInspector schemaId={rmSchemaId} sel={rdfSel}
+          problems={<ValidationErrorStrip elementId={store.selectedId} store={store}/>}
+          renderFormula={(c) => <RdfFormula c={c} />} />
+      ) : rmObj ? (
         <RelationalInspector schemaId={rmSchemaId} obj={rmObj}
           tableRules={(() => { const e = store.objectTypes.find(o => o.id === rmObj.entityId); return e ? <TableRulesSection ot={e} store={store}/> : null })()} />
       ) : <>

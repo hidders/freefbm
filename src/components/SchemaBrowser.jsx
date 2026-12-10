@@ -14,9 +14,11 @@ import {
 } from './ToolPanel'
 import { queryElements } from '../logic/query.js'
 import { formulaElements } from '../logic/formulaConstraint.js'
-import { activeRelationalFace } from '../relational/face.js'
+import { activeRelationalFace, activeRdfFace } from '../relational/face.js'
 import { relationalView, rmObjectOf } from '../relational/relationalView.js'
 import { relationalSections, relationalOrphanCount } from './RelationalBrowser.jsx'
+import { rdfSections, rdfOrphanCount } from './RdfBrowser.jsx'
+import { rdfVocabulary } from '../rdf/vocabulary.js'
 import { makeNameFilter, Highlight } from '../utils/nameFilter.jsx'
 import { mappingOfDiagram } from '../store/storeHelpers'
 import { useMappingRuleInfos, mappingRuleSections, mappingRuleOrphanCount } from './MappingRuleBrowser.jsx'
@@ -565,10 +567,14 @@ export default function SchemaBrowser() {
   const rmView = relFace && !mapping ? relationalView(useOrmStore.getState(), activeSchemaIdOf(store)) : null
   const [rmExpanded, setRmExpanded] = useState(() => new Set())
   const toggleRm = (id) => setRmExpanded(x => { const n = new Set(x); if (n.has(id)) n.delete(id); else n.add(id); return n })
+  // An RDF schema showing its RDF face lists classes, properties, axioms and
+  // shapes instead (RdfBrowser.jsx); its orphans are classes in no diagram.
+  const rdfFace = useOrmStore(s => activeRdfFace(s))
+  const vocab = rdfFace && !mapping ? rdfVocabulary(useOrmStore.getState(), activeSchemaIdOf(store)) : null
 
-  const readyCount = rmView || mapping ? 0 : readyConstraintCount + readySubtypeCount + readyFactCount
+  const readyCount = rmView || vocab || mapping ? 0 : readyConstraintCount + readySubtypeCount + readyFactCount
 
-  const allOrphanCount = mapping ? mappingRuleOrphanCount(mapping, diagrams) : rmView ? relationalOrphanCount(rmView, diagrams.filter(d => d.schemaId === activeSchemaIdOf(store))) : [
+  const allOrphanCount = mapping ? mappingRuleOrphanCount(mapping, diagrams) : vocab ? rdfOrphanCount(vocab, diagrams.filter(d => d.schemaId === activeSchemaIdOf(store))) : rmView ? relationalOrphanCount(rmView, diagrams.filter(d => d.schemaId === activeSchemaIdOf(store))) : [
     ...store.objectTypes.filter(o => isOrphaned(o.id)),
     ...store.facts.filter(f => isOrphaned(f.id)),
     ...store.subtypes.filter(st => isStOrphaned(st)),
@@ -696,7 +702,9 @@ export default function SchemaBrowser() {
     : store.selectedRm && store.selectedRm.id === store.selectedId ? store.selectedRm.rmId
     : rmObjectOf(rmView, store.selectedId)?.rmId ?? null
   const sections = mapping ? mappingRuleSections({ mapping, infos: ruleInfos, diagram, diagrams,
-    showOrphans, filter, editingRuleId, onMenu: openRuleMenu }) : rmView ? relationalSections({ view: rmView, diagram: diagram?.mappingId ? null : diagram,
+    showOrphans, filter, editingRuleId, onMenu: openRuleMenu }) : vocab ? rdfSections({ vocab, diagram: diagram?.mappingId ? null : diagram,
+    diagrams: diagrams.filter(d => d.schemaId === activeSchemaIdOf(store)), expanded: rmExpanded, toggle: toggleRm,
+    selectedId: store.selectedId, showOrphans, filter }) : rmView ? relationalSections({ view: rmView, diagram: diagram?.mappingId ? null : diagram,
     diagrams: diagrams.filter(d => d.schemaId === activeSchemaIdOf(store)), expanded: rmExpanded, toggle: toggleRm,
     selectedRmId, showOrphans, filter, onMenu: openRowMenu }) : [
     {
@@ -974,7 +982,7 @@ export default function SchemaBrowser() {
   const nsElById = new Map([...store.objectTypes, ...store.facts].map(e => [e.id, e]))
   const nsDefaultId = (store.schemas ?? []).find(x => x.id === activeSchemaIdOf(store))?.namespaceId ?? null
   const nsIdOfItem = (item) => namespaceIdOf(store, nsElById.get(item.factId ?? item.id) ?? item)
-  const nsUsed = new Set(!mapping && !rmView
+  const nsUsed = new Set(!mapping && !rmView && !vocab
     ? [...store.objectTypes, ...store.facts.filter(f => !f._implicit)].map(e => namespaceIdOf(store, e)) : [])
   const nsGrouping = nsUsed.size > 1
   const nsGroups = (items) => {
