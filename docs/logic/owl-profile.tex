@@ -273,9 +273,12 @@ whether the ontology, the shapes or both say something about it:
     name, datatype, and multiplicity $[m..n]$ from what the ontology and
     the shapes say together (\code{owl:FunctionalProperty},
     cardinality restrictions, \code{sh:minCount}/\code{sh:maxCount}),
+    a faint $[0..*]$ when nothing is said (a property may have any number
+    of values, and UML would read a blank multiplicity as $1$),
     with a key marker on the properties of a \ax{HasKey};
   \item an \emph{object property} is a line between class boxes, with its
-    name, multiplicities at both ends, and an inverse pair as one line with
+    name, multiplicities at both ends (a faint $0..*$ at an end nothing
+    is said of), and an inverse pair as one line with
     a name at each end; a property used by several classes (no domain, or
     a union) leaves from each of them;
   \item \emph{subclass links} are generalisation arrows (laid out as the

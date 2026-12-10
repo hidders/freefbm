@@ -20,7 +20,7 @@
 
 import React, { useMemo, useState, useRef, useEffect } from 'react'
 import { useOrmStore } from '../store/ormStore'
-import { classDiagramParts, HEAD_H, ROW_H, PAD_X, BADGE_H, rowLeft, rowRight } from '../rdf/classLayout'
+import { classDiagramParts, HEAD_H, ROW_H, PAD_X, BADGE_H, rowLeft, rowRight, UNSAID } from '../rdf/classLayout'
 import { assignRowPorts, routeDirect } from '../relational/erdDirect'
 import { placeAssertions, boxBorder, NODE_R, ASSERTION_KINDS } from '../relational/erdAssertions'
 import { AssertionGlyph } from './ErdAssertions'
@@ -87,8 +87,10 @@ function ClassBox({ b, selectedId, multi, onHeaderDown, onRowDown }) {
             <text x={x + PAD_X} y={ry + ROW_H / 2 + 4} fontSize={12} fill={ink} textDecoration={deco(r.shapeOnly)}
               style={{ userSelect: 'none' }}>{rowLeft(r)}</text>
             <text x={x + w - PAD_X - (r.key ? 32 : 0)} y={ry + ROW_H / 2 + 4} fontSize={11} textAnchor="end" style={{ userSelect: 'none' }}>
-              {r.mult && <tspan fill={r.multS ? SHAPE : 'var(--ink-3)'} textDecoration={deco(r.multS)}>[{r.mult}]</tspan>}
-              {r.values && <tspan fill={r.valuesS ? SHAPE : 'var(--ink-3)'} textDecoration={deco(r.valuesS)}>{r.mult ? ' ' : ''}{r.values}</tspan>}
+              {r.mult
+                ? <tspan fill={r.multS ? SHAPE : 'var(--ink-3)'} textDecoration={deco(r.multS)}>[{r.mult}]</tspan>
+                : <tspan fill="var(--ink-3)" opacity={0.6}>[{UNSAID}]</tspan>}
+              {r.values && <tspan fill={r.valuesS ? SHAPE : 'var(--ink-3)'} textDecoration={deco(r.valuesS)}> {r.values}</tspan>}
               {!right && ''}
             </text>
             {r.key && <g>
@@ -169,11 +171,11 @@ function PropLine({ l, route, label, selected, onDown }) {
   const d = pts.map(([x, y], i) => `${i ? 'L' : 'M'} ${x} ${y}`).join(' ')
   const col = selected ? 'var(--accent)' : l.shapeOnly ? SHAPE : LINE
   const endLabel = (text, s, atEnd) => {
-    if (!text) return null
     const p = along(pts, 14, atEnd)
     const ox = -p.dy * 9, oy = p.dx * 9
     return <text x={p.x + ox} y={p.y + oy} fontSize={11} textAnchor="middle" dominantBaseline="central"
-      fill={s ? SHAPE : 'var(--ink-2)'} textDecoration={s ? 'underline dotted' : undefined} style={{ userSelect: 'none', pointerEvents: 'none' }}>{text}</text>
+      opacity={text ? undefined : 0.6}
+      fill={s ? SHAPE : text ? 'var(--ink-2)' : 'var(--ink-3)'} textDecoration={s ? 'underline dotted' : undefined} style={{ userSelect: 'none', pointerEvents: 'none' }}>{text || UNSAID}</text>
   }
   return (
     <g onMouseDown={e => onDown(e, l)} style={{ cursor: 'pointer', fontFamily: FONT }}>

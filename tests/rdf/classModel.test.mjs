@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { importRdf } from '../../src/rdf/encodingG.js'
 import { rdfClassModel, classView, readItems, defaultRdfView } from '../../src/rdf/classModel.js'
-import { classDiagramParts } from '../../src/rdf/classLayout.js'
+import { classDiagramParts, rowRight } from '../../src/rdf/classLayout.js'
 
 const read = (f) => fs.readFileSync(new URL(`../export/fixtures/${f}`, import.meta.url), 'utf8')
 const stateOf = (ontology, shapes) => {
@@ -97,4 +97,10 @@ test('layout: every class on the diagram gets a box; boxes keep their places in 
   const boxes = [...both.boxes.values()]
   for (const a of boxes) for (const b of boxes) if (a !== b)
     assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, 'boxes do not overlap')
+})
+
+test('a row whose multiplicity nothing states reads 0..*, not blank', () => {
+  assert.equal(rowRight({ mult: '', values: '' }), '[0..*]')
+  assert.equal(rowRight({ mult: '0..1', values: '' }), '[0..1]')
+  assert.equal(rowRight({ mult: '', values: '{a, b}' }), '[0..*] {a, b}')
 })

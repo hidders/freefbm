@@ -37,7 +37,9 @@ export function rdfViewOf(state, diagram) {
 }
 
 export const rowLeft = (r) => `${r.name} : ${r.type}`
-export const rowRight = (r) => [r.mult && `[${r.mult}]`, r.values].filter(Boolean).join(' ')
+// what a multiplicity nothing states is drawn as: any number of values
+export const UNSAID = '0..*'
+export const rowRight = (r) => [`[${r.mult || UNSAID}]`, r.values].filter(Boolean).join(' ')
 const measure = (t, size = 12, weight = 400) => measureDiagramText(t, size, weight)
 const KEY_W = 26
 
