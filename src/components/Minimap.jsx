@@ -1,5 +1,5 @@
 import React, { useMemo, useCallback, useRef, useState, useEffect } from 'react'
-import { isClassDiagram, classDiagramParts } from '../rdf/classLayout'
+import { isClassDiagram, classDiagramParts, mappingClassParts } from '../rdf/classLayout'
 import { useOrmStore } from '../store/ormStore'
 import { nearestSubtypeEnds } from '../utils/subtypeEnds'
 import { useDiagramElements } from '../hooks/useDiagramElements'
@@ -47,7 +47,9 @@ export default function Minimap() {
         const a = boxes.get(fk.fromTable.id), b = boxes.get(fk.toTable.id)
         if (a && b && a !== b) fks.push({ key: fk.constraintId, a, b })
       }
-    return { erdBoxes: sides.flatMap(s => [...s.boxes.values()]), erdFks: fks }
+    // A mapping diagram's RDF sides: their class boxes.
+    const classBoxes = erd ? [] : mappingClassParts(st, diagram).flatMap(p => [...p.boxes.values()].map(b => ({ ...b, table: { id: b.id } })))
+    return { erdBoxes: [...sides.flatMap(s => [...s.boxes.values()]), ...classBoxes], erdFks: fks }
   }, [diagram, erd, classes, erdSchemaIds?.join(), store.objectTypes, store.facts, store.constraints])   // eslint-disable-line react-hooks/exhaustive-deps
 
   const [collapsed,  setCollapsed]  = useState(false)

@@ -16,7 +16,7 @@
 import { measureDiagramText } from '../diagram/diagramFont.js'
 import { inDiag } from '../store/storeHelpers.js'
 import { rdfClassModel, classView, defaultRdfView, RDF_VIEWS } from './classModel.js'
-import { isRdfFace } from '../relational/face.js'
+import { isRdfFace, classSchemasOfDiagram } from '../relational/face.js'
 import { RESOURCE_ID } from './encodingG.js'
 
 export const HEAD_H = 24, ROW_H = 19, PAD_X = 8, MIN_W = 120, BADGE_H = 15
@@ -29,11 +29,12 @@ export function isClassDiagram(state, diagram) {
   return isRdfFace(state, diagram.schemaId)
 }
 
-// The view a diagram shows.
-export function rdfViewOf(state, diagram) {
+// The view a diagram shows (on a mapping diagram, of its RDF side schemaId).
+export function rdfViewOf(state, diagram, schemaId = null) {
   const v = diagram?.rdfView
   if (RDF_VIEWS.includes(v)) return v
-  return defaultRdfView(rdfClassModel(state, diagram.schemaId))
+  const sid = schemaId ?? (diagram?.mappingId ? classSchemasOfDiagram(state, diagram)[0] : diagram?.schemaId)
+  return sid ? defaultRdfView(rdfClassModel(state, sid)) : 'both'
 }
 
 export const rowLeft = (r) => `${r.name} : ${r.type}`
@@ -51,27 +52,71 @@ function sizeBox(b) {
 
 // The parts of a diagram: { view, model, cv (the view's items), boxes:
 // Map(classId → { id, x, y, w, h, head, box }) }; box is the view's box
-// (rows, badges, faint) with sizes from Both.
-export function classDiagramParts(state, diagram) {
-  const model = rdfClassModel(state, diagram.schemaId)
-  const view = rdfViewOf(state, diagram)
+// (rows, badges, faint) with sizes from Both. With schemaId, the RDF side of
+// a mapping diagram (stage 3b): only the classes the diagram shows (Resource
+// too only when shown), new boxes laid out from where that side's
+// occurrences are (their top-left), as mappingErdBoxes does for tables.
+export function classDiagramParts(state, diagram, schemaId = null) {
+  const side = !!schemaId
+  const sid = schemaId ?? diagram.schemaId
+  const model = rdfClassModel(state, sid)
+  const view = rdfViewOf(state, diagram, sid)
   const shown = new Set(Object.keys(Object.fromEntries((diagram.occurrences ?? []).map(o => [o.schemaElementId, 1]))))
   const both = classView(model, 'both', shown)
   const cv = view === 'both' ? both : classView(model, view, shown)
   const boxes = new Map()
   for (const [id, b] of both.boxes) {
-    if (id !== RESOURCE_ID && !inDiag(diagram, id)) continue
+    if ((side || id !== RESOURCE_ID) && !inDiag(diagram, id)) continue
     const { w, h, head } = sizeBox(b)
     const vb = cv.boxes.get(id) ?? { ...b, rows: [], badges: [], faint: true }
     // the view's rows in Both's places, so nothing moves
     const rows = b.rows.map(r => vb.rows.find(x => x.factId === r.factId) ?? null)
     boxes.set(id, { id, w, h, head, box: { ...vb, rows, badgesShown: vb.badges } })
   }
-  layout(boxes, both, diagram.erdPositions ?? {})
+  let origin = null
+  if (side) {
+    const ids = new Set(boxes.keys())
+    const occs = (diagram.occurrences ?? []).filter(o => ids.has(o.schemaElementId))
+    origin = occs.length ? { x: Math.min(...occs.map(o => o.x)) - 60, y: Math.min(...occs.map(o => o.y)) - 20 } : { x: 0, y: 0 }
+  }
+  layout(boxes, both, diagram.erdPositions ?? {}, origin)
   return { view, model, both, cv, boxes }
 }
 
-function layout(boxes, both, stored) {
+// The class boxes of the RDF sides of a mapping diagram: [{ schemaId, view,
+// model, cv, boxes }].
+export function mappingClassParts(state, diagram) {
+  if (!diagram?.mappingId) return []
+  return classSchemasOfDiagram(state, diagram).map(sid => ({ schemaId: sid, ...classDiagramParts(state, diagram, sid) }))
+}
+
+// Where a property is drawn among a diagram's class boxes: { box, row } for
+// a data property's row (row index in Both's rows), else { box, row: -1 }
+// for the class an object property's line leaves; null when not drawn.
+export function propertyPlace(parts, factId) {
+  for (const [id, b] of parts.boxes) {
+    const i = parts.both.boxes.get(id)?.rows.findIndex(r => r.factId === factId) ?? -1
+    if (i >= 0) return { box: id, row: i }
+  }
+  for (const l of parts.both.lines) {
+    if (l.factId !== factId && l.inverseFactId !== factId) continue
+    if (parts.boxes.has(l.from)) return { box: l.from, row: -1 }
+    if (parts.boxes.has(l.to)) return { box: l.to, row: -1 }
+  }
+  return null
+}
+
+// The bounds of the class boxes of a mapping diagram's RDF sides, or null.
+export function mappingClassBounds(state, diagram) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const p of mappingClassParts(state, diagram)) for (const b of p.boxes.values()) {
+    minX = Math.min(minX, b.x); minY = Math.min(minY, b.y)
+    maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h)
+  }
+  return minX < Infinity ? { minX, minY, maxX, maxY } : null
+}
+
+function layout(boxes, both, stored, origin = null) {
   const ids = [...boxes.keys()]
   const missing = ids.filter(id => !stored[id])
   let originY = 0
@@ -191,7 +236,10 @@ function layout(boxes, both, stored) {
   // the leftmost box at x = 0
   const minX = Math.min(...[...pos].map(([id, c]) => c - boxes.get(id).w / 2))
   if (Number.isFinite(minX)) for (const [id, c] of pos) pos.set(id, c - minX)
-  let y = originY
+  // the stored boxes' origin, else the side's place on a mapping diagram
+  let y = origin && !Object.keys(stored).some(id => boxes.has(id)) ? origin.y : originY
+  const x0 = origin && !Object.keys(stored).some(id => boxes.has(id)) ? origin.x : 0
+  if (x0) for (const [id, c] of pos) pos.set(id, c + x0)
   for (const R of wrapped) {
     const h = Math.max(...R.map(id => boxes.get(id).h))
     for (const id of R) { const b = boxes.get(id); b.x = Math.round(pos.get(id) - b.w / 2); b.y = Math.round(y) }

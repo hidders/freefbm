@@ -823,6 +823,25 @@ pass. Pizza's 596 carried axioms now take about four minutes (accounting
 not finished after a quarter of an hour; past 400 axioms the dialog still
 leaves carrying off by default, as the derivation blocks the window.
 
+\paragraph{Mapping diagrams (stage 3b).} A mapping diagram draws an RDF
+side that shows its RDF face as class boxes, as it draws a relational side
+as ERD tables (\code{classSchemasOfDiagram}): the side's elements are left
+out of the ORM2 drawing, and the class diagram draws the classes the
+diagram shows, in the diagram's Both, Ontology or Shapes view (the switch
+appears on such mapping diagrams too), tinted by side, without constraint
+nodes (axioms are the RDF schema's constraints and have their place on
+its own class diagrams and in the accounting report). A rule node is
+linked to the boxes of the classes it names and of the properties it
+names (a data property's row, an object property's line at the class it
+leaves); hovering a rule highlights those boxes, rows and lines. The
+mapping diagram's auto layout treats the class side as it treats an ERD
+side: the boxes in a column, each level with the elements its rules link
+on the ORM2 side, but every subclass below its superclasses, with more
+room between boxes for the property lines and their names. A new mapping
+diagram with a class side is laid out at once, since its classes have no
+ORM2 positions to start from. In the logical view (Advanced mode) the
+side is drawn in ORM2 again.
+
 \subsection{Constraints: carried, not translated by hand}
 \label{sec:accounting}
 
@@ -1017,8 +1036,8 @@ Each stage is one or two PRs and leaves FreeFBM working.
   \item \emph{Derive ORM2 schema, the record-like core.} Classes,
     subclasses, object and data properties, keys, IRIs as surrogates
     (keep or drop), the dialog, the mapping, the run, accounting and
-    carrying; mapping diagrams with class boxes (stage 3a done: all but the
-    mapping diagrams, Section~\ref{sec:derive}). This already covers most
+    carrying; mapping diagrams with class boxes (stage 3a and 3b done,
+    Section~\ref{sec:derive}). This already covers most
     SHACL application profiles (DCAT-AP, Core Person) and simple
     ontologies.
   \item \emph{Derive, the rest.} Reified classes, unaries, inverse pairs,

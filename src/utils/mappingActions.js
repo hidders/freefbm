@@ -7,6 +7,7 @@
 // `runMappingAction` runs one. The Mappings tab's buttons call the same
 // functions.
 
+import { layoutMappingDiagram } from '../layout/mappingLayout'
 import { useOrmStore } from '../store/ormStore'
 import { activeSchemaIdOf, mappingOfDiagram, isViewMapping } from '../store/storeHelpers'
 import { runMapping, roundTrip } from '../mapping/runMapping.js'
@@ -116,7 +117,7 @@ export function runMappingAction(action, arg) {
   if (!mappingMenuState(st).enabled[action]) return
   const m = activeMappingOf(st)
   switch (action) {
-    case 'mapping:diagram':     return st.openMappingDiagram(m.id)
+    case 'mapping:diagram':     return st.openMappingDiagram(m.id, { layout: layoutMappingDiagram })
     case 'mapping:suggest':     return useOrmStore.setState({ suggestDiagramsDialog: { mappingId: m.id } })
     case 'mapping:addRule':     showMappingsTab(); return st.addMappingRule(m.id)
     case 'mapping:runForward':  showMappingsTab(); return runMappingNow(m, 'run', 'forward')

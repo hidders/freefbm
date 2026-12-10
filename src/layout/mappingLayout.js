@@ -9,7 +9,9 @@
 //      source) stays as laid out; the other side follows it: ERD tables in a
 //      column in the order of where their rules' elements are on the anchor
 //      side (barycentres, then spread so they don't overlap), an ORM2 side
-//      turned upside down when that puts related elements level;
+//      turned upside down when that puts related elements level; an RDF
+//      side's class boxes as ERD tables are, but a subclass below its
+//      superclasses;
 //   3. the rule nodes sit between the two sides, each at the mean height of
 //      the elements it links (a column's row in an ERD table), spread
 //      apart; a long column of nodes is split into two staggered ones.
@@ -23,7 +25,8 @@ import { getDiagramElements } from '../hooks/useDiagramElements'
 import { entityBounds } from '../components/ObjectTypeNode'
 import { mappingOfDiagram, diagramRuleIds, isViewMapping } from '../store/storeHelpers'
 import { ruleWantedElements } from '../mapping/diagramRules.js'
-import { erdSchemasOfDiagram } from '../relational/face.js'
+import { erdSchemasOfDiagram, classSchemasOfDiagram } from '../relational/face.js'
+import { classDiagramParts, propertyPlace, ROW_H as CLASS_ROW_H } from '../rdf/classLayout.js'
 import { relationalModel } from '../relational/relationalModel.js'
 import { erdLayout, HEAD_H, ROW_H } from '../relational/erdBoxes.js'
 import { spread1D } from '../relational/erdDirect.js'
@@ -47,6 +50,10 @@ export function layoutMappingDiagram(state, diagramId) {
   const sides = one ? ['source'] : SIDES
   const sideOfId = (id) => (one ? 'source' : schemaOf.get(id) === m.targetSchemaId ? 'target' : schemaOf.get(id) === m.sourceSchemaId ? 'source' : null)
   const erdSides = new Set(view ? [] : erdSchemasOfDiagram(state, diag).flatMap(sid => sides.filter(s => sideSchema[s] === sid)))
+  // RDF sides drawn as class boxes, with fresh positions (the class layout
+  // without stored ones).
+  const classParts = {}
+  if (!view) for (const sid of classSchemasOfDiagram(state, diag)) for (const s of sides) if (sideSchema[s] === sid) classParts[s] = classDiagramParts(state, { ...diag, erdPositions: {}, occurrences: (diag.occurrences ?? []).map(o => ({ ...o, x: 0, y: 0 })) }, sid)
   const on = diagramRuleIds(diag, m)
   const rules = m.rules.filter(r => on.has(r.id))
 
@@ -55,9 +62,11 @@ export function layoutMappingDiagram(state, diagramId) {
   const satOrderFor = (side) => {
     const out = new Map()
     const otherSide = sides.find(x => x !== side)
-    if (!otherSide || !erdSides.has(otherSide)) return out
+    if (!otherSide || !(erdSides.has(otherSide) || classParts[otherSide])) return out
     const rowOf = new Map()
-    for (const t of relationalModel(state, sideSchema[otherSide]).tables) t.columns.forEach((c, i) => rowOf.set(c.fact.id, i))
+    if (classParts[otherSide]) {
+      for (const b of classParts[otherSide].both.boxes.values()) b.rows.forEach((r, i) => rowOf.set(r.factId, i))
+    } else for (const t of relationalModel(state, sideSchema[otherSide]).tables) t.columns.forEach((c, i) => rowOf.set(c.fact.id, i))
     for (const r of rules) {
       const w = ruleWantedElements(state, m, [r])
       const rows = [...w[otherSide]].map(id => rowOf.get(id)).filter(i => i != null)
@@ -71,6 +80,10 @@ export function layoutMappingDiagram(state, diagramId) {
   // ── 1. each side on its own ─────────────────────────────────────────────
   const part = {}   // side → { kind: 'orm', diagram, internalFrequency, pos: Map(id → {x, y}), box } | { kind: 'erd', boxes, model }
   for (const side of sides) {
+    if (classParts[side]) {
+      part[side] = { kind: 'erd', cls: classParts[side], boxes: classParts[side].boxes }
+      continue
+    }
     if (erdSides.has(side)) {
       const model = relationalModel(state, sideSchema[side])
       // Fresh positions: layered by foreign key depth (erdLayout without stored ones).
@@ -127,13 +140,18 @@ export function layoutMappingDiagram(state, diagramId) {
     const p = part[side]
     if (p?.kind !== 'erd') return null
     if (p.boxes.has(id)) return { table: id, row: -1 }
+    if (p.cls) { const q = propertyPlace(p.cls, id); return q ? { table: q.box, row: q.row } : null }
     for (const [tid, bx] of p.boxes) {
       const i = bx.table.columns.findIndex(c => c.fact.id === id)
       if (i >= 0) return { table: tid, row: i }
     }
     return null
   }
-  const erdY = (bx, row) => (row < 0 ? bx.y + bx.h / 2 : bx.y + HEAD_H + row * ROW_H + ROW_H / 2)
+  const erdY = (bx, row) => (row < 0 ? bx.y + bx.h / 2
+    : bx.head != null ? bx.y + bx.head + 3 + row * CLASS_ROW_H + CLASS_ROW_H / 2
+    : bx.y + HEAD_H + row * ROW_H + ROW_H / 2)
+  // An ERD or class side follows the anchor (its boxes restacked).
+  const follows = (s) => part[s]?.kind === 'erd'
 
   // ── 2. the anchor side stays, the other follows ─────────────────────────
   const ormSides = sides.filter(s => part[s]?.kind === 'orm')
@@ -158,7 +176,7 @@ export function layoutMappingDiagram(state, diagramId) {
     return bs.length ? { l: Math.min(...bs.map(b => b.x)), r: Math.max(...bs.map(b => b.x + b.w)), t: Math.min(...bs.map(b => b.y)), b: Math.max(...bs.map(b => b.y + b.h)) } : { l: 0, r: 0, t: 0, b: 0 }
   }
   const aBox = anchorBox()
-  if (other && part[other].kind === 'erd') {
+  if (other && follows(other)) {
     // Tables in a column, each where its rules' anchor elements are on average.
     const p = part[other]
     const want = new Map()
@@ -178,14 +196,36 @@ export function layoutMappingDiagram(state, diagramId) {
     const items = [...p.boxes.entries()].map(([tid, bx]) => {
       const ws = want.get(tid)
       return { tid, bx, d: ws ? ws.reduce((a, v) => a + v, 0) / ws.length : mid, size: bx.h }
-    }).sort((a, b) => a.d - b.d)
+    })
+    // Classes: each below its superclasses (in subclass depth order, so a
+    // chain is pushed down once).
+    if (p.cls) {
+      const at = new Map(items.map(it => [it.tid, it]))
+      const sups = new Map(items.map(it => [it.tid, []]))
+      for (const l of p.cls.both.links) if (at.has(l.sub) && at.has(l.sup) && l.sub !== l.sup) sups.get(l.sub).push(l.sup)
+      const depth = new Map(), on = new Set()
+      const dep = (id) => {
+        if (depth.has(id)) return depth.get(id)
+        on.add(id)
+        let d = 0
+        for (const x of sups.get(id)) if (!on.has(x)) d = Math.max(d, dep(x) + 1)
+        on.delete(id); depth.set(id, d)
+        return d
+      }
+      items.forEach(it => dep(it.tid))
+      for (const it of [...items].sort((a, b) => depth.get(a.tid) - depth.get(b.tid)))
+        for (const x of sups.get(it.tid)) it.d = Math.max(it.d, at.get(x).d + 1)
+    }
+    items.sort((a, b) => a.d - b.d)
     // Two columns when one would be much taller than the anchor side.
-    const total = items.reduce((a, it) => a + it.size + TABLE_GAP, 0)
+    // Class boxes further apart: their property lines and names run between them.
+    const gap = p.cls ? 2 * TABLE_GAP : TABLE_GAP
+    const total = items.reduce((a, it) => a + it.size + gap, 0)
     const cols = total > 1.6 * Math.max(300, aBox.b - aBox.t) && items.length > 3 ? 2 : 1
     const colW = Math.max(...items.map(it => it.bx.w), 0)
     for (let c = 0; c < cols; c++) {
       const mine = items.filter((_, i) => i % cols === c)
-      const ys = spread1D(mine, TABLE_GAP)
+      const ys = spread1D(mine, gap)
       mine.forEach((it, i) => { it.bx.y = Math.round(ys[i] - it.size / 2); it.bx.x = c * (colW + 40) })
     }
   } else if (other && part[other].kind === 'orm' && anchor !== other) {
@@ -224,7 +264,7 @@ export function layoutMappingDiagram(state, diagramId) {
   const shift = {}
   const sb = boxOf('source')
   const anchorMid = (() => { const b = boxOf(anchor); return b ? (b.t + b.b) / 2 : 0 })()
-  shift.source = sb ? { dx: -sb.l, dy: anchor === 'source' || part.source?.kind === 'erd' ? 0 : anchorMid - (sb.t + sb.b) / 2 } : { dx: 0, dy: 0 }
+  shift.source = sb ? { dx: -sb.l, dy: anchor === 'source' || follows('source') ? 0 : anchorMid - (sb.t + sb.b) / 2 } : { dx: 0, dy: 0 }
   const sourceRight = sb ? sb.r - sb.l : 0
   // Two staggered node columns need more room.
   const stackH = rules.length * (NODE_H + NODE_GAP)
@@ -234,7 +274,7 @@ export function layoutMappingDiagram(state, diagramId) {
   const ruleRight = colX + (nodeCols === 2 ? maxW + 20 : 0) + maxW / 2
   if (!one && part.target) {
     const tb = boxOf('target')
-    shift.target = { dx: ruleRight + SIDE_GAP - tb.l, dy: anchor === 'target' || part.target.kind === 'erd' ? 0 : anchorMid - (tb.t + tb.b) / 2 }
+    shift.target = { dx: ruleRight + SIDE_GAP - tb.l, dy: anchor === 'target' || follows('target') ? 0 : anchorMid - (tb.t + tb.b) / 2 }
   }
   // An ERD side that follows the anchor already has its heights in the anchor's frame;
   // the anchor's frame is kept (dy 0) for the anchor itself.

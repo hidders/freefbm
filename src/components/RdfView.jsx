@@ -17,9 +17,16 @@
 // (sizes, positions). A click selects the class, property or constraint for
 // the Inspector; dragging a box or a node moves it (diagram.erdPositions,
 // diagram.erdAssertionPositions), as on an ERD.
+//
+// On a mapping diagram (stage 3b) an RDF side is drawn the same way
+// (schemaId: the side, tint: its side's colour), without constraint nodes,
+// as an ERD side is drawn without assertions; the classes and properties a
+// hovered rule names are highlighted, and dragged boxes tell MappingLayer
+// (erdDragStore) so the rule links follow them.
 
 import React, { useMemo, useState, useRef, useEffect } from 'react'
 import { useOrmStore } from '../store/ormStore'
+import { setErdDrag } from '../store/erdDragStore'
 import { classDiagramParts, HEAD_H, ROW_H, PAD_X, BADGE_H, rowLeft, rowRight } from '../rdf/classLayout'
 import { assignRowPorts, routeDirect } from '../relational/erdDirect'
 import { placeAssertions, boxBorder, NODE_R, ASSERTION_KINDS } from '../relational/erdAssertions'
@@ -52,15 +59,18 @@ function useDrag(onMove, onEnd) {
   }
 }
 
-function ClassBox({ b, selectedId, multi, onHeaderDown, onRowDown }) {
+function ClassBox({ b, selectedId, multi, onHeaderDown, onRowDown, tint = null, ruleHl = null }) {
   const { x, y, w, h, head, box } = b
   const sel = selectedId === b.id || multi
   const faint = box.faint
+  const hot = !!ruleHl?.typeIds?.includes(b.id)
   return (
     <g className="rdf-class" data-class-id={b.id} data-table-id={b.id} data-cx={x + w / 2} data-cy={y + h / 2}
-      style={{ fontFamily: FONT }} opacity={faint ? 0.35 : 1}>
+      style={{ fontFamily: FONT }} opacity={faint && !hot ? 0.35 : 1}>
+      {tint && <rect x={x - 6} y={y - 6} width={w + 12} height={h + 12} rx={9} fill={`var(--map-${tint}-bg)`}
+        stroke={`var(--map-${tint})`} strokeOpacity={0.35} strokeWidth={1} style={{ pointerEvents: 'none' }}/>}
       <rect x={x} y={y} width={w} height={h} rx={4} fill="var(--bg-text-panel)"
-        stroke={sel ? 'var(--accent)' : 'var(--col-schema-rdf)'} strokeWidth={sel ? 2.2 : 1.2}
+        stroke={sel || hot ? 'var(--accent)' : 'var(--col-schema-rdf)'} strokeWidth={sel || hot ? 2.2 : 1.2}
         filter={sel ? 'url(#selectGlow)' : undefined}/>
       <g onMouseDown={e => onHeaderDown(e, b)} style={{ cursor: 'move' }}>
         <path d={`M ${x} ${y + head} L ${x} ${y + 4} Q ${x} ${y} ${x + 4} ${y} L ${x + w - 4} ${y} Q ${x + w} ${y} ${x + w} ${y + 4} L ${x + w} ${y + head} Z`}
@@ -76,7 +86,7 @@ function ClassBox({ b, selectedId, multi, onHeaderDown, onRowDown }) {
       {box.rows.map((r, i) => {
         if (!r) return null
         const ry = y + head + 3 + i * ROW_H
-        const rsel = selectedId === r.factId
+        const rsel = selectedId === r.factId || !!ruleHl?.factIds?.includes(r.factId)
         const ink = r.shapeOnly ? SHAPE : 'var(--ink)'
         const deco = (s) => (s ? 'underline dotted' : undefined)
         const right = rowRight(r)
@@ -163,11 +173,11 @@ function placeNames(lines, routes, boxes, nodePlaces) {
   return out
 }
 
-function PropLine({ l, route, label, selected, onDown }) {
+function PropLine({ l, route, label, selected, hot = false, onDown }) {
   if (!route) return null
   const pts = route.points
   const d = pts.map(([x, y], i) => `${i ? 'L' : 'M'} ${x} ${y}`).join(' ')
-  const col = selected ? 'var(--accent)' : l.shapeOnly ? SHAPE : LINE
+  const col = selected || hot ? 'var(--accent)' : l.shapeOnly ? SHAPE : LINE
   const endLabel = (text, s, atEnd) => {
     if (!text) return null
     const p = along(pts, 14, atEnd)
@@ -179,7 +189,7 @@ function PropLine({ l, route, label, selected, onDown }) {
     <g onMouseDown={e => onDown(e, l)} style={{ cursor: 'pointer', fontFamily: FONT }}>
       <title>{l.name}{l.shapeOnly ? ' (said only by the shapes)' : ''}</title>
       <path d={d} fill="none" stroke="transparent" strokeWidth={10}/>
-      <path d={d} fill="none" stroke={col} strokeWidth={selected ? 2.4 : 1.3} strokeLinejoin="round"/>
+      <path d={d} fill="none" stroke={col} strokeWidth={selected || hot ? 2.4 : 1.3} strokeLinejoin="round"/>
       {label && <text x={label.x} y={label.y} fontSize={11} textAnchor="middle" dominantBaseline="central"
         fill={selected ? 'var(--accent)' : l.shapeOnly ? SHAPE : 'var(--ink)'} style={{ userSelect: 'none', pointerEvents: 'none' }}>{label.name}</text>}
       {endLabel(l.multFrom, l.multFromS, false)}
@@ -188,7 +198,7 @@ function PropLine({ l, route, label, selected, onDown }) {
   )
 }
 
-export default function RdfView() {
+export default function RdfView({ schemaId: sideSchemaId = null, tint = null }) {
   const objectTypes = useOrmStore(s => s.objectTypes)
   const facts = useOrmStore(s => s.facts)
   const constraints = useOrmStore(s => s.constraints)
@@ -199,9 +209,10 @@ export default function RdfView() {
   const selectedId = useOrmStore(s => s.selectedId)
   const multiIds = useOrmStore(s => s.multiSelectedIds)
   const multi = useMemo(() => new Set(multiIds), [multiIds])
+  const ruleHl = useOrmStore(s => (sideSchemaId ? s.ruleHighlight : null))
 
-  const parts = useMemo(() => classDiagramParts(useOrmStore.getState(), diagram),
-    [objectTypes, facts, constraints, subtypes, namespaces, advancedMode, diagram])   // eslint-disable-line react-hooks/exhaustive-deps
+  const parts = useMemo(() => classDiagramParts(useOrmStore.getState(), diagram, sideSchemaId),
+    [objectTypes, facts, constraints, subtypes, namespaces, advancedMode, diagram, sideSchemaId])   // eslint-disable-line react-hooks/exhaustive-deps
   const { cv, boxes } = parts
 
   const [drag, setDrag] = useState(null)   // { ids, dx, dy } | { node, dx, dy }
@@ -229,16 +240,20 @@ export default function RdfView() {
   }, [settled, drag, lines, shown])
 
   // nodes, at stored places or near their boxes
-  const nodes = useMemo(() => cv.nodes.filter(n => n.boxes.every(b => boxes.has(b.id))), [cv, boxes])
+  const nodes = useMemo(() => (sideSchemaId ? [] : cv.nodes.filter(n => n.boxes.every(b => boxes.has(b.id)))), [cv, boxes, sideSchemaId])
   const places = useMemo(() => placeAssertions(nodes.map(n => ({ rmId: n.id, tables: n.boxes })), boxes, diagram?.erdAssertionPositions ?? {}),
     [nodes, boxes, diagram?.erdAssertionPositions])
   const names = useMemo(() => placeNames(lines, routes, shown, places), [lines, routes, shown, places])
 
   const startBox = useDrag(
-    (dx, dy) => setDrag(d => ({ ...d, dx, dy })),
+    (dx, dy) => {
+      setDrag(d => ({ ...d, dx, dy }))
+      if (sideSchemaId) setErdDrag({ diagramId: diagram.id, schemaId: sideSchemaId, ids: dragIds.current, dx, dy })
+    },
     (r) => {
       const ids = dragIds.current
       setDrag(null)
+      if (sideSchemaId) setErdDrag(null)
       if (!r?.moved) return
       const positions = {}
       for (const [id, b] of boxes) positions[id] = { x: b.x, y: b.y }
@@ -283,12 +298,12 @@ export default function RdfView() {
   const placeOf = (id) => { const p = places.get(id); return p && drag?.node === id ? { x: p.x + drag.dx, y: p.y + drag.dy } : p }
 
   const nss = namespaces ?? []
-  const dflt = useOrmStore.getState().schemas?.find(s => s.id === diagram?.schemaId)?.namespaceId
+  const dflt = useOrmStore.getState().schemas?.find(s => s.id === (sideSchemaId ?? diagram?.schemaId))?.namespaceId
   const nodeColour = (n) => n.deontic ? 'var(--col-deontic)' : 'var(--col-constraint)'
   const selectedFact = facts.some(f => f.id === selectedId) ? selectedId : null
 
   return (
-    <g className="rdf-view">
+    <g className={sideSchemaId ? 'mapping-erd rdf-side' : 'rdf-view'}>
       <defs>
         <marker id="rdfSubclassHead" viewBox="0 0 12 12" refX={11} refY={6} markerWidth={12} markerHeight={12} markerUnits="userSpaceOnUse" orient="auto">
           <path d="M 1 1 L 11 6 L 1 11 z" fill="var(--bg-diagram)" stroke="var(--ink)" strokeWidth={1.2}/>
@@ -368,9 +383,11 @@ export default function RdfView() {
         )
       })}
       {lines.map(l => <PropLine key={l.key} l={l} route={routes.get(l.key)} label={names.get(l.key)} onDown={onLineDown}
-        selected={selectedFact && (l.factId === selectedFact || l.inverseFactId === selectedFact)}/>)}
+        selected={selectedFact && (l.factId === selectedFact || l.inverseFactId === selectedFact)}
+        hot={!!ruleHl?.factIds?.some(f => f === l.factId || f === l.inverseFactId)}/>)}
       {[...shown.values()].map(b => (
-        <ClassBox key={b.id} b={b} selectedId={selectedId} multi={multi.has(b.id)} onHeaderDown={onHeaderDown} onRowDown={onRowDown}/>
+        <ClassBox key={b.id} b={b} selectedId={selectedId} multi={multi.has(b.id)} onHeaderDown={onHeaderDown} onRowDown={onRowDown}
+          tint={tint} ruleHl={ruleHl}/>
       ))}
       {nodes.map(n => {
         const p = placeOf(n.id)

@@ -1,6 +1,6 @@
 import { useOrmStore, useOrmStoreIgnoring } from '../store/ormStore'
 import { findRefMode } from '../utils/refMode'
-import { erdSchemasOfDiagram } from '../relational/face'
+import { erdSchemasOfDiagram, classSchemasOfDiagram } from '../relational/face'
 
 /**
  * Returns schema elements filtered to the active diagram,
@@ -184,9 +184,12 @@ export function getDiagramElements(store) {
 
   // A mapping diagram draws the tables of a relational side as ERD boxes
   // (ErdView); that side's elements are not drawn in ORM2.
+  // So does an RDF side, as class boxes (RdfView).
   const erdSchemaIds = diagram?.mappingId ? erdSchemasOfDiagram(store, diagram) : []
-  if (erdSchemaIds.length) {
-    const ors = (x) => !erdSchemaIds.includes(x.schemaId)
+  const classSchemaIds = diagram?.mappingId ? classSchemasOfDiagram(store, diagram) : []
+  const boxSchemaIds = [...erdSchemaIds, ...classSchemaIds]
+  if (boxSchemaIds.length) {
+    const ors = (x) => !boxSchemaIds.includes(x.schemaId)
     visibleObjectTypes = visibleObjectTypes.filter(ors)
     visibleFacts = visibleFacts.filter(ors)
   }
@@ -200,7 +203,7 @@ export function getDiagramElements(store) {
       return { ...c, x: cocc.x, y: cocc.y, constraintOccurrenceId: cocc.id, roleOccurrenceRefs: cocc.roleOccurrenceRefs ?? [] }
     })
     .filter(Boolean)
-    .filter(c => !erdSchemaIds.includes(c.schemaId))
+    .filter(c => !boxSchemaIds.includes(c.schemaId))
 
   const visibleOtIds   = new Set(visibleObjectTypes.map(o => o.id))
   const visibleFactIds = new Set(visibleFacts.map(f => f.id))
@@ -278,6 +281,7 @@ export function getDiagramElements(store) {
 
   return {
     erdSchemaIds,
+    classSchemaIds,
     objectTypes:        visibleObjectTypes,
     facts:              visibleFacts,
     constraints:        visibleConstraints,

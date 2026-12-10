@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react'
+import { layoutMappingDiagram } from '../layout/mappingLayout'
 import { useOrmStore } from '../store/ormStore'
 import { useShallow } from 'zustand/react/shallow'
 import { activeSchemaIdOf } from '../store/storeHelpers'
@@ -133,7 +134,7 @@ export default function SchemaStrip() {
             <div key={m.id}
               data-mapping-id={m.id}
               className="mapping-chip"
-              onClick={() => useOrmStore.getState().openMappingDiagram(m.id)}
+              onClick={() => useOrmStore.getState().openMappingDiagram(m.id, { layout: layoutMappingDiagram })}
               data-view={isView ? 'true' : undefined}
               title={`${nameOf(m.sourceSchemaId)} ${isView ? '⇒' : '⟺'} ${nameOf(m.targetSchemaId)}${isView ? ' (a view, one way)' : ''} · ${m.rules.length} rule${m.rules.length === 1 ? '' : 's'}${brokenRules[m.id] ? `, ${brokenRules[m.id]} broken (see Validation › Mapping Rules)` : ''}. Click for its diagram.`}
               style={{

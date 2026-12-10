@@ -529,7 +529,7 @@ function GridPatterns() {
 
 export default function Canvas() {
   const store = useOrmStoreIgnoring('pan')
-  const { objectTypes: visibleOts, facts: visibleFacts, constraints: visibleConstraints, subtypes: visibleSubtypes, erdSchemaIds } = useDiagramElements()
+  const { objectTypes: visibleOts, facts: visibleFacts, constraints: visibleConstraints, subtypes: visibleSubtypes, erdSchemaIds, classSchemaIds } = useDiagramElements()
   const sharedIds = store.getSharedIds?.() ?? new Set()
   const activeDiagram = store.diagrams.find(d => d.id === store.activeDiagramId)
   const visibleNotes = activeDiagram?.notes ?? []
@@ -1461,6 +1461,11 @@ export default function Canvas() {
           {(erdSchemaIds ?? []).map(sid => {
             const m = mappingOfDiagram(store, activeDiagram)
             return <ErdView key={sid} schemaId={sid} tint={m && m.sourceSchemaId !== m.targetSchemaId ? (sid === m.targetSchemaId ? 'target' : 'source') : null}/>
+          })}
+          {/* Mapping diagrams: an RDF side's classes as class boxes */}
+          {(classSchemaIds ?? []).map(sid => {
+            const m = mappingOfDiagram(store, activeDiagram)
+            return <RdfView key={sid} schemaId={sid} tint={m && m.sourceSchemaId !== m.targetSchemaId ? (sid === m.targetSchemaId ? 'target' : 'source') : null}/>
           })}
           {/* Notes and their connectors are never part of a query: dimmed like
               everything else outside it while a query is shown or edited. */}
