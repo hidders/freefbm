@@ -778,6 +778,33 @@ the RDF schema's diagrams by \code{carrySchemaDiagrams}) and the mapping
 as one undo step, runs the mapping to carry the sample population, and
 opens the Mappings tab.
 
+\paragraph{As built (stage 3a).}
+\code{src/rdf/deriveOrm.js} (\code{analyseRdf}, \code{deriveOrmSchema};
+dialog \code{DeriveOrmDialog.jsx}, store action \code{deriveOrmFromRdf})
+writes the record-like core: an entity type per class (independent), a
+subtype link per stated named superclass, a binary fact type per
+property with its reading (a data property's reading \emph{has}, its
+value type named after it), a uniqueness constraint per functional end
+and a mandatory role per end that every player must fill (read from the
+class model's items), and each key the class plays as an alternate key.
+\emph{Thing} is made when a property's end is $\Res$ or a class lies
+below two roots. The rules are those of the previous section; keys said
+as formulas (\code{rdf/keys.js}, \code{formulaKey}) count for key-safety
+(\code{keysOf}) and for runs, which invent a node's IRI from its key
+(\code{altKeysOf}). Then accounting and carrying (``Keep every
+constraint'', off by default past 400 axioms and shapes, as Pizza's take
+minutes), a run of the mapping for the population, and the ORM2 auto
+layout.
+
+One departure from today's choices: the dialog keeps every class's IRI
+by default and offers its keys. Accounting and carrying name a node by
+its reference scheme, which on the RDF side is the IRI; a class whose
+rules name it by a key has no rule that maps it ``on its own''
+(\code{atomicOf}), so the axioms and shapes about it are reported unknown
+and are not carried. Teaching the translation to name nodes by a key said
+as a formula would make keys the better default again; until then the
+dialog says so next to the choice.
+
 \subsection{Constraints: carried, not translated by hand}
 \label{sec:accounting}
 
@@ -972,7 +999,8 @@ Each stage is one or two PRs and leaves FreeFBM working.
   \item \emph{Derive ORM2 schema, the record-like core.} Classes,
     subclasses, object and data properties, keys, IRIs as surrogates
     (keep or drop), the dialog, the mapping, the run, accounting and
-    carrying; mapping diagrams with class boxes. This already covers most
+    carrying; mapping diagrams with class boxes (stage 3a done: all but the
+    mapping diagrams, Section~\ref{sec:derive}). This already covers most
     SHACL application profiles (DCAT-AP, Core Person) and simple
     ontologies.
   \item \emph{Derive, the rest.} Reified classes, unaries, inverse pairs,

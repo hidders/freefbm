@@ -904,7 +904,8 @@ export function runValidation(state, enabledCategories) {
           const sid = schemaOf.get(base)
           if (sid !== undefined && sid !== el.schemaId) found.add(base)
         } else if (Array.isArray(v)) v.forEach(x => walk(x))
-        else if (v && typeof v === 'object') for (const k in v) walk(v[k], k)
+        // (carriedFrom names the constraint of the other schema it was carried from)
+        else if (v && typeof v === 'object') for (const k in v) { if (k !== 'carriedFrom') walk(v[k], k) }
       }
       walk(el)
       return [...found]

@@ -27,6 +27,7 @@
 // Cells are as in the Population tab: a string for a value or a reference
 // mode, an array for a composite identifier.
 
+import { formulaKey } from '../rdf/keys.js'
 import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
 import { projCellKey } from '../utils/populationValidation.js'
 import { findRefMode, findCompositePI, findInheritedPI, identifyingFactIds } from '../utils/refMode.js'
@@ -354,6 +355,15 @@ function altKeysOf(typeId, data) {
       return f?.roles?.length === 2 && ups.has(f.roles[1 - mm.roleIndex]?.objectTypeId) ? { factId: f.id, entityRi: 1 - mm.roleIndex, valueRi: mm.roleIndex } : null
     })
     if (parts.length && parts.every(Boolean)) keys.push(parts)
+  }
+  // Keys said as formulas (an RDF schema's HasKey axioms and key shapes,
+  // rdf/keys.js): a node the rules name only by its key gets an invented IRI.
+  for (const c of data.constraints ?? []) {
+    if (c.constraintType !== 'formula' || c.deontic || !c.rule) continue
+    const k = formulaKey(c.rule)
+    if (!k || !ups.has(k.typeId)) continue
+    if (k.parts.some(p => factById.get(p.factId)?.roles?.length !== 2)) continue
+    keys.push(k.parts.map(p => ({ factId: p.factId, entityRi: p.end, valueRi: 1 - p.end })))
   }
   // An objectified fact type named otherwise (it inherits an identifier, or
   // has one of its own), or a subtype of one: the fact it nests is a key,

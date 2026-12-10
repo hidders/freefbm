@@ -9,7 +9,7 @@ import { activeSchemaIdOf } from '../store/storeHelpers'
 
 export const SCHEMA_ACTIONS = [
   'schema:newOrm2', 'schema:newRelational',
-  'schema:generateTables', 'schema:guessOrm', 'schema:transform', 'schema:refactor', 'schema:derivedTable',
+  'schema:generateTables', 'schema:guessOrm', 'schema:deriveOrm', 'schema:transform', 'schema:refactor', 'schema:derivedTable',
   'schema:delete',
 ]
 
@@ -19,14 +19,16 @@ export function schemaMenuState(state) {
   const id = activeSchemaIdOf(state)
   const sc = (state.schemas ?? []).find(x => x.id === id)
   const relational = sc?.profile === 'relational'
+  const rdf = sc?.profile === 'rdf'
   const refactorable = !!sc && ((state.objectTypes ?? []).some(o => o.schemaId === id && isDerived(o))
     || (state.facts ?? []).some(f => f.schemaId === id && isDerived(f)))
   return {
     'schema:newOrm2': true,
     'schema:newRelational': true,
-    'schema:generateTables': !!sc && !relational,
+    'schema:generateTables': !!sc && !relational && !rdf,
     'schema:guessOrm': !!sc && relational,
-    'schema:transform': !!sc,
+    'schema:deriveOrm': !!sc && rdf,
+    'schema:transform': !!sc && !rdf,
     'schema:refactor': refactorable,
     'schema:derivedTable': !!sc && relational,
     'schema:namespaces': true,
@@ -45,6 +47,7 @@ export function runSchemaAction(action) {
     case 'schema:newRelational':  return st.addSchema('Relational', 'relational')
     case 'schema:generateTables': return useOrmStore.setState({ generateRelationalDialog: { ormSchemaId: id } })
     case 'schema:guessOrm':       return useOrmStore.setState({ guessOrmDialog: { relSchemaId: id } })
+    case 'schema:deriveOrm':      return useOrmStore.setState({ deriveOrmDialog: { rdfSchemaId: id } })
     case 'schema:transform':      return useOrmStore.setState({ transformDialog: { schemaId: id } })
     case 'schema:refactor':       return st.refactorSchema(id)
     case 'schema:derivedTable':   return st.addDerivedTable(id)

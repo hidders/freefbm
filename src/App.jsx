@@ -10,6 +10,7 @@ import { MappingRuleEditorPanel } from './components/MappingRuleEditor'
 import NeighbourPicker from './components/NeighbourPicker'
 import ImportLogPanel from './components/ImportLogPanel'
 import GuessOrmDialog from './components/GuessOrmDialog'
+import DeriveOrmDialog from './components/DeriveOrmDialog'
 import GenerateRelationalDialog from './components/GenerateRelationalDialog'
 import FoldDialog from './components/FoldDialog'
 import SuggestDiagramsDialog from './components/SuggestDiagramsDialog'
@@ -294,6 +295,7 @@ export default function App() {
         <NeighbourPicker />
         <ImportLogPanel />
         <GuessOrmDialog />
+        <DeriveOrmDialog />
         <GenerateRelationalDialog />
         <FoldDialog />
         <SuggestDiagramsDialog />

@@ -46,6 +46,7 @@
 // A relational atom abbreviates the encoding-B formula (Definition "relational
 // atom"); expandSide spells it out, and the checks run on that.
 
+import { formulaKey } from '../rdf/keys.js'
 import { readingItems, readingLabel } from '../logic/atomReading.js'
 import { uid } from '../store/storeHelpers.js'
 import { relationalModel } from '../relational/relationalModel.js'
@@ -338,6 +339,14 @@ function keysOf(ctx) {
       parts.push({ factId: f.id, keyRole: m.roleIndex, joinRole: 1 - m.roleIndex })
     }
     if (ok) external.push(parts)
+  }
+  // Keys said as formulas (an RDF schema's HasKey axioms and key shapes,
+  // rdf/keys.js): in the closed reading no two nodes share them.
+  for (const c of ctx.constraints) {
+    if (c.constraintType !== 'formula' || c.deontic || !c.rule) continue
+    const k = formulaKey(c.rule)
+    if (!k || k.parts.some(p => ctx.factById.get(p.factId)?.roles?.length !== 2)) continue
+    external.push(k.parts.map(p => ({ factId: p.factId, keyRole: 1 - p.end, joinRole: p.end })))
   }
   // A nesting instance (of an objectified fact type without an identifier of
   // its own) is identified by its role players, through its implied links.
