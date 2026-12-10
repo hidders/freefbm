@@ -8,6 +8,7 @@ import { viewRuleElements, checkViewRule, viewRuleText, headId, elementName } fr
 import { entityBounds } from './ObjectTypeNode'
 import { factBounds } from './FactTypeNode'
 import { mappingErdBoxes } from './ErdView'
+import { classDiagramParts, propertyPlace } from '../rdf/classLayout'
 import { ruleElements, checkRule, sideContext, sideTokens, tokensText, SIDES, sideSchemaId } from '../mapping/mapping.js'
 import { DIAGRAM_FONT } from '../diagram/diagramFont.js'
 
@@ -83,7 +84,7 @@ const centroid = (pts) => (pts.length
 // The rules of the active mapping diagram as nodes with connectors.
 export function MappingRules({ onRuleContextMenu = null }) {
   const mapping = useActiveMapping()
-  const { objectTypes, facts, diagram, collapsedRefFacts, erdSchemaIds } = useDiagramElements()
+  const { objectTypes, facts, diagram, collapsedRefFacts, erdSchemaIds, classSchemaIds } = useDiagramElements()
   const state = useOrmStore(useShallow(s => ({
     schemas: s.schemas, objectTypes: s.objectTypes, facts: s.facts, constraints: s.constraints, subtypes: s.subtypes,
     editing: s.mappingRuleEditor, ruleEditor: s.ruleEditor,
@@ -106,12 +107,20 @@ export function MappingRules({ onRuleContextMenu = null }) {
   } : null), [state, mapping])
 
   // A relational side drawn as ERD tables: its table boxes, as link ends.
-  const erdKey = (erdSchemaIds ?? []).join()
+  // An RDF side drawn as class boxes the same way: a property's end is the
+  // box of its row, or of the class its line leaves.
+  const erdKey = [...(erdSchemaIds ?? []), '|', ...(classSchemaIds ?? [])].join()
   const erd = useMemo(() => {
     const out = {}
     if (!mapping || !diagram) return out
     for (const side of SIDES) {
       const sid = sideSchemaId(mapping, side)
+      if ((classSchemaIds ?? []).includes(sid)) {
+        const parts = classDiagramParts(useOrmStore.getState(), diagram, sid)
+        const end = new Map([...parts.boxes].map(([id, b]) => [id, { id, x: b.x + b.w / 2, y: b.y + b.h / 2, _bounds: { left: b.x, right: b.x + b.w, top: b.y, bottom: b.y + b.h } }]))
+        out[side] = { end, tableOfColumn: (fid) => propertyPlace(parts, fid)?.box ?? null }
+        continue
+      }
       if (!(erdSchemaIds ?? []).includes(sid)) continue
       const { model, boxes } = mappingErdBoxes(state, diagram, sid)
       const end = new Map([...boxes].map(([id, b]) => [id, { id, x: b.x + b.w / 2, y: b.y + b.h / 2, _bounds: { left: b.x, right: b.x + b.w, top: b.y, bottom: b.y + b.h } }]))

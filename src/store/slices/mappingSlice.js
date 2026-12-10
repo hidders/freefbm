@@ -1,4 +1,5 @@
 // Schema mappings between two schemas of the file (mapping/mapping.js).
+import { classSchemasOfDiagram } from '../../relational/face.js'
 import { mkMapping, mkRule, ruleElements } from '../../mapping/mapping.js'
 import { withRunApplied, runMapping } from '../../mapping/runMapping.js'
 import { foldChanges, addConstraint, strip, planFold } from '../../mapping/fold.js'
@@ -322,8 +323,11 @@ export const createMappingSlice = (set, get) => {
     // linked to the elements its two patterns name (MappingLayer.jsx).
 
     // Switches to the mapping's first diagram, making one with the elements its
-    // rules name if it has none yet. Returns the diagram id.
-    openMappingDiagram(mappingId) {
+    // rules name if it has none yet. Returns the diagram id. layout
+    // (mappingLayout.js layoutMappingDiagram, passed in by the caller) lays a
+    // new diagram with an RDF side out: its classes are drawn as class boxes,
+    // which the home positions of addMappingRuleElements don't place.
+    openMappingDiagram(mappingId, { layout = null } = {}) {
       const s = get()
       // A view's diagram too (mapping/views.js): diagram.mappingId is the view's id.
       const m = s.mappings?.find(x => x.id === mappingId) ?? s.views?.find(x => x.id === mappingId)
@@ -337,6 +341,10 @@ export const createMappingSlice = (set, get) => {
         set(st => ({ diagrams: [...st.diagrams, d], isDirty: true }))
         get().setActiveDiagram(d.id)
         get().addMappingRuleElements(d.id)
+        if (layout && classSchemasOfDiagram(get(), get().diagrams.find(x => x.id === d.id)).length) {
+          const res = layout(get(), d.id)
+          if (res) get().applyDiagramLayout(d.id, res)
+        }
         set({ multiSelectedIds: [], multiSelectedOccurrenceIds: [] })
       } finally {
         set(st => ({ historyBatch: Math.max(0, (st.historyBatch ?? 1) - 1) }))

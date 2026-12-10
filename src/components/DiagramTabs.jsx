@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react'
+import { classSchemasOfDiagram } from '../relational/face'
 import { useOrmStore, useOrmStoreIgnoring } from '../store/ormStore'
 import { activeSchemaIdOf, mappingOfDiagram, isViewMapping } from '../store/storeHelpers'
 import { NewSchemaMenu } from './SchemaStrip'
@@ -351,7 +352,7 @@ export default function DiagramTabs() {
         {/* Namespace tabs or fills and their legend (NamespaceLayer.jsx). */}
         {activeDiagram && !isErdDiagram(store, activeDiagram) && !classes && (store.namespaces?.length ?? 0) > 1 && <NamespacesSwitch diagram={activeDiagram} />}
         {/* An RDF schema's class diagram: Both | Ontology | Shapes, and a fresh layout. */}
-        {activeDiagram && classes && <RdfViewSwitch diagram={activeDiagram} />}
+        {activeDiagram && (classes || (mapping && classSchemasOfDiagram(store, activeDiagram).length > 0)) && <RdfViewSwitch diagram={activeDiagram} />}
         {activeDiagram && classes && (
           <button title="Lay the classes out afresh (forgets the positions of moved boxes and nodes)" className="ui-btn"
             onClick={() => useOrmStore.getState().resetErdPositions(activeDiagram.id)}

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { layoutMappingDiagram } from '../layout/mappingLayout'
 import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import ContextMenu from './ContextMenu'
@@ -121,7 +122,7 @@ export default function MappingsTab() {
                 {issueCount.warning > 0 && <span style={{ color: '#d97706' }}> · {issueCount.warning} warning{issueCount.warning === 1 ? '' : 's'}</span>}
               </span>
               <div style={{ flex: 1 }} />
-              <button style={btn} title="Show this mapping as a diagram: both schemas side by side, each rule linked to its elements" onClick={() => act().openMappingDiagram(m.id)}>Diagram</button>
+              <button style={btn} title="Show this mapping as a diagram: both schemas side by side, each rule linked to its elements" onClick={() => act().openMappingDiagram(m.id, { layout: layoutMappingDiagram })}>Diagram</button>
               {advanced && <button style={btn} onClick={() => act().addMappingRule(m.id)}>+ Rule</button>}
               {m.lock && <button className="mapping-lock" style={{ ...btn, whiteSpace: 'nowrap', borderColor: 'var(--accent)', color: 'var(--accent)' }} aria-pressed
                 title={`Unlock: ${name(m.sourceSchemaId)} and ${name(m.targetSchemaId)} can be edited freely again`}

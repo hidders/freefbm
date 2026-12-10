@@ -25,6 +25,18 @@ export function erdSchemasOfDiagram(state, diagram) {
   return [...new Set([m.sourceSchemaId, m.targetSchemaId])].filter(sid => isRelationalFace(state, sid))
 }
 
+// The schemas of a mapping diagram drawn as class boxes: its RDF sides that
+// show their RDF face (stage 3b of owl-profile.tex). Like ERD sides, their
+// elements are left out of the ORM2 drawing, and RdfView draws their classes.
+export function classSchemasOfDiagram(state, diagram) {
+  const m = mappingOfDiagram(state, diagram)
+  if (!m || isViewMapping(state, m)) return []
+  return [...new Set([m.sourceSchemaId, m.targetSchemaId])].filter(sid => isRdfFace(state, sid))
+}
+
+// The schemas of a mapping diagram drawn as boxes (ERD tables or classes).
+export const boxSchemasOfDiagram = (state, diagram) => [...erdSchemasOfDiagram(state, diagram), ...classSchemasOfDiagram(state, diagram)]
+
 // The face of the active schema, unless the active diagram draws a mapping.
 export function activeRelationalFace(state) {
   const d = state.diagrams?.find(x => x.id === state.activeDiagramId)

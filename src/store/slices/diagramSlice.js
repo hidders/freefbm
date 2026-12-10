@@ -1,5 +1,5 @@
 import { findRefMode } from '../../utils/refMode.js'
-import { isClassDiagram, classDiagramBounds, classDiagramParts } from '../../rdf/classLayout.js'
+import { isClassDiagram, classDiagramBounds, classDiagramParts, mappingClassBounds, mappingClassParts, propertyPlace, ROW_H as CLASS_ROW_H } from '../../rdf/classLayout.js'
 import { nodeReads } from '../../rdf/classModel.js'
 import {
   mkDiagram, occOf, inDiag, cInDiag, cOccOf,
@@ -10,7 +10,7 @@ import {
 import { erdPartsOfDiagram, erdTargetOf } from '../../relational/erdBoxes.js'
 import { diagramUnits, tableCompanions, tableRemoval, completeTables, withTableConstraints } from '../../relational/tableUnits.js'
 import { isErdDiagram, erdLayout } from '../../relational/erdBoxes.js'
-import { erdSchemasOfDiagram } from '../../relational/face.js'
+import { boxSchemasOfDiagram } from '../../relational/face.js'
 import { relationalModel } from '../../relational/relationalModel.js'
 import { neighbourUnits, connectPath } from '../../utils/neighbourhood.js'
 import { carriedDiagrams } from '../../mapping/carryDiagrams.js'
@@ -97,6 +97,18 @@ export function createDiagramSlice(set, get) {
           if (b) at(b)
         }
         if (wx == null) return
+      }
+      // The class side of a mapping diagram: a class's box, a property's row
+      // or the box its line leaves.
+      if (wx == null && diagram?.mappingId) {
+        for (const parts of mappingClassParts(get(), diagram)) {
+          const q = parts.boxes.has(id) ? { box: id, row: -1 } : propertyPlace(parts, id)
+          const b = q && parts.boxes.get(q.box)
+          if (!b) continue
+          wx = b.x + b.w / 2
+          wy = q.row < 0 ? b.y + b.h / 2 : b.y + b.head + 3 + q.row * CLASS_ROW_H + CLASS_ROW_H / 2
+          break
+        }
       }
       const ot = wx == null ? objectTypes.find(o => o.id === id) : null
       if (ot) { const p = getElemPos(ot); wx = p.x; wy = p.y }
@@ -252,7 +264,7 @@ export function createDiagramSlice(set, get) {
       }
       // On a mapping diagram the elements of a side drawn as ERD tables keep
       // occurrences that are not drawn; they don't count.
-      const erdSides = new Set(diagram?.mappingId ? erdSchemasOfDiagram(get(), diagram) : [])
+      const erdSides = new Set(diagram?.mappingId ? boxSchemasOfDiagram(get(), diagram) : [])
       const drawn = (el) => inDiag(diagram, el.id) && !erdSides.has(el.schemaId)
       const pts = [
         ...objectTypes.filter(drawn).map(ot => ({ ...getPos(ot), hw: 70, hh: 28 })),
@@ -264,6 +276,9 @@ export function createDiagramSlice(set, get) {
       // The ERD tables of a mapping diagram's relational sides.
       const eb = diagram?.mappingId ? erdBounds(get(), diagram) : null
       if (eb) pts.push({ x: (eb.minX + eb.maxX) / 2, y: (eb.minY + eb.maxY) / 2, hw: (eb.maxX - eb.minX) / 2, hh: (eb.maxY - eb.minY) / 2 })
+      // and the class boxes of its RDF sides.
+      const cb = diagram?.mappingId ? mappingClassBounds(get(), diagram) : null
+      if (cb) pts.push({ x: (cb.minX + cb.maxX) / 2, y: (cb.minY + cb.maxY) / 2, hw: (cb.maxX - cb.minX) / 2, hh: (cb.maxY - cb.minY) / 2 })
       if (!pts.length) return
       const PAD = 40
       const minX = Math.min(...pts.map(p => p.x - p.hw)) - PAD
