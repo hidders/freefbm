@@ -91,7 +91,7 @@ test('Thing when a property has no domain', () => {
   assert.ok(an.thing.needed)
   const { b, s2 } = derive(lib)
   const thing = named(b, 'Thing')
-  assert.ok(thing && thing.refModeName === 'IRI')
+  assert.ok(thing && thing.refModeName === 'IRI' && thing.spreadOccurrences)
   assert.equal(b.subtypes.filter(s => s.superId === thing.id).length, 2)
   for (const r of b.mapping.rules) assert.deepEqual(checkRule(r, b.mapping, s2), [], r.name)
 })

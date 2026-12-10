@@ -210,7 +210,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
 
   // ── Resource, classes and the hierarchy ───────────────────────────────────
   const objectTypes = [], facts = [], subtypes = [], constraints = []
-  const resource = { id: RESOURCE_ID, kind: 'entity', name: freshName('Resource'), refModeName: 'IRI', isIndependent: true,
+  const resource = { id: RESOURCE_ID, kind: 'entity', name: freshName('Resource'), refModeName: 'IRI', isIndependent: true, spreadOccurrences: true,
     definition: 'Every node of the graph: the one root type of an RDF schema, identified by its IRI (a blank node by its label).' }
   const iriVt = { id: IRI_ID, kind: 'value', name: freshName('IRI'), datatypeAssignment: { profileId: 'xmlschema', datatypeId: 'xs:anyURI', params: {} } }
   objectTypes.push(resource, iriVt)

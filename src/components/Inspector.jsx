@@ -1372,6 +1372,11 @@ function ObjectTypeInspector({ ot }) {
         <Checkbox label="Is independent"
           checked={!!ot.isIndependent}
           onChange={v => store.updateObjectType(ot.id, { isIndependent: v })}/>
+        {ot.kind === 'entity' && (
+          <Checkbox label="Auto layout: one occurrence per fact type"
+            checked={!!ot.spreadOccurrences}
+            onChange={v => store.updateObjectType(ot.id, { spreadOccurrences: v || undefined })}/>
+        )}
       </Section>
 
       <TypeLexiconSection name={ot.name} lexicon={ot.lexicon}

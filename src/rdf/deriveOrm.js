@@ -209,7 +209,7 @@ export function deriveOrmSchema(state, rdfSchemaId, { schemaId = null, ident = {
   const docs = (o) => Object.fromEntries(['definition', 'note', 'lexicon'].filter(k => o?.[k]).map(k => [k, o[k]]))
   let thing = null
   if (an.thing.needed) {
-    thing = { ...mkEntity(0, 0), name: uniqueName('Thing'), schemaId, isIndependent: true,
+    thing = { ...mkEntity(0, 0), name: uniqueName('Thing'), schemaId, isIndependent: true, spreadOccurrences: true,
       definition: 'Any resource: the counterpart of the RDF schema\'s Resource, so that properties without a domain or range, and classes below two roots, have a common supertype.' }
     objectTypes.push(thing)
     entityOf.set(RESOURCE_ID, thing)

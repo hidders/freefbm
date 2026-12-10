@@ -794,7 +794,12 @@ as formulas (\code{rdf/keys.js}, \code{formulaKey}) count for key-safety
 (\code{altKeysOf}). Then accounting and carrying (``Keep every
 constraint'', off by default past 400 axioms and shapes, as Pizza's take
 minutes), a run of the mapping for the population, and the ORM2 auto
-layout.
+layout. Thing is drawn once per fact type it plays in, beside that fact
+type, and once more at the top of the subtype tree with its attributes
+(\code{spreadOccurrences}, which the auto layout reads; the plain OWL
+import's Thing and the RDF schema's $\Res$ have it too): a single Thing
+in the middle of every property without a domain or range looked like
+the centre of the schema, which it is not.
 
 One departure from today's choices: the dialog keeps every class's IRI
 by default and offers its keys. Accounting and carrying name a node by
