@@ -801,14 +801,27 @@ import's Thing and the RDF schema's $\Res$ have it too): a single Thing
 in the middle of every property without a domain or range looked like
 the centre of the schema, which it is not.
 
-One departure from today's choices: the dialog keeps every class's IRI
-by default and offers its keys. Accounting and carrying name a node by
-its reference scheme, which on the RDF side is the IRI; a class whose
-rules name it by a key has no rule that maps it ``on its own''
-(\code{atomicOf}), so the axioms and shapes about it are reported unknown
-and are not carried. Teaching the translation to name nodes by a key said
-as a formula would make keys the better default again; until then the
-dialog says so next to the choice.
+Keys (stage 3a, second part). A class identified by a key is named by
+that key on both sides of its rules, so the translation that carries an
+axiom names its nodes by the key too: \code{atomicOf} reads a node named
+by a key said as a formula (\code{formulaKeyParts}) when its reference
+scheme (the IRI) does not name it, and \code{translateEntry} then gives a
+variable of such a class (or of a subclass) the slots of that key, reads
+the key's properties as identifying facts, and converts between the key
+and other identifiers as it does for subtypes with an identifier of their
+own. So a qualifying key is the default again (Library: Branch, Book,
+Loan, Member; its axioms and shapes about them are carried). Left out: a
+count of nodes with a key of several properties other than at most or at
+least one (Library's deontic ``at most five loans'', over Loan's key of
+book and loan date).
+
+Carrying checks each translation against the schema as it was before the
+pass carried anything, so the checks share their caches; one that holds
+only with the others is checked again, with all of them, in the second
+pass. Pizza's 596 carried axioms now take about four minutes (accounting
+40 seconds), where checking each against the ones carried before it had
+not finished after a quarter of an hour; past 400 axioms the dialog still
+leaves carrying off by default, as the derivation blocks the window.
 
 \subsection{Constraints: carried, not translated by hand}
 \label{sec:accounting}

@@ -5,6 +5,8 @@ import fs from 'node:fs'
 import { importRdf } from '../../src/rdf/encodingG.js'
 import { analyseRdf, deriveOrmSchema } from '../../src/rdf/deriveOrm.js'
 import { formulaKey } from '../../src/rdf/keys.js'
+import { translateEntry } from '../../src/mapping/translate.js'
+import { entriesOf } from '../../src/mapping/accounting.js'
 import { checkRule } from '../../src/mapping/mapping.js'
 import { runMapping, withRunApplied } from '../../src/mapping/runMapping.js'
 
@@ -32,19 +34,21 @@ test('keys are read from HasKey formulas', () => {
   assert.ok(keys.some(k => k.typeId === 'ot_Member' && k.parts[0].factId === 'f_memberId'))
 })
 
-test('the analysis offers the keys that qualify; IRIs are the default', () => {
+test('the analysis offers the keys that qualify; a key is the default', () => {
   const { sid, state } = library()
   const an = analyseRdf(state, sid)
   const member = an.classes.find(c => c.name === 'Member')
-  assert.equal(member.ident, 'iri')
   assert.ok(member.keys[0].ok && member.bestKey)
+  assert.equal(member.ident, member.bestKey)
   assert.ok(an.classes.find(c => c.name === 'Staff member').forcedIri)
   assert.equal(an.thing.needed, false)
 })
 
+const iris = (lib) => Object.fromEntries(analyseRdf(lib.state, lib.sid).classes.map(c => [c.id, 'iri']))
+
 test('classes, properties and their structure; every rule checks', () => {
   const lib = library()
-  const { b, s2 } = derive(lib)
+  const { b, s2 } = derive(lib, iris(lib))
   assert.deepEqual(b.objectTypes.filter(o => o.kind === 'entity').map(o => o.name).sort(), ['Book', 'Branch', 'Loan', 'Member', 'Review', 'Staff member'])
   assert.equal(b.subtypes.length, 1)
   assert.ok(named(b, 'Member').refModeName === 'IRI')
@@ -94,4 +98,14 @@ test('Thing when a property has no domain', () => {
   assert.ok(thing && thing.refModeName === 'IRI' && thing.spreadOccurrences)
   assert.equal(b.subtypes.filter(s => s.superId === thing.id).length, 2)
   for (const r of b.mapping.rules) assert.deepEqual(checkRule(r, b.mapping, s2), [], r.name)
+})
+
+test('axioms about a class identified by a key are carried, the key naming its nodes', () => {
+  const lib = library()
+  const { b, s2 } = derive(lib)   // keys by default
+  assert.ok(named(b, 'Member').refModeName !== 'IRI')
+  const entries = entriesOf(s2, lib.sid)
+  // ⊤ ⊑ ∀pages… and the Member shapes: each translates
+  const ok = entries.filter(e => e.formula && !translateEntry(s2, b.mapping, e, 'source').error).map(e => e.key)
+  for (const k of ['c_31', 'c_40', 'c_71', 'c_72', 'c_73']) assert.ok(ok.includes(k), k)
 })
