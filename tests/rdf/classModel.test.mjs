@@ -98,3 +98,12 @@ test('layout: every class on the diagram gets a box; boxes keep their places in 
   for (const a of boxes) for (const b of boxes) if (a !== b)
     assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, 'boxes do not overlap')
 })
+
+test('an end nothing bounds is 0..*, never blank', () => {
+  const cv = classView(model, 'both')
+  for (const b of cv.boxes.values()) for (const r of b.rows) if (r) assert.ok(r.mult, `${b.name}.${r.name}`)
+  for (const l of cv.lines) assert.ok(l.multTo && l.multFrom, l.name)
+  const phone = boxNamed(cv, 'Member').rows.find(r => r.name === 'phone')
+  assert.equal(phone.mult, '0..1')
+  assert.ok(cv.lines.some(l => l.multFrom === '0..*'))
+})

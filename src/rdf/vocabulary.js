@@ -4,7 +4,7 @@
 // axioms and shapes it comes from. Read from the class model
 // (classModel.js), nothing stored; cached per model.
 
-import { rdfClassModel, classView } from './classModel.js'
+import { rdfClassModel, classView, ANY } from './classModel.js'
 import { RESOURCE_ID } from './encodingG.js'
 import { sourceLabel } from './sourceLabel.js'
 
@@ -65,7 +65,7 @@ export function rdfVocabulary(state, schemaId) {
   for (const [id, p] of model.props) {
     const places = []
     for (const [cls, b] of cv.boxes) for (const r of b.rows) if (r.factId === id) places.push({ cls, target: p.fact.roles[1].objectTypeId, type: r.type, mult: r.mult, values: r.values, key: r.key })
-    for (const l of cv.lines) if (l.factId === id) places.push({ cls: l.from, target: l.to, mult: l.multTo ?? '', multInv: l.multFrom ?? '' })
+    for (const l of cv.lines) if (l.factId === id) places.push({ cls: l.from, target: l.to, mult: l.multTo ?? '', multInv: l.multFrom === ANY ? '' : l.multFrom ?? '' })
     if (!places.length) places.push({ cls: p.fact.roles[0].objectTypeId, target: p.fact.roles[1].objectTypeId, mult: '' })
     const inv = model.items.find(i => i.kind === 'inverse' && (i.factId === id || i.other === id))
     props.set(id, {

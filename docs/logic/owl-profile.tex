@@ -403,6 +403,10 @@ of a class by exactly its subclasses (an inclusive-or, or
 $\forall x\,(S(x) \to B_1(x) \vee\ldots)$, also with $\leftrightarrow$)
 labels the fork of all of them \{complete\}; the nodes absorbed go.
 
+A property may have any number of values unless an axiom or shape bounds
+it, so an end of a row or line that nothing bounds is written $0..*$,
+never left blank, which UML reads as exactly one (Jan, 10 December 2026).
+
 Each item and node keeps where it came from (the ontology, the shapes, or
 both, from \code{owlSource}). A view shows what its sources say; in
 \emph{Both}, what only the shapes say is drawn in green with a dotted
