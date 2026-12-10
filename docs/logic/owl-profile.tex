@@ -403,6 +403,10 @@ of a class by exactly its subclasses (an inclusive-or, or
 $\forall x\,(S(x) \to B_1(x) \vee\ldots)$, also with $\leftrightarrow$)
 labels the fork of all of them \{complete\}; the nodes absorbed go.
 
+A property may have any number of values unless an axiom or shape bounds
+it, so an end of a row or line that nothing bounds is written $0..*$,
+never left blank, which UML reads as exactly one (Jan, 10 December 2026).
+
 Each item and node keeps where it came from (the ontology, the shapes, or
 both, from \code{owlSource}). A view shows what its sources say; in
 \emph{Both}, what only the shapes say is drawn in green with a dotted
@@ -415,6 +419,27 @@ Moved boxes and nodes keep their places (\code{erdPositions},
 \code{erdAssertionPositions}, as on ERDs); Auto layout forgets them.
 A schema's logical view (Advanced mode, Classes | Logical) shows the ORM2
 schema of encoding~$\G$ instead.
+
+\paragraph{Browser, Inspector and records (stage 2b).} In its RDF face the
+schema browser lists classes (each unfolding into the properties its box
+shows, with its superclasses and number of individuals), object
+properties, data properties (each with its domains, ranges and
+multiplicities), axioms and shapes; a constraint said by both is listed
+under the axioms. Each constraint is named by the description logic axiom
+it keeps: an axiom's own, a shape's that of the axiom the shape says
+(\code{dlAxiom} over the ontology \code{shapesAsOntology} reads from the
+shapes), so problem messages name shapes that way too; SPARQL and other
+shapes with no such axiom by their name. The Inspector shows a class's
+IRI, definition, superclasses, subclasses, properties and the classes
+that refer to it, a property's domains and ranges, and for both the
+axioms and shapes they come from, each a link; a constraint's source
+(ontology, shapes or both), its description logic form, its Turtle, the
+formula FreeFBM checks and the classes and properties it reads. The
+Population tab lists a class's individuals as records (the data graph
+closed, Definition~\ref{def:closure}): a row per individual, a column per
+property of the class or its superclasses, then the other properties they
+have values for, every value in its cell. All of it is read from the
+class model (\texttt{src/rdf/vocabulary.js}) and is read-only.
 
 % ════════════════════════════════════════════════════════════════════════════
 \section{The RDF profile}
@@ -941,9 +966,9 @@ Each stage is one or two PRs and leaves FreeFBM working.
   \item \emph{The class diagram.} The face of Section~\ref{sec:notation}
     on the ERD view's machinery: class boxes, property rows with
     multiplicities, object property lines, generalisations with
-    disjoint/complete labels, constraint nodes; RDF Inspector and Browser
-    (classes, properties, axioms and shapes, each with its source); the
-    record grid for individuals.
+    disjoint/complete labels, constraint nodes (stage 2a); RDF Inspector
+    and Browser (classes, properties, axioms and shapes, each with its
+    source); the record grid for individuals (stage 2b; both done).
   \item \emph{Derive ORM2 schema, the record-like core.} Classes,
     subclasses, object and data properties, keys, IRIs as surrogates
     (keep or drop), the dialog, the mapping, the run, accounting and

@@ -31,7 +31,7 @@ function PartIcon({ kind }) {
   )
 }
 
-function AddButton({ onAdd, disabled }) {
+export function AddButton({ onAdd, disabled }) {
   return (
     <button
       onMouseDown={e => e.stopPropagation()}
@@ -49,7 +49,7 @@ function AddButton({ onAdd, disabled }) {
   )
 }
 
-function Row({ depth = 0, icon, label, detail, selected, onSelect, toggle, open, add, orphan, muted, onMenu }) {
+export function Row({ depth = 0, icon, label, detail, selected, onSelect, toggle, open, add, orphan, muted, onMenu }) {
   return (
     <div className="rm-browser-row" onClick={onSelect} onContextMenu={onMenu}
       style={{ display: 'flex', alignItems: 'center', padding: '3px 8px', paddingLeft: 8 + depth * 14,

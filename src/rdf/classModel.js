@@ -33,6 +33,7 @@ import { asGraphical } from '../mapping/recognise.js'
 import { shortIri } from './sourceLabel.js'
 
 export const RDF_VIEWS = ['both', 'ontology', 'shapes']
+export const ANY = '0..*'
 const srcOf = (c) => c?.owlSource?.kind === 'axiom' ? 'o' : c?.owlSource?.kind === 'shape' ? 's' : 'b'
 export const shownIn = (src, view) => view === 'both' || src === 'b' || (view === 'ontology' ? src === 'o' : src === 's')
 
@@ -467,6 +468,10 @@ export function classView(model, view, shown = null) {
   }
   for (const i of model.items) if (i.kind === 'equiv' && vis(i) && boxes.has(i.cls) && model.classes.has(i.other) && !boxes.has(i.other))
     boxes.get(i.cls).badges.push({ text: `≡ ${model.classes.get(i.other).name}`, shapeOnly: view === 'both' && i.src === 's' })
+  // nothing said about an end: any number of values, written 0..* (a blank
+  // would read as exactly one in UML; Jan, 2026-12-10)
+  for (const l of lines) { l.multTo ||= ANY; l.multFrom ||= ANY }
+  for (const b of boxes.values()) for (const r of b.rows) if (r) r.mult ||= ANY
   for (const b of boxes.values()) if (b.rows.length || b.badges.length) b.lit = true
   // nodes of this view whose classes are all shown, linked to the boxes of
   // the classes they read and of the places of the properties they read

@@ -433,10 +433,13 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
   // ── constraints ───────────────────────────────────────────────────────────
   let nCon = 0
   const conKeys = new Map()   // formula → constraint, so a formula said twice is one constraint with both sources
-  const shapeSource = (shapes) => {
+  // a shape's source: its Turtle, and the description logic form of the
+  // axiom it says (q, a quad of the ontology the shapes are read as)
+  const shapeSource = (shapes, q = null) => {
     const ss = [...new Map(shapes.map(s => [keyOf(s), s])).values()]
     const text = ss.map(s => shapeTurtle(shapesG, s, prefixesAll)).join('\n')
-    return { kind: 'shape', text, ...(ss.length === 1 && named(ss[0]) ? { iri: ss[0].value } : {}) }
+    const dl = q ? dlAxiom(sg, q) : null
+    return { kind: 'shape', text, ...(dl ? { dl } : {}), ...(ss.length === 1 && named(ss[0]) ? { iri: ss[0].value } : {}) }
   }
   const nameOfSource = (src) => src.iri && src.kind === 'shape' ? local(src.iri) : null
   // ∀x̄ (A ↔ B) over two or more variables as ∀x̄ (A → B) ∧ ∀x̄' (B' → A'):
@@ -607,7 +610,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
   readAxioms(g, (q) => isAxiomQuad(q) ? srcOfQuad(g, q) : null)
   // the shapes': the shapes each axiom came from
   if (onto) {
-    readAxioms(sg, (q) => { const ss = onto.origin.get(q); return ss?.length ? shapeSource(ss) : null }, { shapes: true })
+    readAxioms(sg, (q) => { const ss = onto.origin.get(q); return ss?.length ? shapeSource(ss, q) : null }, { shapes: true })
     readShapeExtras()
   }
   function readShapeExtras() {
