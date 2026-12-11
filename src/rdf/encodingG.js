@@ -524,6 +524,13 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
           const left = named(s) ? { t: 'true' } : phi(gr, s, x)
           const right = phi(gr, o, x)
           addConstraint(forall([x], left.t === 'true' ? right : imp(left, right)), source(), { deontic: deo(o) })
+        } else if (p === `${OWL}equivalentClass` && named(s) && datatypes.has(s.value) && !named(o) && isDataRange(gr, o)) {
+          // A datatype defined by a data range (a list of values, bounds): its
+          // value type's values meet it, wherever they are used.
+          if (!src(q)) continue
+          const y = { typeId: valueType(s.value) }
+          const c = dataCond(gr, o, y)
+          if (c.t !== 'true') addConstraint(forall([y], c), source())
         } else if (p === `${OWL}equivalentClass` || (!shapes && [`${OWL}intersectionOf`, `${OWL}unionOf`, `${OWL}oneOf`].includes(p) && named(s) && typeOf.has(s.value))) {
           if (!src(q)) continue
           // C ≡ E (or OWL 1's C owl:intersectionOf …): ∀x (C(x) ↔ φ_E(x))

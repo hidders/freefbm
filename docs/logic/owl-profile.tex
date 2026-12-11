@@ -986,16 +986,52 @@ checks, per schema, that every rule is well formed, that the kept ontology
 is the export's, and that the round trip ORM2 $\to$ RDF $\to$ ORM2 loses
 and gains nothing: the sample and its seven variants pass. With
 \texttt{--accounting} it runs constraint accounting over the mapping; on
-the sample the ORM2 side has 38 native, 14 implied, 10 unknown and 1 lost
-constraint, the RDF side 86 native, 18 implied and 64 unknown. The
-unknown ones are mostly axioms the rules carry only together with other
-facts, comparisons with constants and disjunctions with too many cases;
-the lost one (the exclusive-or of \emph{Professor} and \emph{Lecturer}
-below \emph{StaffMember}, which the export does write as a union and a
-disjointness) has a counterexample about a \emph{Person} alone, so it
-looks like an accounting artefact. Making accounting decide these is
-work for the next stages, together with the features of
-Section~\ref{sec:ontomode}.
+the sample the ORM2 side had 38 native, 14 implied, 10 unknown and 1 lost
+constraint, the RDF side 86 native, 18 implied and 64 unknown.
+
+\paragraph{Stage 5b (done): accounting decides the Generate mapping.}
+On the sample every constraint of both sides is now decided (ORM2: 37
+native, 26 implied; RDF: 153 native, 18 implied), and the check takes
+under a minute instead of two and a half. What it took:
+\begin{itemize}
+  \item A formula constraint about classes alone ($C \sqsubseteq A \sqcup
+    B$, a disjointness) was never checked on a population, since only
+    formulas naming a populated property were: that made the exclusive-or of
+    \emph{Professor} and \emph{Lecturer} look lost. Formulas are checked
+    when they name a populated property or a type with instances, and
+    always when they are not $\forall$ at the top (a count of instances may
+    fail on the empty population). Populations are closed under subtyping
+    before a check (a run builds only the types its rules name, while an
+    axiom may range over \emph{Resource}).
+  \item \emph{Naming.} The rules name the nodes of a keyed class by its
+    key (a key said as a formula), one node per key value. A violation in
+    which a node has two values of a key property, two nodes share a key,
+    or a node is in two classes keyed apart is one the mapping cannot
+    build: \code{HasKey}, \code{Functional} and $\leq 1$ on key properties
+    and the disjointness of the root classes are kept, as the preferred
+    identifiers of an ORM2 schema are.
+  \item \emph{Values.} A violation that needs a value no fact uses (the
+    shapes' implicit participation of value types) is one the mapping
+    cannot build, as it makes values only in facts.
+  \item \emph{Comparisons with constants} over value types with many
+    values: the violation takes a value just beyond the constants.
+  \item \emph{Own constraints.} A constraint whose every violation the
+    side's own constraints remove without a choice (the implicit
+    participation of \emph{Person} given that each has a name) is kept
+    when the mapping keeps those constraints.
+  \item \emph{The chase} applies disjunctions with fewest alternatives
+    first, each against what the others added, so that a disjunction
+    another one's choice meets is no choice point, and evaluates each TGD
+    on the population as it is (stale evaluation made it run on).
+  \item The RDF import reads a datatype defined by a data range
+    ($\mathit{Credits} \equiv \{15, 30\}$) as a constraint on its value
+    type.
+\end{itemize}
+On the variants of the sample, what is left unknown is mostly about
+deontic constraints, rings and cardinality ranges; what is lost is in the
+variant with derived elements: the mapping has no rules for derived
+elements, so the axioms that define them over materialised classes and
+properties are not kept. Rules for derived elements are next.
 
 \subsection{Designing an ontology in ORM2}
 \label{sec:ontomode}
@@ -1142,7 +1178,7 @@ Each stage is one or two PRs and leaves FreeFBM working.
     (\texttt{owl-import-tests/}) with the old import's output.
   \item \emph{Generate ontology.} The export as a mapping, the RDF schema
     writing Turtle and shapes (stage 5a, done: the mapping, the kept
-    files, \texttt{rdf-generate-check}); accounting over it next.
+    files, \texttt{rdf-generate-check}); accounting decides it (stage 5b, done).
   \item \emph{Ontology-bound schemas.} The setting and the features of
     Section~\ref{sec:ontomode}, as Generate's defaults; alignment checked
     against imported ontologies last.
