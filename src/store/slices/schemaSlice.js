@@ -376,7 +376,7 @@ export const createSchemaSlice = (set, get) => ({
   // accounting) is carried as its translation; the sample population is
   // carried by running the mapping. layout(state, diagramId) lays the new
   // diagram out. Returns { schemaId, mappingId, stats }.
-  deriveOrmFromRdf(rdfSchemaId, { ident = {}, assertions = true, diagrams = true, layout = null } = {}) {
+  deriveOrmFromRdf(rdfSchemaId, { ident = {}, merge = {}, asConstraints = {}, unaries = {}, reify = {}, assertions = true, diagrams = true, layout = null } = {}) {
     const st = get()
     const rdf = st.schemas.find(x => x.id === rdfSchemaId)
     if (!rdf) return null
@@ -384,7 +384,7 @@ export const createSchemaSlice = (set, get) => ({
     let unique = `${rdf.name} (ORM2)`
     for (let i = 2; used.has(unique); i++) unique = `${rdf.name} (ORM2) ${i}`
     const schema = mkSchema(unique, 'orm2')
-    const built = deriveOrmSchema(st, rdfSchemaId, { schemaId: schema.id, ident, mappingName: `${rdf.name} to ${unique}` })
+    const built = deriveOrmSchema(st, rdfSchemaId, { schemaId: schema.id, ident, merge, asConstraints, unaries, reify, mappingName: `${rdf.name} to ${unique}` })
     let added = [], carried = null, twins = [], laid = []
     set(s => ({ historyBatch: (s.historyBatch ?? 0) + 1 }))
     try {
