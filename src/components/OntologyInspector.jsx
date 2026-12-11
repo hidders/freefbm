@@ -6,6 +6,8 @@ import React, { useState, useEffect } from 'react'
 import { useOrmStore } from '../store/ormStore'
 import { isOntologyBound, placementOf, owlNames, elementNames, localOf, validLocalName, PLACEMENTS } from '../export/owlSettings.js'
 import { ALIGN_RELATIONS, expandTerm, alignmentsOf } from '../export/vocabularies.js'
+import { dataLocal } from '../export/owlData.js'
+import { identifierLeaves, parseTemplate, expandTemplate, namesNodes, isAbsoluteIri, defaultDataNs, HEADER_FIELDS } from '../export/iriTemplates.js'
 
 const head = { fontSize: 10, color: 'var(--accent)', fontWeight: 700, letterSpacing: '0.1em', textTransform: 'uppercase',
   borderBottom: '1px solid var(--border-soft)', paddingBottom: 5, marginBottom: 10 }
@@ -37,6 +39,59 @@ export function OntologySchemaSetting({ schemaId }) {
         {on ? 'Each element\'s Inspector has an Ontology section, and each constraint a choice of OWL, SHACL or both.'
           : 'Turn on to choose the names, property directions and constraint placement of the OWL export.'}
       </div>
+      {on && <OntologyHeader schema={schema} setOwl={setOwl}/>}
+    </div>
+  )
+}
+
+// a text field that commits on blur (or Enter, unless several lines)
+function TextField({ label, value, placeholder, onCommit, title, lines = 1, check, mono = true }) {
+  const [text, setText] = useState(value ?? '')
+  useEffect(() => setText(value ?? ''), [value])
+  const problem = check ? check(text.trim()) : null
+  const commit = () => { if (!problem && text.trim() !== (value ?? '')) onCommit(text.trim()) }
+  const Tag = lines > 1 ? 'textarea' : 'input'
+  return (
+    <div style={{ marginBottom: 8 }} title={title}>
+      <label style={lbl}>{label}</label>
+      <Tag value={text} placeholder={placeholder} spellCheck={false} rows={lines > 1 ? lines : undefined}
+        onChange={e => setText(e.target.value)} onBlur={commit}
+        onKeyDown={e => { if (e.key === 'Enter' && lines === 1) e.currentTarget.blur(); if (e.key === 'Escape') { setText(value ?? ''); e.currentTarget.blur() } }}
+        style={{ ...input, ...(!mono && { fontFamily: 'var(--font-ui)' }), ...(lines > 1 && { resize: 'vertical' }), ...(problem && { borderColor: 'var(--danger)' }) }}/>
+      {problem && <div style={{ ...hint, color: 'var(--danger)' }}>{problem}</div>}
+    </div>
+  )
+}
+
+const iriCheck = (t) => t && !isAbsoluteIri(t) ? 'Write an absolute IRI, such as https://example.org/…' : null
+const irisCheck = (t) => t.split(/\s+/).filter(Boolean).find(x => !isAbsoluteIri(x)) ? 'One absolute IRI per line.' : null
+
+// the data namespace (feature 3) and the ontology header (feature 7)
+function OntologyHeader({ schema, setOwl }) {
+  const state = useOwlState()
+  const h = schema.owl?.header ?? {}
+  const { base } = owlNames(state, schema.id)
+  const put = (k, v) => setOwl(schema.id, { header: { ...h, [k]: v } })
+  const field = (k) => HEADER_FIELDS.find(f => f[0] === k)
+  const tip = (k) => `Written on the ontology as ${field(k)[2]}`
+  return (
+    <div style={{ marginTop: 12 }}>
+      <TextField label="Data namespace" value={schema.owl?.dataNs} placeholder={base ? defaultDataNs(base) : ''} check={iriCheck}
+        onCommit={v => setOwl(schema.id, { dataNs: v || null })}
+        title="The namespace the data graph names its nodes in; a type's IRI template that is not an absolute IRI is read below it"/>
+      <div style={{ ...lbl, marginTop: 12 }}>Ontology header</div>
+      <TextField label="Title" value={h.title} mono={false} onCommit={v => put('title', v)} title={tip('title')}/>
+      <TextField label="Description" value={h.description} mono={false} lines={3} onCommit={v => put('description', v)} title={tip('description')}/>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ flex: '0 0 30%' }}><TextField label="Version" value={h.versionInfo} placeholder="1.0" onCommit={v => put('versionInfo', v)} title={tip('versionInfo')}/></div>
+        <div style={{ flex: 1, minWidth: 0 }}><TextField label="Version IRI" value={h.versionIri} check={iriCheck} onCommit={v => put('versionIri', v)} title={tip('versionIri')}/></div>
+      </div>
+      <TextField label="Creators" value={(h.creators ?? []).join('\n')} mono={false} lines={2} placeholder="One per line"
+        onCommit={v => put('creators', v.split('\n').map(x => x.trim()).filter(Boolean))} title={tip('creators')}/>
+      <TextField label="Licence" value={h.licence} placeholder="https://creativecommons.org/licenses/by/4.0/" onCommit={v => put('licence', v)}
+        title={`${tip('licence')}: an IRI, or a text when it is not one`}/>
+      <TextField label="Imports" value={(h.imports ?? []).join('\n')} lines={2} placeholder="One IRI per line" check={irisCheck}
+        onCommit={v => put('imports', v.split(/\s+/).filter(Boolean))} title={`${tip('imports')}: ontologies whose terms this one uses`}/>
     </div>
   )
 }
@@ -112,6 +167,7 @@ export function OntologyNamesSection({ el, kind }) {
           value={own.local} placeholder={localOf(dflt?.iri)} onCommit={v => set({ local: v })} title={full(cur.iri)}/>
       )}
       <div style={{ ...hint, fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>{full(cur.iri)}</div>
+      <IriTemplate el={el} state={state} schemaId={schemaId} value={own.iriTemplate} onCommit={v => set({ iriTemplate: v })}/>
       {cur.reused ? (
         <div style={{ ...hint, marginTop: 6 }}>
           A term of an existing vocabulary: the export declares it by its type only, and keeps what the schema says of it
@@ -121,6 +177,33 @@ export function OntologyNamesSection({ el, kind }) {
         <Alignments el={el} kind={cur.kind === 'property' ? (cur.data ? 'data' : 'object') : 'class'} namespaces={state.namespaces ?? []}
           onChange={align => set({ align: align.length ? align : null })}/>
       )}
+    </div>
+  )
+}
+
+// The IRI template of the data nodes a type names (feature 3)
+function IriTemplate({ el, state, schemaId, value, onCommit }) {
+  const names = owlNames(state, schemaId)
+  if (!names.identification || !namesNodes(el, names)) return null
+  const leaves = identifierLeaves(el.id, names)
+  if (!leaves?.length) return null
+  const dataNs = names.dataNs ?? defaultDataNs(names.base)
+  const flat = (c) => Array.isArray(c) ? c.flatMap(flat) : [c]
+  // an instance to show the IRI of: the first of the population
+  const cell = state.populations?.[el.id]?.[0] ?? state.nestedEntityMappings?.[el.id]?.[0] ?? state.factPopulations?.[el.id]?.[0]
+  const values = cell != null ? flat(cell) : leaves.map(l => `‹${l.name}›`)
+  const parsed = parseTemplate(value ?? '', leaves)
+  const cls = dataLocal(elementNames(state, schemaId, el)?.iri ?? '')
+  const example = parsed.pieces ? expandTemplate(parsed.pieces, values, dataNs)
+    : `${dataNs}${cls}_${values.map(v => encodeURIComponent(String(v)).replace(/\./g, '%2E')).join('.')}`
+  return (
+    <div style={{ marginTop: 10 }}>
+      <TextField label="IRI template of its data nodes" value={value} placeholder={`${cls}_${leaves.map((_, i) => `{${i + 1}}`).join('.')}`}
+        check={t => parseTemplate(t, leaves).error} onCommit={v => onCommit(v || null)}
+        title="How the data graph names an instance: {i} is the i-th value of its identifier, {Name} the value of value type Name; read below the data namespace unless an absolute IRI"/>
+      <div style={hint}>{leaves.map((l, i) => `{${i + 1}} ${l.name}`).join(' · ')}</div>
+      {parsed.warning && <div style={{ ...hint, color: '#a86400' }}>{parsed.warning}</div>}
+      <div style={{ ...hint, fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>{cell != null ? 'e.g. ' : ''}{example}</div>
     </div>
   )
 }

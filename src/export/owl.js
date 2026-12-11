@@ -72,6 +72,7 @@ import { findRefMode, findCompositePI } from '../utils/refMode.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
 import { writePopulationGraph, dataLocal } from './owlData.js'
+import { templatesOf, defaultDataNs, templateSparql, HEADER_FIELDS, headerProblems, isAbsoluteIri } from './iriTemplates.js'
 import { namespaceIdOf } from '../utils/namespaces.js'
 import { alignmentsOf, expandTerm } from './vocabularies.js'
 import { withDerivedPopulations } from '../logic/derivedPopulation.js'
@@ -172,6 +173,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   const defaultNsId = schema?.namespaceId ?? null
   base = base || nsById.get(defaultNsId)?.iri || defaultOwlBase(modelName)
   const baseStem = base.replace(/[#/]$/, '')
+  // the data namespace (feature 3): the schema's own, else <base>/data#
+  const dataNs = (bound && schema.owl.dataNs) || defaultDataNs(base)
   const nsPrefix = new Map()      // namespace id → Turtle prefix ('' for the base)
   const prefixIri = new Map()     // prefix → namespace IRI, other than the base
   const usedNamespaces = new Set([defaultNsId].filter(Boolean))
@@ -347,7 +350,18 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   if (bound) for (const n of nsById.values()) if (n.vocabulary && usedNamespaces.has(n.id) && !n.iri) warn(`The namespace ${n.prefix} is marked as an existing vocabulary but has no IRI: its terms are written below the base.`)
 
   // names only (the Inspector's defaults, owlSettings.js)
-  if (namesOnly) return { base, iriOf, info, prefixIri, report, reusedIris }
+  // how a cell gives its identifying facts: { typeId, parts: [{ factId,
+  // entityRole, roles }] } per entity type and objectified fact type
+  const identification = []
+  for (const e of [...ots.filter(o => o.kind === 'entity'), ...objectified.values()]) {
+    if (!info.has(e.id) && objectified.has(e.id)) continue
+    const rm = findRefMode(e, allFacts, allOts)
+    const cp = !rm && findCompositePI(e, allFacts, allOts, constraints)
+    if (rm) identification.push({ typeId: e.id, parts: [{ factId: rm.factId, entityRole: 1 - rm.vtRoleIndex, roles: [rm.vtRoleIndex] }] })
+    else if (cp?.factIds) identification.push({ typeId: e.id, parts: cp.factIds.map((fid, k) => ({ factId: fid, entityRole: cp.entityRoleIndices[k], roles: [cp.identifyingRoleIndices[k]] })) })
+    else if (cp?.factId) identification.push({ typeId: e.id, parts: [{ factId: cp.factId, entityRole: cp.entityRoleIndex, roles: cp.identifyingRoleIndices }] })
+  }
+  if (namesOnly) return { base, dataNs, iriOf, info, prefixIri, report, reusedIris, identification, otById, objectified, allSubtypes, allFacts }
 
   // ── Turtle ────────────────────────────────────────────────────────────────
   const sections = { classes: [], datatypes: [], properties: [], structure: [], constraints: [], alignments: [], unasserted: [] }
@@ -621,7 +635,9 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // its metadata, so an import can give it back; the shapes' ffbm:checks
   // name the constraints)
   // an element whose IRI is the schema's own choice (ontology-bound schemas)
-  const ownPairs = (el) => ownLocal.has(el.id) ? [['ffbm:ownName', 'true']] : []
+  const ownPairs = (el) => [...(ownLocal.has(el.id) ? [['ffbm:ownName', 'true']] : []),
+    // its IRI template (feature 3), as written
+    ...(ownOwl(el).iriTemplate ? [['ffbm:iriTemplate', turtleString(String(ownOwl(el).iriTemplate).trim())]] : [])]
   const conAnn = (el, id = el?.id, name = el?.name, withId = false) => {
     const pairs = [['rdfs:label', name ? turtleString(name) : null], ...docPairs(el, id, false)]
       .filter(p => p && p[1] != null && p[1] !== '' && !(Array.isArray(p[1]) && !p[1].length))
@@ -831,7 +847,6 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     return out
   }
   const identified = new Set()
-  const identification = []   // { typeId, parts: [{ factId, entityRole, roles }] }: how a cell gives its identifying facts
   const entityKinds = [...ots.filter(o => o.kind === 'entity'), ...objectified.values()]
   for (const e of entityKinds) {
     if (!info.has(e.id) && objectified.has(e.id)) continue
@@ -842,9 +857,6 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     if (rm) parts = [{ factId: rm.factId, from: 1 - rm.vtRoleIndex }]
     else if (cp?.factIds) parts = cp.factIds.map((fid, k) => ({ factId: fid, from: cp.entityRoleIndices[k] }))
     else if (cp && cp.factId && (allFacts.find(f => f.id === cp.factId)?.roles.length === 2)) parts = [{ factId: cp.factId, from: cp.entityRoleIndex }]
-    if (rm) identification.push({ typeId: e.id, parts: [{ factId: rm.factId, entityRole: 1 - rm.vtRoleIndex, roles: [rm.vtRoleIndex] }] })
-    else if (cp?.factIds) identification.push({ typeId: e.id, parts: cp.factIds.map((fid, k) => ({ factId: fid, entityRole: cp.entityRoleIndices[k], roles: [cp.identifyingRoleIndices[k]] })) })
-    else if (cp?.factId) identification.push({ typeId: e.id, parts: [{ factId: cp.factId, entityRole: cp.entityRoleIndex, roles: cp.identifyingRoleIndices }] })
     if (parts) {
       const exprs = exprsOf(parts)
       if (!exprs) { listed('reifiedId', nameOfPlayer(e.id)); identified.add(e.id); continue }
@@ -992,6 +1004,12 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
 
   // ── the derivation rules as CONSTRUCT queries ─────────────────────────────
   const constructed = []   // the derived elements the file has a query for
+  // IRI templates of the types that name data nodes (feature 3; an
+  // ontology-bound schema's el.owl.iriTemplate)
+  const { templates, problems: templateProblems } = bound
+    ? templatesOf({ identification, allFacts, otById, objectified, allSubtypes, info }, [...ots, ...allFacts])
+    : { templates: new Map(), problems: [] }
+  for (const p of templateProblems) warn(`The IRI template of ${otById.has(p.id) ? nameOfAny(p.id) : factLabel(allFacts.find(f => f.id === p.id))} is not used: ${p.text}`)
   const derive = deriveQueries()
 
   // ── grouped remarks ───────────────────────────────────────────────────────
@@ -1081,6 +1099,28 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     const shOnly = as('shacl').filter(k => [...shaclKeys].some(x => x === k || x.startsWith(`${k}:`)))
     if (shOnly.length) note(`In the shapes only (their OWL axioms are left out): ${shOnly.map(nameOfKey).join('; ')}.`)
   }
+  // the ontology header (feature 7) and the data namespace (feature 3) of
+  // an ontology-bound schema
+  const headerLines = []
+  let dcterms = false
+  if (bound) {
+    const h = schema.owl.header ?? {}
+    for (const t of headerProblems(h)) warn(t)
+    const val = (kind, v) => {
+      const t = String(v ?? '').trim()
+      if (!t) return null
+      if (kind === 'iri' || kind === 'iris') return isAbsoluteIri(t) ? `<${t}>` : null
+      if (kind === 'iriOrText') return isAbsoluteIri(t) && !/\s/.test(t) ? `<${t}>` : turtleString(t)
+      return turtleString(t)
+    }
+    for (const [k, , p, kind] of HEADER_FIELDS) {
+      const vs = (Array.isArray(h[k]) ? h[k] : [h[k]]).map(v => val(kind, v)).filter(Boolean)
+      if (!vs.length) continue
+      if (p.startsWith('dcterms:')) dcterms = true
+      headerLines.push(`    ${p} ${vs.join(', ')} ;`)
+    }
+    if (schema.owl.dataNs) headerLines.push(`    ffbm:dataNamespace <${schema.owl.dataNs}> ;`)
+  }
   const header = [
     `# ${modelName}: an OWL 2 ontology written by FreeFBM, ${date}.`,
     '#',
@@ -1097,12 +1137,13 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     '@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .',
     '@prefix skos: <http://www.w3.org/2004/02/skos/core#> .',
     `@prefix ffbm: <${FFBM_NS}> .`,
+    ...(dcterms && !prefixIri.has('dcterms') ? ['@prefix dcterms: <http://purl.org/dc/terms/> .'] : []),
     ...[...prefixIri].map(([p, i]) => `@prefix ${p}: <${i}> .`),
     '',
     `<${baseStem}> a owl:Ontology ;`,
     `    rdfs:label ${turtleString(modelName)} ;`,
     `    ffbm:language ${turtleString(baseLang)} ;`,
-    ...(bound ? ['    ffbm:ontologyBound true ;', ...placementLines] : []),
+    ...(bound ? ['    ffbm:ontologyBound true ;', ...placementLines, ...headerLines] : []),
     `    rdfs:comment ${turtleString('Exported from FreeFBM. Valid graphs are those that conform to the SHACL shapes exported with it.')} .`,
     '',
     'ffbm:part a owl:AnnotationProperty ;',
@@ -1139,6 +1180,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ...(bound ? [
       'ffbm:ontologyBound a owl:AnnotationProperty ;',
       `    rdfs:comment ${turtleString('true when the schema was designed as an ontology: its names, property directions and constraint placement are its own (ffbm:ownName, ffbm:inverse, ffbm:owlOnly, ffbm:shaclOnly).')} .`,
+      'ffbm:iriTemplate a owl:AnnotationProperty ;',
+      `    rdfs:comment ${turtleString('The IRI template that names the data nodes of a class: {i} the i-th value of its identifier (from 1), {Name} the value of value type Name; below ffbm:dataNamespace unless an absolute IRI.')} .`,
+      'ffbm:dataNamespace a owl:AnnotationProperty ;',
+      `    rdfs:comment ${turtleString('The namespace the data graph names its nodes in, when not <ontology>/data#.')} .`,
       'ffbm:ownName a owl:AnnotationProperty ;',
       `    rdfs:comment ${turtleString("true on an element whose IRI the schema chose, not one minted from the element's name.")} .`,
       'ffbm:inverse a owl:AnnotationProperty ;',
@@ -1200,11 +1245,11 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
         }
       }
     }
-    dataGraph = writePopulationGraph({ base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri }, pop)
+    dataGraph = writePopulationGraph({ base, dataNs, templates, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri }, pop)
     for (const t of dataGraph.notes) note(t)
   }
   // how the graph names things, for reading a data graph back (readPopulationGraph)
-  const graphContext = { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri, expandIri }
+  const graphContext = { base, dataNs, templates, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri, expandIri }
   return { ttl, shacl, report, base, derive, constructed, data: dataGraph?.ttl ?? null, dataUsed: dataGraph?.used ?? null, graphContext }
 
   // ── the formalised constraints, shape names and messages ──────────────────
@@ -1677,7 +1722,6 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     const ctx = sparqlCtx()
     const out = []
     const failed = []
-    const dataNs = `${baseStem}/data#`
     const elements = derivedEls.filter(x => derivationEntries(x.id).length)
     const reads = new Map()
     const collect = (f, acc) => {
@@ -1764,7 +1808,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
           if (ref.some(p => !isValueId(p.typeId))) throw new Unsupported('a composite reference scheme with an entity part')
           const parts = ref.map(p => atoms.find(a => a.t === 'fact' && a.factId === p.factId)?.args[p.roleIndex])
           if (!parts.length || parts.some(v => !v)) throw new Unsupported('a reference scheme the export cannot name nodes by')
-          mint.push({ v: e, ns: dataNs, local: dataLocal(iriOf.get(x.id)), parts })
+          const tpl = templates.get(x.id)
+          mint.push({ v: e, ns: dataNs, local: dataLocal(iriOf.get(x.id)), parts, ...(tpl && { iri: (vars) => templateSparql(tpl.pieces, vars, dataNs) }) })
           atoms.push({ t: 'type', typeId: x.id, arg: e })
         } else {
           // computed roles: their terms from this formula, else from the rule's other direction

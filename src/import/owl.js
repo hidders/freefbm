@@ -18,6 +18,7 @@ import { asGraphical } from '../mapping/recognise.js'
 import { sparqlFormula, coreFormula, tidyCounts, canon, Unreadable } from './shapeFormulas.js'
 import { exportOwl, defaultOwlBase, namespaceIriBelow } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
+import { HEADER_FIELDS } from '../export/iriTemplates.js'
 import { importPlainOwl, isPlainOntology } from './owlPlain.js'
 import { importPlainShacl, importPlainBoth, isShapesGraph, declaresVocabulary } from './shaclPlain.js'
 import { RdfXmlParser } from 'rdfxml-streaming-parser'
@@ -30,6 +31,7 @@ const XSD = 'http://www.w3.org/2001/XMLSchema#'
 const SH = 'http://www.w3.org/ns/shacl#'
 const SKOS = 'http://www.w3.org/2004/02/skos/core#'
 const FFBM = 'https://freefbm.org/ns/owl#'
+const DCTERMS = 'http://purl.org/dc/terms/'
 
 const TYPE = `${RDF}type`
 const LABEL = `${RDFS}label`
@@ -796,6 +798,9 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     if (inv?.termType === 'NamedNode') own.inverse = localOf(inv)
     if (el.property && el.subjectRole === 1 && el.roles.every(r => otById.get(r.objectTypeId)?.kind === 'entity' || factById.get(r.objectTypeId)?.objectified)) own.subject = 1
     // its alignments with other ontologies (stage 6b): axioms marked ffbm:alignment
+    // the IRI template of its data nodes (feature 3)
+    const tpl = str(iri, `${FFBM}iriTemplate`)
+    if (tpl) own.iriTemplate = tpl
     const align = alignmentsBy.get(iri.value ?? iri) ?? []
     if (align.length) own.align = align
     if (Object.keys(own).length) el.owl = own
@@ -829,7 +834,16 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     const placement = {}
     for (const l of literals(ontIri, `${FFBM}owlOnly`)) placement[l.value] = 'owl'
     for (const l of literals(ontIri, `${FFBM}shaclOnly`)) placement[l.value] = 'shacl'
-    owlSettings = { bound: true, ...(Object.keys(placement).length && { placement }) }
+    // the data namespace (feature 3) and the ontology header (feature 7)
+    const dataNs = g.object(ontIri, `${FFBM}dataNamespace`)?.value
+    const header = {}
+    for (const [k, , p, kind] of HEADER_FIELDS) {
+      const full = p.replace(/^owl:/, OWL).replace(/^dcterms:/, DCTERMS)
+      const vs = g.objects(ontIri, full).map(o => o.value)
+      if (!vs.length) continue
+      header[k] = kind === 'list' || kind === 'iris' ? vs : vs[0]
+    }
+    owlSettings = { bound: true, ...(Object.keys(placement).length && { placement }), ...(dataNs && { dataNs }), ...(Object.keys(header).length && { header }) }
   }
   const model = {
     version: 2,

@@ -26,6 +26,7 @@
 // literals, not nodes): the note's condition (F3), value-reduced populations.
 
 import { turtleString } from './owl.js'
+import { expandTemplate, defaultDataNs } from './iriTemplates.js'
 
 // The name a class gives the data nodes it names (:Room → Room, b:Room →
 // b-Room, so classes of two namespaces name their nodes apart).
@@ -38,11 +39,14 @@ export function dataLocal(t) {
 
 export function writePopulationGraph(ctx, data) {
   const { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri = new Map() } = ctx
+  // IRI templates of an ontology-bound schema (src/export/iriTemplates.js):
+  // typeId → { pieces }; the data namespace its own or <base>/data#
+  const templates = ctx.templates ?? new Map()
   const populations = data.populations ?? {}
   const factPopulations = data.factPopulations ?? {}
   const subtypeMappings = data.subtypeMappings ?? {}
   const nested = data.nestedEntityMappings ?? {}
-  const dataNs = `${base.replace(/[#/]$/, '')}/data#`
+  const dataNs = ctx.dataNs ?? defaultDataNs(base)
   const notes = []
   const triples = new Set()
   const out = []
@@ -51,7 +55,19 @@ export function writePopulationGraph(ctx, data) {
   // ── cells as nodes ────────────────────────────────────────────────────────
   const flat = (cell) => Array.isArray(cell) ? cell.flatMap(flat) : [cell]
   const enc = (v) => encodeURIComponent(String(v)).replace(/\./g, '%2E').replace(/[!'()*~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-  const minted = (typeIri, cell) => `<${dataNs}${dataLocal(typeIri)}_${flat(cell).map(enc).join('.')}>`
+  // the node of an instance of the type that names it: by its IRI template,
+  // else <data namespace><Class>_<values>; two instances that a template
+  // names alike are noted
+  const namedBy = new Map()   // IRI → the instance it names
+  let clashes = 0
+  const minted = (typeIri, cell, typeId = null) => {
+    const tpl = typeId != null ? templates.get(typeId) : null
+    const iri = tpl ? `<${expandTemplate(tpl.pieces, flat(cell), dataNs)}>` : `<${dataNs}${dataLocal(typeIri)}_${flat(cell).map(enc).join('.')}>`
+    const who = `${typeId ?? typeIri}|${key(cell)}`
+    if (!namedBy.has(iri)) namedBy.set(iri, who)
+    else if (namedBy.get(iri) !== who) clashes++
+    return iri
+  }
   const classOf = (id) => iriOf.get(id) ?? info.get(id)?.cls
   const typeById = (id) => allOts.find(o => o.id === id) ?? allFacts.find(f => f.id === id && f.objectified)
   const key = (c) => JSON.stringify(c)
@@ -79,7 +95,7 @@ export function writePopulationGraph(ctx, data) {
     }
     if (!node) {
       const t = classOf(typeId) ?? `:${typeById(typeId)?.name ?? 'Thing'}`
-      node = minted(t, cell)
+      node = minted(t, cell, typeId)
     }
     memo.set(k, node)
     return node
@@ -118,7 +134,7 @@ export function writePopulationGraph(ctx, data) {
     else if (fi.mode === 'reified') {
       const node = fi.objectified
         ? nodeOf(f.id, nestedIx != null ? nestedCell(f, nestedIx) : tuple)
-        : minted(fi.cls, tuple)
+        : minted(fi.cls, tuple, f.id)
       add(node, 'a', fi.cls)
       f.roles.forEach((_, i) => add(node, fi.rho[i], at(i)))
     }
@@ -169,6 +185,7 @@ export function writePopulationGraph(ctx, data) {
     if (otById.get(typeId)?.kind !== 'value') continue
     for (const v of cells) if (!usedValues.has(literal(typeId, v))) unused++
   }
+  if (clashes) notes.push(`${clashes} instance${clashes === 1 ? ' gets' : 's get'} the IRI of another instance from an IRI template, so the data graph reads them as one node: put every value of the identifier in the template.`)
   if (unused) notes.push(`${unused} value${unused > 1 ? 's' : ''} of value types that no fact uses ${unused > 1 ? 'are' : 'is'} not in the data graph (values are literals, written only where a fact uses them).`)
 
   const head = [

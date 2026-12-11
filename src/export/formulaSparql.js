@@ -352,7 +352,8 @@ function closesAtEnd(s) {
 // computed role: BIND (t AS ?y), typed as the role's value type), mint the
 // nodes of a type derived through its reference values ({ v, ns, local,
 // parts }: the IRI the data graph names it by, ns + local + '_' + the
-// values, percent-encoded, joined by full stops). The template is the head's
+// values, percent-encoded, joined by full stops; iri(vars), when the type
+// has an IRI template, the SPARQL expression it gives). The template is the head's
 // atoms; a reified fact gets a blank node per solution.
 export function constructQuery(spec, ctx) {
   const w = writer(ctx)
@@ -383,7 +384,9 @@ export function constructQuery(spec, ctx) {
   const enc = (x) => `REPLACE(ENCODE_FOR_URI(STR(${x})), '[.]', '%2E')`
   for (const m of spec.mint ?? []) {
     const vals = m.parts.map(p => env.get(p) ?? no('a reference value the rule does not bind'))
-    lines.push(`BIND (IRI(CONCAT('${m.ns}${m.local}_', ${vals.map(enc).join(", '.', ")})) AS ${env.get(m.v)})`)
+    // an IRI template of the type (feature 3 of owl-profile.tex) gives its own
+    lines.push(m.iri ? `BIND (${m.iri(vals)} AS ${env.get(m.v)})`
+      : `BIND (IRI(CONCAT('${m.ns}${m.local}_', ${vals.map(enc).join(", '.', ")})) AS ${env.get(m.v)})`)
   }
   // a reified fact is a new node only when no node states it yet (one node per fact)
   for (const a of spec.head) {
