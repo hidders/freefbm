@@ -970,6 +970,33 @@ proved against its note. Jan (9 December 2026): worth doing, if only to
 show that ORM2 is a good vehicle for designing ontologies, which asks for
 the features of Section~\ref{sec:ontomode}.
 
+\paragraph{Stage 5a (done).} Schema $\rangle$ Generate ontology
+(also the schema strip's + menu) writes the ORM2 schema with the export of
+\texttt{owl-export.tex} (with its sample population when it has one),
+imports the files as an RDF schema of the same model, which keeps them as
+\code{ffbmSource}, and adds the mapping ORM2 $\to$ RDF whose rules are
+those Derive reads from the same files (Section~\ref{sec:derive}, stage 4b)
+with source and target swapped: per entity type and per fact type that
+identifies nothing, its own pattern on the ORM2 side and its encoding over
+classes and properties on the RDF side. Fully derived elements have no
+rule (the RDF schema holds them materialised). File $\rangle$
+Export schema $\rangle$ OWL ontology and SHACL shapes on such an
+RDF schema writes the kept files. \texttt{scripts/rdf-generate-check.mjs}
+checks, per schema, that every rule is well formed, that the kept ontology
+is the export's, and that the round trip ORM2 $\to$ RDF $\to$ ORM2 loses
+and gains nothing: the sample and its seven variants pass. With
+\texttt{--accounting} it runs constraint accounting over the mapping; on
+the sample the ORM2 side has 38 native, 14 implied, 10 unknown and 1 lost
+constraint, the RDF side 86 native, 18 implied and 64 unknown. The
+unknown ones are mostly axioms the rules carry only together with other
+facts, comparisons with constants and disjunctions with too many cases;
+the lost one (the exclusive-or of \emph{Professor} and \emph{Lecturer}
+below \emph{StaffMember}, which the export does write as a union and a
+disjointness) has a counterexample about a \emph{Person} alone, so it
+looks like an accounting artefact. Making accounting decide these is
+work for the next stages, together with the features of
+Section~\ref{sec:ontomode}.
+
 \subsection{Designing an ontology in ORM2}
 \label{sec:ontomode}
 
@@ -1114,8 +1141,8 @@ Each stage is one or two PRs and leaves FreeFBM working.
     removed (stage 4b, done), after Derive was compared on the test set
     (\texttt{owl-import-tests/}) with the old import's output.
   \item \emph{Generate ontology.} The export as a mapping, the RDF schema
-    writing Turtle and shapes; \texttt{owl-roundtrip-check} and the
-    coverage check run through it.
+    writing Turtle and shapes (stage 5a, done: the mapping, the kept
+    files, \texttt{rdf-generate-check}); accounting over it next.
   \item \emph{Ontology-bound schemas.} The setting and the features of
     Section~\ref{sec:ontomode}, as Generate's defaults; alignment checked
     against imported ontologies last.

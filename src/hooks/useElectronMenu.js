@@ -133,6 +133,18 @@ export function useElectronMenu() {
         alert('Export OWL ontology and SHACL shapes writes an ORM2 schema. Switch to an ORM2 schema first.')
         return
       }
+      // An RDF schema writes the files it was read from (an import of
+      // FreeFBM's files, or Generate ontology), as they were.
+      if (schema?.profile === 'rdf') {
+        const src = schema.ffbmSource
+        if (!src?.ontology) { alert('This RDF schema keeps no files to write: export the ORM2 schema derived from it instead.'); return }
+        const api = window.electronAPI
+        if (!api?.saveOwl) return
+        const stem = schema.name.replace(/[^\p{L}\p{N}_ -]+/gu, '_')
+        const saved = await api.saveOwl({ defaultPath: `${stem}.ttl`, content: src.ontology, shapes: src.shapes ?? null, data: src.data ?? null, derive: null })
+        if (saved) s.setImportLog({ kind: 'export', source: String(saved.path ?? saved).split(/[\\/]/).pop(), entries: [{ level: 'note', text: `Wrote the ontology${src.shapes ? ', its shapes' : ''}${src.data ? ' and its data graph' : ''} that ${schema.name} keeps.` }] })
+        return
+      }
       const base = (s.filePath ?? s.importedFrom ?? '').split(/[\\/]/).pop().replace(/\.(ffbm|orm2|json|orm)$/i, '')
       const name = (s.schemas.length > 1 ? schema?.name : base) || schema?.name || 'Model'
       useOrmStore.setState({ owlExportDialog: { schemaId: schema?.id ?? null, name } })

@@ -7,6 +7,7 @@ import { exportSqlDdl } from '../../relational/sqlExport.js'
 import { guessOrmSchema } from '../../relational/guessOrm.js'
 import { deriveOrmSchema } from '../../rdf/deriveOrm.js'
 import { deriveAnnotated, annotatedSourceOf, annotatedPopulation } from '../../rdf/deriveAnnotated.js'
+import { generateOntology } from '../../rdf/generateOntology.js'
 import { generateRelational, withViewChoices } from '../../relational/rmap.js'
 import { runMapping, withRunApplied } from '../../mapping/runMapping.js'
 import { carryLost } from './mappingSlice.js'
@@ -383,6 +384,43 @@ export const createSchemaSlice = (set, get) => ({
   // With annotated (the default when the RDF schema came from FreeFBM's own
   // files), the ORM2 schema is the one their ffbm: annotations describe
   // (rdf/deriveAnnotated.js), and the choices of the analysis don't apply.
+  // Generate ontology (stage 5 of docs/logic/owl-profile.tex): the ORM2
+  // schema as the RDF schema its OWL export reads as, with a mapping to it,
+  // as one undo step. Returns { schemaId, mappingId }.
+  generateOntologyFromOrm(ormSchemaId, { name = null } = {}) {
+    const st = get()
+    const orm = st.schemas.find(x => x.id === ormSchemaId)
+    if (!orm || (orm.profile ?? 'orm2') !== 'orm2') return null
+    const used = new Set(st.schemas.map(x => x.name))
+    const base = name ?? `${orm.name} (RDF)`
+    let unique = base
+    for (let i = 2; used.has(unique); i++) unique = `${base} ${i}`
+    const schema = mkSchema(unique, 'rdf')
+    const g = generateOntology(st, ormSchemaId, { schemaId: schema.id, name: unique })
+    if (!g) return null
+    set(s => ({ historyBatch: (s.historyBatch ?? 0) + 1 }))
+    try {
+      set(s => ({
+        schemas: [...s.schemas, { ...schema, ...g.schemaRecord }],
+        namespaces: [...(s.namespaces ?? []), ...g.namespaces],
+        objectTypes: [...s.objectTypes, ...g.objectTypes],
+        facts: [...s.facts, ...g.facts],
+        subtypes: [...s.subtypes, ...g.subtypes],
+        constraints: [...s.constraints, ...g.constraints],
+        populations: { ...s.populations, ...g.populations },
+        factPopulations: { ...s.factPopulations, ...g.factPopulations },
+        diagrams: [...s.diagrams, g.diagram],
+        mappings: [...(s.mappings ?? []), g.mapping],
+        isDirty: true,
+      }))
+      get().setActiveDiagram?.(g.diagram.id)
+    } finally {
+      set(s => ({ historyBatch: Math.max(0, (s.historyBatch ?? 1) - 1) }))
+    }
+    get().setImportLog?.({ kind: 'generate', source: orm.name, entries: g.log })
+    return { schemaId: schema.id, mappingId: g.mapping.id }
+  },
+
   deriveOrmFromRdf(rdfSchemaId, { ident = {}, merge = {}, asConstraints = {}, unaries = {}, reify = {}, assertions = true, diagrams = true, layout = null, annotated = true, name = null } = {}) {
     const st = get()
     const rdf = st.schemas.find(x => x.id === rdfSchemaId)

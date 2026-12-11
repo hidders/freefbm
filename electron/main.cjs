@@ -296,6 +296,7 @@ function buildMenu(win) {
         { id: 'schema:newRelational',  label: 'New relational schema',  click: schemaAction('schema:newRelational') },
         { type: 'separator' },
         { id: 'schema:generateTables', label: 'Generate tables…',       click: schemaAction('schema:generateTables') },
+        { id: 'schema:generateOntology', label: 'Generate ontology',    click: schemaAction('schema:generateOntology') },
         { id: 'schema:guessOrm',       label: 'Guess ORM2 schema…',     click: schemaAction('schema:guessOrm') },
         { id: 'schema:deriveOrm',      label: 'Derive ORM2 schema…',    click: schemaAction('schema:deriveOrm') },
         { id: 'schema:transform',      label: 'Transform…',             click: schemaAction('schema:transform') },
