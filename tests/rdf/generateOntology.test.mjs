@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { generateOntology } from '../../src/rdf/generateOntology.js'
 import { checkRule } from '../../src/mapping/mapping.js'
 import { roundTrip } from '../../src/mapping/runMapping.js'
+import { accountMapping } from '../../src/mapping/accounting.js'
 
 const ot = (id, name, kind = 'entity', extra = {}) => ({ id, name, kind, schemaId: 's', ...extra })
 let n = 0
@@ -76,4 +77,13 @@ test('the mapping runs ORM2 to RDF and back without loss', () => {
   for (const r of g.mapping.rules) assert.deepEqual(checkRule(r, g.mapping, st).filter(m => m.level === 'error'), [], r.name)
   const rt = roundTrip(st, g.mapping, 'forward')
   assert.deepEqual(rt.compare.filter(c => c.lost || c.gained), [])
+})
+
+test('accounting decides every constraint of both sides, none lost', () => {
+  const { g, st } = generated()
+  const r = accountMapping(st, g.mapping)
+  for (const side of ['source', 'target']) {
+    const open = r.sides[side].filter(x => x.status === 'lost' || x.status === 'unknown').map(x => `${x.key} ${x.status}: ${x.reason}`)
+    assert.deepEqual(open, [], side)
+  }
 })

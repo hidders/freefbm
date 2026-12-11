@@ -56,7 +56,7 @@ import { isIndependentType, identifiedRoles } from '../utils/independence.js'
 import { withImplicitRules } from './sameModel.js'
 import { withInheritedIdentifiers } from './inheritedIdentifiers.js'
 import { withExplicitSupertypes, isExplicitSupertypeKey } from './objectifiedSubtypes.js'
-import { finiteCases, finiteValues } from './fold.js'
+import { finiteCases, finiteValues, atomicRules } from './fold.js'
 import { membershipEntries } from './unfoldDerived.js'
 
 const isFresh = (v) => typeof v === 'string' && v.startsWith('⊥')
@@ -320,7 +320,9 @@ function buildViolations(X, w, fresh) {
     if (!pending.length) { out.push(S.changed ? applySubst(w, pops, S) : pops); continue }
     let cases = [S]
     for (const { cell, op, value } of pending) {
-      const vals = finiteValuesOf(w, pops, S.find(cell))
+      // A value type with many values: a value just beyond each constant it
+      // is compared with, or of another kind, that meets every comparison.
+      const vals = finiteValuesOf(w, pops, S.find(cell)) ?? beyondConstants(pending.filter(p => p.cell === cell))
       if (!vals) throw new Unsupported('a comparison with a constant')
       const meets = vals.filter(v => compareConst(v, op, value))
       cases = cases.flatMap(S0 => meets.map(v => { const S1 = new Subst(); S1.p = new Map(S0.p); return S1.unify(S1.find(cell), v) ? S1 : null }).filter(Boolean)).slice(0, 16)
@@ -328,6 +330,18 @@ function buildViolations(X, w, fresh) {
     for (const S1 of cases) out.push(applySubst(w, pops, S1))
   }
   return out
+}
+
+// Values that meet all of one labelled null's comparisons with constants
+// (the first that does), from just beyond each constant; null when none.
+function beyondConstants(cmps) {
+  const nums = cmps.map(c => c.value).filter(v => v !== '' && Number.isFinite(Number(v))).map(Number)
+  const cands = [...new Set([
+    ...nums.flatMap(n => [n + 1, n - 1, n + 0.5]).map(String),
+    '-1', '0', '1000000000', 'zz', 'Z', 'other', '1800-01-01', '9999-12-31', 'false', 'true',
+  ])]
+  const v = cands.find(x => cmps.every(c => compareConst(x, c.op, c.value)))
+  return v === undefined ? null : [v]
 }
 
 // The few values a labelled null may have: those of the value type (and
@@ -372,6 +386,23 @@ function stable(w, list) {
 }
 // Violations of constraints the chase does not apply (it adds no facts for
 // them), which still rule out a population that breaks them.
+// A formula constraint whose break no added fact mends: ∀x̄ (φ → ψ) or
+// ∀x̄ ψ with ψ only comparisons of values and negations (a value range or
+// a disjointness an RDF schema says as a formula). (Not x = y: merges by
+// uniqueness may mend that.)
+const noMendCache = new WeakMap()
+function noMend(w, id) {
+  const c = w.ctx.constraints.find(x => x.id === id)
+  if (!c?.rule) return false
+  if (noMendCache.has(c)) return noMendCache.get(c)
+  const neg = (n) => !!n && (n.t === 'vcmp' || n.t === 'false' || n.t === 'not' || ((n.t === 'and' || n.t === 'or') && n.args.every(neg)))
+  let n = c.rule
+  while (n?.t === 'forall') n = n.body
+  const r = n?.t === 'implies' ? neg(n.right) : neg(n)
+  noMendCache.set(c, r)
+  return r
+}
+
 const KILLING_KINDS = new Set(['exclusionViolation', 'ringViolation', 'valueRangeViolation', 'formulaViolated', 'valueComparisonViolation'])
 // An issue that no fact the chase could add removes: those kinds, and an
 // exclusive-or broken by an instance in more than one of its parts.
@@ -405,7 +436,7 @@ function issuesOf(w, pops, constraintId) {
   const constraints = (constraintId !== undefined
     ? w.els.constraints.filter(c => c.id === constraintId || c.isPreferredIdentifier)
     : w.els.constraints.filter(c => c.isPreferredIdentifier || (c.sequences ?? []).some(sq => (sq ?? []).some(m => factIds.has(m?.factId))) || active.has(c.targetObjectTypeId)
-      || (isFormulaConstraint(c) && [...formulaElements(c.rule).facts].some(id => factIds.has(id))))).filter(c => !byConstruction(c))
+      || (isFormulaConstraint(c) && formulaTouches(c, factIds, active)))).filter(c => !byConstruction(c))
   const data = { ...w.els, schemas: w.ctx.schema ? [w.ctx.schema] : [], facts: stable(w, facts), constraints: stable(w, constraints), ...withDerivedFacts(w, pops, constraintId), nestedEntityMappings: {}, subtypeMappings: {} }
   // Formula constraints are checked by evaluating their formula (over all of
   // the side's fact types, which the formula may name beyond those populated).
@@ -413,6 +444,16 @@ function issuesOf(w, pops, constraintId) {
   const formulaIssues = formulas.length ? formulaConstraintPopulationIssues({ ...data, facts: w.els.facts, constraints: w.els.constraints }, formulas) : []
   return [...computePopulationIssues(data), ...formulaIssues]
     .filter(i => !NOISE.has(i.kind) && !onNull(i) && !flagRowIssue(w, i))
+}
+
+// A formula constraint that names a populated fact type, or a type with
+// instances (one about types only: a class axiom C ⊑ A ⊔ B, a disjointness).
+function formulaTouches(c, factIds, active) {
+  // (One that is not ∀ at the top, a count of instances, may fail on any
+  // population, an empty one too.)
+  if (c.rule && c.rule.t !== 'forall') return true
+  const { facts, types } = formulaElements(c.rule)
+  return [...facts].some(id => factIds.has(id)) || [...types].some(id => active.has(id))
 }
 
 // The facts of fully derived fact types that the rules give over pops, added
@@ -533,7 +574,12 @@ function violationGone(A, I0, backOf, match) {
   }
 }
 
-const violations = (w, pops, match) => (match.evaluate ? match.evaluate(w, pops) : issuesOf(w, pops, match.constraintId ?? null).filter(match))
+// (Over the population closed under subtyping: a run builds only the types
+// its rules name, and a constraint may range over a supertype, Resource.)
+const violations = (w, pops, match) => {
+  if (w.ctx.subtypes.length) pops = applySubst(w, pops, new Subst())
+  return match.evaluate ? match.evaluate(w, pops) : issuesOf(w, pops, match.constraintId ?? null).filter(match)
+}
 
 // ── The chase ────────────────────────────────────────────────────────────────
 
@@ -874,7 +920,7 @@ function derivedBodies(w) {
 // chaseBranches can go through them all.
 // `until(pops)`, when given, stops the chase after a round in which it holds
 // ({ stopped: true }).
-function chase(w, start, fresh, { disabled = new Set(), tgds = true, maxRounds = 20, maxSize = 250, choices = [], until = null } = {}) {
+function chase(w, start, fresh, { disabled = new Set(), tgds = true, maxRounds = 20, maxSize = 250, choices = [], until = null, noChoices = false } = {}) {
   // Closed first: instances of a subtype are instances of its supertypes (a
   // run builds only the types its rules name).
   let pops = applySubst(w, start, new Subst())
@@ -942,7 +988,7 @@ function chase(w, start, fresh, { disabled = new Set(), tgds = true, maxRounds =
       // A disjunction over roles or subtypes: each instance that plays none
       // gets one of them (a choice point).
       const seqs = (c.sequences ?? []).map(s => s?.[0]).filter(m => (m?.kind === 'role' && w.ctx.factById.get(m.factId)) || (m?.kind === 'subtype' && subOf.get(m.subtypeId)))
-      if (!seqs.length) continue
+      if (!seqs.length || (noChoices && seqs.length > 1)) continue
       const played = new Set()
       for (const m of seqs) {
         if (m.kind === 'role') for (const t of pops.factPopulations[m.factId] ?? []) played.add(keyOf(t[m.roleIndex]))
@@ -968,7 +1014,7 @@ function chase(w, start, fresh, { disabled = new Set(), tgds = true, maxRounds =
       // plays some role besides its identification. With several roles it
       // can play this is a disjunction, as for inclusive-or; with none, it
       // can have no instances.
-      if (disabled.has(p.key)) continue
+      if (disabled.has(p.key) || (noChoices && p.roles.length > 1)) continue
       const played = new Set()
       // From the facts as they are now (mandatory roles may just have added some).
       // (The evaluator gives the tuples of identifying facts too.)
@@ -1016,17 +1062,25 @@ function chase(w, start, fresh, { disabled = new Set(), tgds = true, maxRounds =
         added = true
       }
     }
-    for (const t of tgdsOf(w)) {
-      if (disabled.has(t.key)) continue
-      const r = ev.closedFormula(t.rule, undefined, 20)
+    // TGDs that ask for one thing first, then disjunctions, fewest
+    // alternatives first, each against what the others added: a disjunction
+    // another one's choice already meets is no choice point (an RDF schema
+    // says Person ⊑ ∃email ⊔ ∃phone and that each Person has some property).
+    let evNow = ev, stale = false
+    const ordered = tgdsOf(w).map((t, i) => [t, i]).sort(([a, i], [b, j]) => ((a.alts?.length ?? 0) - (b.alts?.length ?? 0)) || i - j).map(([t]) => t)
+    for (const t of ordered) {
+      if (disabled.has(t.key) || (noChoices && t.alts?.length > 1)) continue
+      if (stale) { evNow = evaluatorOf(w, pops); stale = false }
+      const r = evNow.closedFormula(t.rule, undefined, 20)
       if (r.error || r.holds) continue
       for (const ce of r.counterexamples) {
-        if (!t.alts) { pops = buildRight(w, pops, t.right, ce, fresh); continue }
+        if (!t.alts) { pops = buildRight(w, pops, t.right, ce, fresh); stale = true; continue }
         pops = buildRight(w, pops, t.alts[t.alts.length > 1 ? choose(t.alts.length) : 0], ce, fresh)
         if (t.alts.length > 1) branching = true
       }
       fired.add(t.key)
       added = true
+      stale = true
     }
     if (added && until?.(pops)) return { pops, fired, failed: null, branching, points, stopped: true }
     if (sizeOf(pops) > maxSize) return { pops, fired, exceeded: true, points }
@@ -1494,6 +1548,111 @@ function withoutIff(f) {
   return out
 }
 
+// A formula that holds whatever the population: ∀x̄ (⊤ ↔ ⊤) and the like
+// (an RDF schema's datatype definitions).
+function alwaysTrue(f) {
+  if (!f) return false
+  switch (f.t) {
+    case 'true': return true
+    case 'forall': return alwaysTrue(f.body)
+    case 'and': return f.args.every(alwaysTrue)
+    case 'or': return f.args.some(alwaysTrue)
+    case 'iff': return alwaysTrue(f.left) && alwaysTrue(f.right)
+    case 'implies': return alwaysTrue(f.right)
+    default: return false
+  }
+}
+
+// V without the values of value types that no fact uses and that are no
+// entity's reference value; null when there are none.
+function withoutLoneValues(A, V) {
+  const used = new Set()
+  const add = (c) => { used.add(JSON.stringify(c)); if (Array.isArray(c)) c.forEach(add) }
+  for (const ts of Object.values(V.factPopulations)) for (const t of ts) t.forEach(add)
+  for (const [id, cells] of Object.entries(V.populations)) if (A.ctx.otById.get(id)?.kind === 'entity') cells.forEach(add)
+  let some = false
+  const populations = {}
+  for (const [id, cells] of Object.entries(V.populations)) {
+    if (A.ctx.otById.get(id)?.kind !== 'value') { populations[id] = cells; continue }
+    populations[id] = cells.filter(c => used.has(JSON.stringify(c)))
+    if (populations[id].length < cells.length) some = true
+  }
+  return some ? { ...V, populations } : null
+}
+
+// Keys said as formulas (an RDF schema's HasKey axioms) that the rules name
+// nodes by (atomicOf's entity atomics with parts): [{ typeId, parts }].
+function namingKeys(mapping, side, A, back) {
+  const out = [], seen = new Set()
+  // The class below the root (Resource, which has no key) a type is in,
+  // when there is one such class.
+  const rootOf = (t) => {
+    const all = new Set([t]), todo = [t]
+    while (todo.length) for (const u of A.supers.get(todo.pop()) ?? []) if (!all.has(u)) { all.add(u); todo.push(u) }
+    const tops = [...all].filter(x => !(A.supers.get(x) ?? []).length)
+    if (tops.length === 1 && tops[0] === t) return t
+    const below = [...all].filter(x => (A.supers.get(x) ?? []).some(u => tops.includes(u)))
+    return below.length === 1 ? below[0] : null
+  }
+  const push = (o) => { o.root = rootOf(o.typeId); out.push(o) }
+  // The key a run into this side names the nodes it invents by (one per
+  // type, inventKeys in runMapping.js).
+  for (const [typeId, key] of back?.inventKeys ?? []) {
+    const parts = key.map(p => ({ factId: p.factId, entityRoleIndex: p.entityRi, roleIndex: p.valueRi }))
+    const k = `${typeId}|${parts.map(p => p.factId).join(',')}`
+    if (!seen.has(k)) { seen.add(k); push({ typeId, parts }) }
+  }
+  let types
+  try { ({ types } = atomicRules(mapping, side, A.ctx, A.els)) } catch { return out }
+  for (const [typeId, list] of types) for (const { atomic } of list) {
+    if (!atomic.parts?.length) continue
+    const k = `${typeId}|${atomic.parts.map(p => p.factId).join(',')}`
+    if (!seen.has(k)) { seen.add(k); push({ typeId, parts: atomic.parts }) }
+  }
+  return out
+}
+
+// Whether a violation breaks one of those keys: a node of the keyed type
+// with two values of a part, or two nodes with the same values of all parts.
+function breaksNaming(V, naming) {
+  const kv = (c) => JSON.stringify(c)
+  // A node of two types named by keys over different properties: the
+  // mapping makes a node of each from its own key.
+  // (Only for classes without a common superclass but Resource: a subclass
+  // may have a key of its own.)
+  const keyOfNode = new Map()
+  for (const { typeId, parts, root } of naming) {
+    const k = parts.map(p => p.factId).sort().join(',')
+    for (const c of V.populations[typeId] ?? []) {
+      const n = kv(c)
+      const had = keyOfNode.get(n)
+      if (had && root && had.root && had.root !== root && had.k !== k) return true
+      if (!had) keyOfNode.set(n, { k, root })
+    }
+  }
+  for (const { typeId, parts } of naming) {
+    const nodes = V.populations[typeId] ?? []
+    if (!nodes.length) continue
+    const ids = new Set(nodes.map(kv))
+    const vals = new Map()
+    for (const p of parts) for (const t of V.factPopulations[p.factId] ?? []) {
+      const n = kv(t[p.entityRoleIndex])
+      if (!ids.has(n)) continue
+      if (!vals.has(n)) vals.set(n, parts.map(() => new Set()))
+      vals.get(n)[parts.indexOf(p)].add(kv(t[p.roleIndex]))
+    }
+    const keys = new Map()
+    for (const [n, sets] of vals) {
+      if (sets.some(x => x.size > 1)) return true
+      if (sets.some(x => !x.size)) continue
+      const key = sets.map(x => [...x][0]).join('|')
+      if (keys.has(key) && keys.get(key) !== n) return true
+      keys.set(key, n)
+    }
+  }
+  return false
+}
+
 // The status of one constraint (entry) of world A with respect to world B.
 function accountEntry(entry, A, B, run, fresh) {
   const base = { key: entry.key, entry, by: [], counterexample: null }
@@ -1501,7 +1660,10 @@ function accountEntry(entry, A, B, run, fresh) {
   const deontic = f?.t === 'obligatory'
   if (deontic) f = f.arg
   base.deontic = deontic
-  const unknown = (reason) => ({ ...base, status: 'unknown', reason })
+  // Constraints of its own side that remove every violation (filled in
+  // below): when the mapping keeps them all, it keeps this one too.
+  let ownKeepers = null
+  const unknown = (reason) => ({ ...base, status: 'unknown', reason, ...(ownKeepers ? { ownKeepers } : {}) })
   if (/:pi:|:exactlyOne$/.test(entry.key)) return { ...base, status: 'native', reason: IDENTIFIED }
   const match = issueMatches(entry)
   if (!match) return unknown('Constraints of this kind are not checked yet.')
@@ -1511,6 +1673,7 @@ function accountEntry(entry, A, B, run, fresh) {
     cands = rangeViolations(entry.key, A, fresh, match)
     if (!cands.length) return unknown('No value outside this range was found to test with.')
   } else {
+    if (alwaysTrue(f)) return { ...base, status: 'native', reason: 'It says nothing about populations (it holds in every one).' }
     const X = counterexample(withoutIff(f))
     if (!X) return unknown('This constraint has no counterexample form.')
     try { cands = buildViolations(X, A, fresh) } catch (e) {
@@ -1519,6 +1682,19 @@ function accountEntry(entry, A, B, run, fresh) {
     }
     cands = cands.filter(V => violations(A, V, match).length)
     if (!cands.length) return { ...base, status: 'native', reason: IDENTIFIED }
+    // A node with two values of the key the rules name it by, or two nodes
+    // with one key: the mapping makes one node per key value, with that key.
+    // A violation that needs a value no fact uses: the mapping builds values
+    // only in facts (and as reference values), unless a rule builds a value
+    // type's instances on their own.
+    if (!run.buildsValues && cands.every(V => { const W = withoutLoneValues(A, V); return W && !violations(A, W, match).length }))
+      return { ...base, status: 'native', reason: `Kept by the structure of the mapping: it builds values only in facts, so every value it gives is used.` }
+    if (run.naming?.length && cands.every(V => breaksNaming(V, run.naming))) {
+      const by = run.naming.find(k => cands.some(V => breaksNaming(V, [k])))
+      return { ...base, status: 'native', reason: by
+        ? `Kept by how the mapping names ${A.ctx.otById.get(by.typeId)?.name ?? 'the'} nodes: by their key, one node per key value.`
+        : 'Kept by how the mapping names nodes: each by the key of its class, so no node has the keys of two classes keyed apart.' }
+    }
   }
 
   const backOf = (I) => executeRun(run.back, I, { fresh })
@@ -1572,6 +1748,18 @@ function accountEntry(entry, A, B, run, fresh) {
       if (I0) { carried.push({ V: ch.pops, I0 }); found = true; break }
     }
     if (found) continue
+    // Completed only by what the side asks for without a choice (a node's
+    // key, say): its disjunctions may each remove the violation, while the
+    // other side asks for the same in its own way.
+    {
+      const ch = chase(A, V0, fresh, { disabled: new Set([entry.key]), noChoices: true })
+      if (!ch.failed && !ch.exceeded && violations(A, ch.pops, match).length) {
+        I0 = carriedBack(ch.pops)
+        if (I0) { carried.push({ V: ch.pops, I0 }); continue }
+      } else if (!ch.failed && !ch.exceeded && ch.fired.size) {
+        for (const k of ch.fired) (ownKeepers ??= []).includes(k) || ownKeepers.push(k)
+      }
+    }
     // With labelled nulls replaced by constants the rules test.
     const withConsts = (W) => {
       let some = false
@@ -1606,7 +1794,7 @@ function accountEntry(entry, A, B, run, fresh) {
     const chU = chase(B, I0, fresh, { tgds: false })
     if (!chU.exceeded) {
       if (chU.failed) { killedBy.push({ I0, ch: chU, uOnly: true }); continue }
-      const k = issuesOf(B, chU.pops).find(i => isKilling(i, B) && i.kind !== 'formulaViolated')
+      const k = issuesOf(B, chU.pops).find(i => isKilling(i, B) && (i.kind !== 'formulaViolated' || noMend(B, i.constraintId)))
       if (k) { killedBy.push({ I0, ch: { ...chU, failed: issueKey(k) }, uOnly: true }); continue }
       // A violation that merges remove, of a constraint that forbids facts:
       // facts added later only make more values equal.
@@ -1628,7 +1816,7 @@ function accountEntry(entry, A, B, run, fresh) {
         const chU = chase(B, I0, fresh, { tgds: false })
         if (!chU.exceeded && (chU.failed || !violations(A, backOf(chU.pops), match).length)) return { killed: { I0, ch: chU, uOnly: true } }
         // A break that no fact the chase would go on adding can mend.
-        const k = issuesOf(B, ch.pops).find(i => isKilling(i, B) && i.kind !== 'formulaViolated')
+        const k = issuesOf(B, ch.pops).find(i => isKilling(i, B) && (i.kind !== 'formulaViolated' || noMend(B, i.constraintId)))
         if (k) return { killed: { I0, ch: { ...ch, failed: issueKey(k) } } }
         // A constraint that asks for facts, gone already: more facts keep it
         // gone, as long as the way back has no negation.
@@ -1757,6 +1945,8 @@ export function* accountingSteps(state, mapping, { onlyKeys = null } = {}) {
     const A = worlds[side], B = worlds[other(side)]
     const run = side === 'source' ? { there: preps.forward, back: preps.backward } : { there: preps.backward, back: preps.forward }
     run.constants = constantsOf(run.there)
+    run.naming = namingKeys(mapping, side, A, run.back)
+    run.buildsValues = run.back.rules.some(r => !r.skipped && (r.toSide?.atoms ?? []).some(a => a.t === 'type' && A.ctx.otById.get(a.typeId)?.kind === 'value'))
     run.monotoneBack = !run.back.rules.some(r => !r.skipped && JSON.stringify(r.fromSide ?? {}).includes('"t":"not"'))
     sides[side] = []
     for (const e of todo[side]) {
@@ -1770,6 +1960,21 @@ export function* accountingSteps(state, mapping, { onlyKeys = null } = {}) {
       r.rm = relationalRef(A, e.key)
       sides[side].push(r)
       yield { done: ++done, total }
+    }
+  }
+  // A constraint its own side's constraints imply (they remove every
+  // violation without a choice) is kept when the mapping keeps those.
+  for (const side of SIDES) {
+    const byKey = new Map(sides[side].map(r => [r.key, r]))
+    const kept = (k) => ['native', 'implied'].includes(byKey.get(k)?.status) || (allEntries[side].some(e => e.key === k) && !byKey.has(k) && skipEntry(allEntries[side].find(e => e.key === k)))
+    for (let changed = true; changed;) {
+      changed = false
+      for (const r of sides[side]) {
+        if (r.status !== 'unknown' || !r.ownKeepers?.length || !r.ownKeepers.every(kept)) continue
+        r.status = 'implied'
+        r.reason = `Follows from constraints of its own schema that the mapping keeps (${r.ownKeepers.map(k => byKey.get(k)?.label ?? byKey.get(k)?.entry?.name ?? k).slice(0, 3).join(', ')}${r.ownKeepers.length > 3 ? ', …' : ''}).`
+        changed = true
+      }
     }
   }
   // The other side's entries, for showing what keeps a constraint.
@@ -1829,7 +2034,10 @@ export function contractEntry(entry, W, { sourceKeys, targetKeys, viewKeys, sour
   const base = { key: entry.key, entry, by: [], counterexample: null }
   let f = entry.formula
   if (f?.t === 'obligatory') f = f.arg
-  const unknown = (reason) => ({ ...base, status: 'unknown', reason })
+  // Constraints of its own side that remove every violation (filled in
+  // below): when the mapping keeps them all, it keeps this one too.
+  let ownKeepers = null
+  const unknown = (reason) => ({ ...base, status: 'unknown', reason, ...(ownKeepers ? { ownKeepers } : {}) })
   if (/:pi:|:exactlyOne$/.test(entry.key)) return { ...base, status: 'guaranteed', reason: IDENTIFIED }
   const match = issueMatches(entry)
   if (!match) return unknown('Constraints of this kind are not checked yet.')
@@ -1838,6 +2046,7 @@ export function contractEntry(entry, W, { sourceKeys, targetKeys, viewKeys, sour
     cands = rangeViolations(entry.key, W, fresh, match)
     if (!cands.length) return unknown('No value outside this range was found to test with.')
   } else {
+    if (alwaysTrue(f)) return { ...base, status: 'native', reason: 'It says nothing about populations (it holds in every one).' }
     const X = counterexample(withoutIff(f))
     if (!X) return unknown('This constraint has no counterexample form.')
     try { cands = buildViolations(X, W, fresh) } catch (e) {
