@@ -29,6 +29,7 @@
 
 import { formulaKey } from '../rdf/keys.js'
 import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
+import { withMaterialised } from './materialised.js'
 import { projCellKey } from '../utils/populationValidation.js'
 import { findRefMode, findCompositePI, findInheritedPI, identifyingFactIds } from '../utils/refMode.js'
 import { asSide, expandSide, sideContext, sideSchemaId, readingName, checkRule, SIDES } from './mapping.js'
@@ -577,6 +578,7 @@ function buildSide(side, y, data, pop, ident) {
 // ── Running a mapping ────────────────────────────────────────────────────────
 
 export function runMapping(state, mapping, direction = 'forward') {
+  state = withMaterialised(state, mapping)
   // Subtypes with an identifier of their own are run as if they inherited
   // their supertype's (inheritedIdentifiers.js), and the result is given
   // back in their own cells with the subtype links' mappings.
@@ -854,9 +856,13 @@ export function withRunApplied(state, run) {
     ...(state.facts ?? []).filter(f => f.schemaId === run.schemaId).map(f => f.id),
   ])
   const keep = (obj) => Object.fromEntries(Object.entries(obj ?? {}).filter(([id]) => !ids.has(id)))
+  // A fully derived element's population is its rule's (a mapping that reads
+  // the schema materialised builds it too, materialised.js): not stored.
+  const fullyDerived = new Set([...(state.objectTypes ?? []), ...(state.facts ?? [])].filter(x => x.schemaId === run.schemaId && x.derivation === 'derived').map(x => x.id))
+  const stored = (obj) => (fullyDerived.size ? Object.fromEntries(Object.entries(obj ?? {}).filter(([id]) => !fullyDerived.has(id))) : obj)
   return {
-    populations: { ...keep(state.populations), ...run.populations },
-    factPopulations: { ...keep(state.factPopulations), ...run.factPopulations },
+    populations: { ...keep(state.populations), ...stored(run.populations) },
+    factPopulations: { ...keep(state.factPopulations), ...stored(run.factPopulations) },
     nestedEntityMappings: { ...keep(state.nestedEntityMappings), ...(run.nestedEntityMappings ?? {}) },
     subtypeMappings: { ...keepLinks(state, run.schemaId), ...(run.subtypeMappings ?? {}) },
   }
@@ -872,6 +878,7 @@ function keepLinks(state, schemaId) {
 // population of the elements the rules name on the starting side.
 export function roundTrip(state, mapping, direction = 'forward') {
   mapping = withImplicitRules(state, mapping)
+  state = withMaterialised(state, mapping)
   state = withInheritedIdentifiers(state, [mapping.sourceSchemaId, mapping.targetSchemaId])?.state ?? state
   const there = runMapping(state, mapping, direction)
   const mid = { ...state, ...withRunApplied(state, there) }

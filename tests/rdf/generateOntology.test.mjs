@@ -87,3 +87,45 @@ test('accounting decides every constraint of both sides, none lost', () => {
     assert.deepEqual(open, [], side)
   }
 })
+
+// Derived elements are written as stored (the export materialises them), so
+// the mapping has a rule for each and reads the ORM2 side so too
+// (mapping/materialised.js): Smoker, a fully derived subtype of Person (a
+// Person who smokes), exclusive with Student.
+function withDerived() {
+  const m = model()
+  m.objectTypes.push(ot('Sm', 'Smoker', 'entity', { derivation: 'derived', derivationRule: { t: 'fact', factId: 'f_smokes', args: ['subject'] } }))
+  m.subtypes.push({ id: 'st2', schemaId: 's', subId: 'Sm', superId: 'P', inheritsPreferredIdentifier: true })
+  m.constraints.push({ id: 'xSmSt', schemaId: 's', constraintType: 'exclusion', sequences: [[{ kind: 'subtype', subtypeId: 'st2' }], [{ kind: 'subtype', subtypeId: 'st' }]] })
+  const g = generateOntology({ ...m, mappings: [] }, 's', { schemaId: 'g', name: 'Test (RDF)' })
+  const st = {
+    ...m, mappings: [g.mapping],
+    schemas: [...m.schemas, g.schemaRecord], namespaces: [...m.namespaces, ...g.namespaces],
+    objectTypes: [...m.objectTypes, ...g.objectTypes], facts: [...m.facts, ...g.facts],
+    subtypes: [...m.subtypes, ...g.subtypes], constraints: [...m.constraints, ...g.constraints],
+    populations: { ...m.populations, ...g.populations }, factPopulations: { ...m.factPopulations, ...g.factPopulations },
+  }
+  return { g, st }
+}
+
+test('derived elements get rules, and the mapping reads them as stored', () => {
+  const { g, st } = withDerived()
+  assert.deepEqual(g.mapping.materialised, ['s'])
+  assert.ok(g.mapping.rules.some(r => r.name === 'Smoker'))
+  const rt = roundTrip(st, g.mapping, 'forward')
+  assert.deepEqual(rt.compare.filter(c => c.lost || c.gained).map(c => c.name), [])
+  // the RDF side holds the derived memberships
+  const smoker = st.objectTypes.find(o => o.schemaId === 'g' && o.name === 'Smoker')
+  assert.equal(st.populations[smoker.id]?.length, 1)
+})
+
+test('accounting over derived elements: the rules are kept, nothing lost', () => {
+  const { g, st } = withDerived()
+  const r = accountMapping(st, g.mapping)
+  const keys = r.sides.source.map(x => x.key)
+  assert.ok(keys.some(k => k.startsWith('drule_')), 'the derivation rule is accounted for')
+  for (const side of ['source', 'target']) {
+    const open = r.sides[side].filter(x => x.status === 'lost' || x.status === 'unknown').map(x => `${x.key} ${x.status}: ${x.reason}`)
+    assert.deepEqual(open, [], side)
+  }
+})

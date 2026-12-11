@@ -6,6 +6,7 @@
 //
 //   node scripts/rdf-generate-check.mjs [--variants] [--accounting] [--verbose] [file.ffbm|file.orm …]
 //   node scripts/rdf-generate-check.mjs [--out DIR] [--variants] [--verbose] [file.ffbm|file.orm …]
+//   (VONLY=name keeps only the coverage variants whose name contains it)
 import { createServer } from 'vite'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -60,7 +61,7 @@ const sources = files.map(file => ({ file, text: fs.readFileSync(file, 'utf8') }
 if (variants) {
   const { VARIANTS } = await load('/scripts/coverage-fixtures.mjs')
   const sample = fs.readFileSync(path.join(root, 'src/data/sample.ffbm'), 'utf8')
-  for (const v of VARIANTS) sources.push({ file: `sample-${v.name.replace(/[^\p{L}\p{N}]+/gu, '-')}.ffbm`, text: JSON.stringify(v.apply(JSON.parse(sample))) })
+  for (const v of VARIANTS) if (!process.env.VONLY || v.name.includes(process.env.VONLY)) sources.push({ file: `sample-${v.name.replace(/[^\p{L}\p{N}]+/gu, '-')}.ffbm`, text: JSON.stringify(v.apply(JSON.parse(sample))) })
 }
 const open = async (file, text) => {
   if (/\.orm$/i.test(file)) useOrmStore.getState().loadModel((await load('/src/import/norma.js')).importNorma(text).data, null)
