@@ -1073,6 +1073,7 @@ export function loadSchemas(raw, collections) {
       profile: SCHEMA_PROFILES.includes(x.profile) ? x.profile : 'orm2',
       ...(typeof x.namespaceId === 'string' && x.namespaceId && { namespaceId: x.namespaceId }),
       ...(x.sql && typeof x.sql === 'object' && { sql: x.sql }),
+      ...(x.owl && typeof x.owl === 'object' && { owl: x.owl }),
       ...(Array.isArray(x.uncarried) && x.uncarried.length && { uncarried: x.uncarried }),
       // an RDF schema imported from FreeFBM's own files keeps their text,
       // whose ffbm: annotations Derive reads (rdf/deriveAnnotated.js)

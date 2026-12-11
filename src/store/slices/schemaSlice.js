@@ -183,6 +183,31 @@ export const createSchemaSlice = (set, get) => ({
     }))
   },
 
+  // An ORM2 schema's ontology settings (stage 6a of owl-profile.tex,
+  // sec:ontomode; src/export/owlSettings.js): bound, whether the schema is
+  // designed as an ontology (the Inspector then shows each element's names
+  // and each constraint's placement, which the OWL export and Generate
+  // ontology follow), and placement, { entry key: 'owl' | 'shacl' } (null
+  // removes one: both). Saved in the file, undoable.
+  setSchemaOwl(id, patch) {
+    set(s => ({
+      schemas: s.schemas.map(x => {
+        if (x.id !== id) return x
+        const cur = x.owl ?? {}
+        const next = { ...cur, ...patch }
+        if (patch.placement) {
+          const o = { ...(cur.placement ?? {}) }
+          for (const [k, v] of Object.entries(patch.placement)) if (v === 'owl' || v === 'shacl') o[k] = v; else delete o[k]
+          next.placement = o
+        }
+        if (!next.bound) delete next.bound
+        if (next.placement && !Object.keys(next.placement).length) delete next.placement
+        return Object.keys(next).length ? { ...x, owl: next } : (({ owl: _, ...rest }) => rest)(x)
+      }),
+      isDirty: true,
+    }))
+  },
+
   setSchemaProfile(id, profile) {
     if (!SCHEMA_PROFILES.includes(profile)) return
     // A schema made relational gets PostgreSQL datatypes on its diagrams that

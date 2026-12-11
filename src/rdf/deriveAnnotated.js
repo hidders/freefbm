@@ -88,7 +88,20 @@ export function deriveAnnotated(state, rdfSchemaId, { schemaId, name = 'Schema',
     return { ...x, namespaceId: id }
   }
   const tag = (x) => withNs({ ...x, schemaId: TMP })
-  const tmpSchema = { id: TMP, name, profile: 'orm2', ...(defaultNs && { namespaceId: defaultNs }) }
+  // an ontology-bound schema's settings (stage 6a): the entry keys of its
+  // placement start with the id of their fact type or constraint
+  const owlOf = (idMap) => {
+    const o = S.schemas?.[0]?.owl
+    if (!o) return null
+    if (!o.placement) return { ...o }
+    const placement = {}
+    for (const [k, v] of Object.entries(o.placement)) {
+      const [head, ...rest] = k.split(':')
+      placement[[idMap.get(head) ?? head, ...rest].join(':')] = v
+    }
+    return { ...o, placement }
+  }
+  const tmpSchema = { id: TMP, name, profile: 'orm2', ...(defaultNs && { namespaceId: defaultNs }), ...(S.schemas?.[0]?.owl && { owl: owlOf(new Map()) }) }
   const tmp = {
     ...state,
     schemas: [...state.schemas, tmpSchema],
@@ -118,7 +131,7 @@ export function deriveAnnotated(state, rdfSchemaId, { schemaId, name = 'Schema',
   const remapIds = (list, f) => (list ?? []).map(f)
   const groups = remapIds(S.groups, g => ({ ...g, id: `group_${uid()}`, schemaId, members: (g.members ?? []).map(m => clone.idMap.get(m) ?? m) }))
   const propertyDefinitions = remapIds(S.propertyDefinitions, p => ({ ...p, schemaId }))
-  const schemaRecord = { id: schemaId, name, profile: 'orm2', ...(defaultNs && { namespaceId: defaultNs }) }
+  const schemaRecord = { id: schemaId, name, profile: 'orm2', ...(defaultNs && { namespaceId: defaultNs }), ...(S.schemas?.[0]?.owl && { owl: owlOf(clone.idMap) }) }
   const st = {
     ...state,
     schemas: [...state.schemas, schemaRecord],
@@ -179,7 +192,8 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
   const classOfType = (typeId) => cls(gc.iriOf.get(typeId))
 
   // a pattern of the ORM2 schema written over the RDF schema
-  const encode = (side, ormCtx) => {
+  // (inverse: a fact type whose atoms are written with its inverse property)
+  const encode = (side, ormCtx, inverse = null) => {
     let n = 0
     const vmap = new Map(), types = new Map(), vars = [], atoms = []
     const rv = (id) => { if (!vmap.has(id)) vmap.set(id, `r${++n}`); return vmap.get(id) }
@@ -205,7 +219,8 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
         }
         const fi = gc.info.get(a.factId)
         if (!fi) throw new Missing(`fact type ${a.factId} is not written`)
-        if (fi.mode === 'property') factAtom(prop(fi.p), [rv(a.args[fi.subj]), rv(a.args[fi.obj])])
+        if (fi.mode === 'property' && inverse === a.factId && fi.inverse) factAtom(prop(fi.inverse), [rv(a.args[fi.obj]), rv(a.args[fi.subj])])
+        else if (fi.mode === 'property') factAtom(prop(fi.p), [rv(a.args[fi.subj]), rv(a.args[fi.obj])])
         else if (fi.mode === 'unary') atoms.push({ t: 'type', typeId: cls(fi.cls), arg: rv(a.args[0]) })
         else {
           const r = fresh(cls(fi.cls))
@@ -249,6 +264,20 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
       rules.push({ id: uid(), name: it.label, source: sideToTree(encode(side, ctx)), target: sideToTree(side) })
     } catch (err) {
       skipped.push(`${it.label} (${err instanceof Missing ? err.message : err?.message ?? err})`)
+    }
+  }
+  // the inverse property an ontology-bound schema names: the same facts the
+  // other way round, a rule of its own for every such fact type (identifying
+  // ones too, whose facts the other rules write with the property itself)
+  for (const f of ctx.facts) {
+    if (f._implicit || !gc.info.get(f.id)?.inverse) continue
+    const label = `${readingName(f, ctx)} (inverse)`
+    try {
+      const names = f.roles.map((r, i) => (keyLeaves(r.objectTypeId, ctx, els) ?? []).map((vt, j) => `${snake(ctx.otById.get(vt)?.name) || 'v'}_${i + 1}${j ? `_${j + 1}` : ''}`))
+      const side = ownPattern(f, 'fact', ctx, els, names)
+      rules.push({ id: uid(), name: label, source: sideToTree(encode(side, ctx, f.id)), target: sideToTree(side) })
+    } catch (err) {
+      skipped.push(`${label} (${err instanceof Missing ? err.message : err?.message ?? err})`)
     }
   }
   return { rules, skipped }

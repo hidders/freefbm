@@ -64,6 +64,10 @@ export function cloneSchema(state, schemaId, name) {
   const populations = {}, factPopulations = {}
   for (const o of parts.objectTypes) if (state.populations?.[o.id]) populations[idMap.get(o.id)] = state.populations[o.id]
   for (const f of parts.facts) if (state.factPopulations?.[f.id]) factPopulations[idMap.get(f.id)] = state.factPopulations[f.id]
+  // an ontology-bound schema's settings, its placement keys renamed (each
+  // starts with the id of its fact type or constraint)
+  if (old?.owl) schema.owl = { ...old.owl, ...(old.owl.placement && { placement: Object.fromEntries(Object.entries(old.owl.placement)
+    .map(([k, v]) => { const [h, ...rest] = k.split(':'); return [[str(h), ...rest].join(':'), v] })) }) }
   return { schema, ...out, populations, factPopulations, idMap }
 }
 
