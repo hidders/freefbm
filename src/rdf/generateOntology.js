@@ -37,6 +37,48 @@ export function generateOntology(state, ormSchemaId, { schemaId, name, mappingNa
     (state.populations?.[x.id]?.length || state.factPopulations?.[x.id]?.length))
   const files = exportOwl(state, { schemaId: ormSchemaId, name: orm.name, data: hasPop })
   const { data, log: rdfLog } = importRdf({ ontology: files.ttl, shapes: files.shacl, data: hasPop ? files.data : null })
+  const merged = mergeRdfSchema(state, data, { schemaId, name })
+  const { schemaRecord, namespaces, objectTypes, facts, subtypes, constraints, part } = merged
+
+  // ── the mapping: the export's naming, ORM2 → RDF ─────────────────────────
+  const st = {
+    ...state,
+    schemas: [...state.schemas, schemaRecord],
+    namespaces: [...(state.namespaces ?? []), ...namespaces],
+    objectTypes: [...state.objectTypes, ...objectTypes], facts: [...state.facts, ...facts],
+    subtypes: [...state.subtypes, ...subtypes], constraints: [...state.constraints, ...constraints],
+  }
+  const { rules, skipped } = exportRules(st, ormSchemaId, schemaId, { name: orm.name, base: files.base })
+  const mapping = { ...mkMapping(mappingName ?? `${orm.name} to ${name}`, ormSchemaId, schemaId),
+    rules: rules.map(r => ({ ...r, source: r.target, target: r.source })),
+    // the export writes derived elements as stored: the mapping reads them so
+    // (mapping/materialised.js), each rule a constraint of the ORM2 side
+    materialised: [ormSchemaId] }
+
+  // ── one class diagram of every class (RdfView draws it) ──────────────────
+  const diagram = classDiagram(objectTypes, schemaId)
+
+  const classes = objectTypes.filter(o => o.kind === 'entity').length - 1
+  note(`Schema ${name}: ${classes} class${classes === 1 ? '' : 'es'} below Resource, ${facts.length - 1} propert${facts.length === 2 ? 'y' : 'ies'} and ${constraints.length} axioms and shapes, as the OWL export writes ${orm.name} (File › Export schema › OWL ontology and SHACL shapes… writes them; Derive ORM2 schema reads them back).`)
+  note(`Mapping ${mapping.name}: ${mapping.rules.length} rules, one per entity type and per fact type that identifies nothing.`)
+  if (skipped.length) warn(`No mapping rule for ${skipped.length} element${skipped.length === 1 ? '' : 's'}: ${skipped.slice(0, 8).join('; ')}${skipped.length > 8 ? '; …' : ''}`)
+  for (const l of rdfLog) if (l.level === 'warn') log.push(l)
+  for (const t of files.report?.notChecked ?? []) warn(t)
+  return {
+    schemaRecord, namespaces, objectTypes, facts, subtypes, constraints,
+    populations: part.populations, factPopulations: part.factPopulations,
+    diagram, mapping, files, log,
+    stats: { classes, properties: facts.length - 1, constraints: constraints.length, rules: mapping.rules.length, skipped: skipped.length },
+  }
+}
+
+// An RDF schema read by importRdf put into a state beside its schemas: its
+// namespaces get ids of their own, and its elements keep the import's ids
+// when none is taken (a first Generate or import), else fresh ones
+// (cloneSchema). Used by Generate ontology and by importing an ontology into
+// the open file (importRdfInto).
+export function mergeRdfSchema(state0, data, { schemaId, name }) {
+  const state = { schemas: [], namespaces: [], objectTypes: [], facts: [], subtypes: [], constraints: [], ...state0 }
   const S = data.schema
   const ffbmSource = S.schemas[0].ffbmSource
 
@@ -84,41 +126,29 @@ export function generateOntology(state, ormSchemaId, { schemaId, name, mappingNa
   const objectTypes = part.objectTypes.map(into), facts = part.facts.map(into)
   const subtypes = part.subtypes.map(into), constraints = part.constraints.map(into)
   const rdfDefault = S.schemas[0].namespaceId ? nsMap.get(S.schemas[0].namespaceId) : null
-  const schemaRecord = { id: schemaId, name, profile: 'rdf', ...(rdfDefault && { namespaceId: rdfDefault }), ffbmSource }
+  const schemaRecord = { id: schemaId, name, profile: 'rdf', ...(rdfDefault && { namespaceId: rdfDefault }), ...(ffbmSource && { ffbmSource }) }
 
-  // ── the mapping: the export's naming, ORM2 → RDF ─────────────────────────
-  const st = {
-    ...state,
-    schemas: [...state.schemas, schemaRecord],
-    namespaces: [...(state.namespaces ?? []), ...namespaces],
-    objectTypes: [...state.objectTypes, ...objectTypes], facts: [...state.facts, ...facts],
-    subtypes: [...state.subtypes, ...subtypes], constraints: [...state.constraints, ...constraints],
-  }
-  const { rules, skipped } = exportRules(st, ormSchemaId, schemaId, { name: orm.name, base: files.base })
-  const mapping = { ...mkMapping(mappingName ?? `${orm.name} to ${name}`, ormSchemaId, schemaId),
-    rules: rules.map(r => ({ ...r, source: r.target, target: r.source })),
-    // the export writes derived elements as stored: the mapping reads them so
-    // (mapping/materialised.js), each rule a constraint of the ORM2 side
-    materialised: [ormSchemaId] }
+  return { schemaRecord, namespaces, objectTypes, facts, subtypes, constraints, part }
+}
 
-  // ── one class diagram of every class (RdfView draws it) ──────────────────
-  const diagram = mkDiagram('Classes', schemaId)
+// A diagram of every class of an RDF schema (RdfView draws it as a class
+// diagram and lays it out)
+export function classDiagram(objectTypes, schemaId, name = 'Classes') {
+  const diagram = mkDiagram(name, schemaId)
   let i = 0
   for (const o of objectTypes.filter(x => x.kind === 'entity')) {
     diagram.occurrences.push(mkOcc(o.id, 120 + (i % 8) * 220, 100 + Math.floor(i / 8) * 140))
     i++
   }
+  return diagram
+}
 
-  const classes = objectTypes.filter(o => o.kind === 'entity').length - 1
-  note(`Schema ${name}: ${classes} class${classes === 1 ? '' : 'es'} below Resource, ${facts.length - 1} propert${facts.length === 2 ? 'y' : 'ies'} and ${constraints.length} axioms and shapes, as the OWL export writes ${orm.name} (File › Export schema › OWL ontology and SHACL shapes… writes them; Derive ORM2 schema reads them back).`)
-  note(`Mapping ${mapping.name}: ${mapping.rules.length} rules, one per entity type and per fact type that identifies nothing.`)
-  if (skipped.length) warn(`No mapping rule for ${skipped.length} element${skipped.length === 1 ? '' : 's'}: ${skipped.slice(0, 8).join('; ')}${skipped.length > 8 ? '; …' : ''}`)
-  for (const l of rdfLog) if (l.level === 'warn') log.push(l)
-  for (const t of files.report?.notChecked ?? []) warn(t)
-  return {
-    schemaRecord, namespaces, objectTypes, facts, subtypes, constraints,
-    populations: part.populations, factPopulations: part.factPopulations,
-    diagram, mapping, files, log,
-    stats: { classes, properties: facts.length - 1, constraints: constraints.length, rules: mapping.rules.length, skipped: skipped.length },
-  }
+// An ontology (with shapes and data) imported into the open file as a new
+// RDF schema, beside the schemas it holds: for checking alignments
+// (alignments.js), where the ontology aligned with must be in the same file.
+export function importRdfInto(state, files, { schemaId, name = null }) {
+  const { data, log } = importRdf(files)
+  const sname = name ?? data.schema.schemas[0]?.name ?? 'Ontology'
+  const m = mergeRdfSchema(state, data, { schemaId, name: sname })
+  return { ...m, populations: m.part.populations, factPopulations: m.part.factPopulations, diagram: classDiagram(m.objectTypes, schemaId), log, name: sname }
 }

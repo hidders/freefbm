@@ -6,10 +6,12 @@
 
 import { useOrmStore } from '../store/ormStore'
 import { activeSchemaIdOf } from '../store/storeHelpers'
+import { hasAlignments } from '../store/slices/schemaSlice.js'
+import { runContract } from '../components/ContractReport.jsx'
 
 export const SCHEMA_ACTIONS = [
   'schema:newOrm2', 'schema:newRelational',
-  'schema:generateTables', 'schema:generateOntology', 'schema:guessOrm', 'schema:deriveOrm', 'schema:transform', 'schema:refactor', 'schema:derivedTable',
+  'schema:generateTables', 'schema:generateOntology', 'schema:checkAlignments', 'schema:guessOrm', 'schema:deriveOrm', 'schema:transform', 'schema:refactor', 'schema:derivedTable',
   'schema:delete',
 ]
 
@@ -27,6 +29,7 @@ export function schemaMenuState(state) {
     'schema:newRelational': true,
     'schema:generateTables': !!sc && !relational && !rdf,
     'schema:generateOntology': !!sc && !relational && !rdf,
+    'schema:checkAlignments': !!sc && !relational && !rdf && hasAlignments(state, id),
     'schema:guessOrm': !!sc && relational,
     'schema:deriveOrm': !!sc && rdf,
     'schema:transform': !!sc && !rdf,
@@ -48,6 +51,7 @@ export function runSchemaAction(action) {
     case 'schema:newRelational':  return st.addSchema('Relational', 'relational')
     case 'schema:generateTables': return useOrmStore.setState({ generateRelationalDialog: { ormSchemaId: id } })
     case 'schema:generateOntology': return st.generateOntologyFromOrm(id)
+    case 'schema:checkAlignments': return checkAlignmentsOf(id)
     case 'schema:guessOrm':       return useOrmStore.setState({ guessOrmDialog: { relSchemaId: id } })
     case 'schema:deriveOrm':      return useOrmStore.setState({ deriveOrmDialog: { rdfSchemaId: id } })
     case 'schema:transform':      return useOrmStore.setState({ transformDialog: { schemaId: id } })
@@ -55,6 +59,17 @@ export function runSchemaAction(action) {
     case 'schema:derivedTable':   return st.addDerivedTable(id)
     case 'schema:namespaces':     return useOrmStore.setState({ namespacesDialog: { namespaceId: sc0(st, id)?.namespaceId ?? null } })
     case 'schema:delete':         return confirmDeleteSchema(id)
+  }
+}
+
+// Check alignments (stage 6c): the views that check them, then their
+// contract checks, in slices (ContractReport.jsx). Also from the import log.
+export function checkAlignmentsOf(ormSchemaId) {
+  const r = useOrmStore.getState().checkAlignments(ormSchemaId)
+  if (!r) return
+  for (const id of r.viewIds) {
+    const v = useOrmStore.getState().views?.find(x => x.id === id)
+    if (v) runContract(v)
   }
 }
 

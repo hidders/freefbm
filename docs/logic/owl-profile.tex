@@ -1170,9 +1170,41 @@ namespaces or a well-known one. Each is the OWL axiom, annotated
 its type; no shape checks it. The RDF import marks such axioms
 (\code{owlSource.alignment}), and constraint accounting leaves them out: no
 rule maps the terms aligned with. Checking an alignment, once that ontology
-is imported into the file as an RDF schema, is the last step (6c): the
-alignment is then a mapping rule between the two RDF schemas, and
-accounting says whether they agree.
+is imported into the file as an RDF schema, is the last step (6c).
+
+\paragraph{Stage 6c (done): checking alignments.} File $\rangle$ Import
+schema $\rangle$ OWL ontology into this file reads an ontology (with its
+shapes and data) into a new RDF schema of the open model, beside its other
+schemas. Schema $\rangle$ Check alignments then reads the alignments of an
+ontology-bound schema $S$ over its generated RDF schema $R_1$ (Generate
+ontology makes one when there is none) and, for each RDF schema $R_2$ of the
+file that holds terms aligned with, writes them as a \emph{view}
+$R_1 \Rightarrow R_2$ (a one-way mapping, as in data exchange), not as a
+two-way mapping: an alignment says what the schema's nodes are in the other
+ontology's terms, not the other way round. A class $D$ of $R_2$ holds the
+nodes of the classes aligned with $D$ or with a subclass of $D$ ($C \equiv
+D$ and $C \sqsubseteq D$ alike), the root \cls{Resource} every node these
+bring, and a property $q$ the pairs of the properties aligned with it,
+turned round for an inverse. Under the closed reading the view is exactly
+what a graph of $S$ says in $R_2$'s terms, so the contract check of the view
+says, per axiom and shape of $R_2$, whether $S$'s constraints guarantee it,
+or gives a population of $S$ whose image breaks it (\emph{supplier must
+guarantee}): in the test, $\cls{Student} \sqsubseteq \cls{schema:Person}$
+with \cls{schema:Person} $\sqsubseteq \exists\cls{schema:name}$ is reported,
+since a student's name is a \cls{foaf:name}. Equivalences hold both ways,
+so they give a second view $R_2 \Rightarrow R_1$, whose contract says which
+of $S$'s constraints the other ontology's data would break. The alignment
+axioms themselves are left out of both checks, as they are out of
+accounting.
+
+A view's fact takes its players from the target property's players, so a
+property aligned with one whose domain or range its own players do not
+reach through the class alignments gives no facts there; this is reported
+apart (``no alignment puts \cls{Course} below \cls{schema:Event}'').
+Terms aligned with that no RDF schema of the file holds are listed, not
+checked. The views are saved with the model (marked as Check alignments'
+own, which makes them again) and shown in the Mappings tab with their
+contract checks.
 
 % ════════════════════════════════════════════════════════════════════════════
 \section{Example}
@@ -1265,7 +1297,7 @@ Each stage is one or two PRs and leaves FreeFBM working.
   \item \emph{Ontology-bound schemas.} The setting and the features of
     Section~\ref{sec:ontomode}, as Generate's defaults: the setting, names
     and IRIs, and OWL or SHACL per constraint (stage 6a, done); reuse and
-    alignment (6b, done), checked against imported ontologies last (6c).
+    alignment (6b, done), checked against imported ontologies (6c, done).
 \end{enumerate}
 SHACL first or OWL first? The profile and the diagram take both from the
 start, since the parsers exist and a class box shows both. Stage~3 is

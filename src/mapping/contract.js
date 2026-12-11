@@ -19,6 +19,7 @@ import { viewRuleEntries, runView, headId } from './views.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
 import { withSimple } from './carry.js'
 import { computePopulationIssues } from '../utils/populationValidation.js'
+import { formulaConstraintPopulationIssues } from '../logic/derivedPopulation.js'
 import { identifyingFactIds } from '../utils/refMode.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 
@@ -150,8 +151,12 @@ function confirmer(state, view, targetWorld) {
       }
       const run = runView(s, view)
       const pops = { populations: run.populations, factPopulations: run.factPopulations }
+      const data = { ...targetWorld.w.els, schemas: [], ...pops, nestedEntityMappings: {}, subtypeMappings: {} }
+      // (formula constraints are checked by evaluating their formula, which
+      // population validation does apart)
+      const formulas = (targetWorld.w.els.constraints ?? []).filter(c => c.constraintType === 'formula' && c.id === match.constraintId)
       const issues = match.evaluate ? match.evaluate(targetWorld.w, pops)
-        : computePopulationIssues({ ...targetWorld.w.els, schemas: [], ...pops, nestedEntityMappings: {}, subtypeMappings: {} }).filter(match)
+        : [...computePopulationIssues(data), ...(formulas.length ? formulaConstraintPopulationIssues(data, formulas) : [])].filter(match)
       return issues.length > 0
     } catch {
       return null
@@ -187,7 +192,10 @@ export function* contractSteps(state, view, { onlyKeys = null, propose = !onlyKe
   let n = 0
   const fresh = (typeId) => { const v = `⊥${++n}`; if (typeId) fresh.types.set(v, typeId); return v }
   fresh.types = new Map()
-  const todo = tgtEntries.filter(e => !skip(e) && (!onlyKeys || onlyKeys.has(e.key)))
+  // (an alignment with another ontology is what the views say, not a
+  // constraint of the target: Check alignments, rdf/alignments.js)
+  const alignment = new Set((state.constraints ?? []).filter(c => c.schemaId === view.targetSchemaId && c.owlSource?.alignment).map(c => c.id))
+  const todo = tgtEntries.filter(e => !skip(e) && !alignment.has(e.key) && (!onlyKeys || onlyKeys.has(e.key)))
   const results = []
   let done = 0
   for (const e of todo) {
@@ -199,6 +207,9 @@ export function* contractSteps(state, view, { onlyKeys = null, propose = !onlyKe
     r.by = r.by.map(b => ({ ...b, entry: byKey.get(b.key) ?? byKey.get(String(b.key).split(':')[0]) ?? null,
       label: relationalLabel(S, b.key), sentence: relationalSentence(S, b.key) }))
     r.label = relationalLabel(T, e.key)
+    // (a constraint that holds in every population, which the check
+    // reports as accounting does, is guaranteed)
+    if (r.status === 'native' || r.status === 'implied') r.status = 'guaranteed'
     results.push(r)
     yield { done: ++done, total: todo.length }
   }

@@ -131,6 +131,12 @@ function ViewBox({ view: v, state, name, run, onRun, onApplied, onCloseRun, styl
         <button style={btn} title={`Check which constraints of ${name(v.targetSchemaId)} the constraints of ${name(v.sourceSchemaId)} guarantee through this view, and what the supplier must also guarantee`} onClick={() => runContract(v)}>Contract</button>
         <button style={btn} title="Delete this view and its rules" onClick={() => act().deleteView(v.id)}>Delete</button>
       </div>
+      {v.alignment && <div data-text-panel tabIndex={0} className="copyable" style={{ padding: '6px 8px', borderBottom: '1px solid var(--border-soft)', color: 'var(--ink-muted)', outline: 'none', lineHeight: 1.45 }}>
+        <div>{v.alignment.direction === 'back'
+          ? `The equivalences of ${name(v.alignment.ormSchemaId)} read the other way: each class and property of ${name(v.targetSchemaId)} holds what its equivalent in ${name(v.sourceSchemaId)} holds. Made by Schema › Check alignments.`
+          : `The alignments of ${name(v.alignment.ormSchemaId)}: each term of ${name(v.targetSchemaId)} holds what is aligned with it. Made by Schema › Check alignments, which makes it again.`}</div>
+        {v.alignment.issues.map((t, i) => <div key={i} style={{ color: '#d97706' }}>⚠ {t}</div>)}
+      </div>}
       {contract && <ContractReport contract={contract} view={v} name={name} />}
       {run && <ViewRunReport run={run} view={v} name={name} onApply={() => { act().applyView(v.id); onApplied() }} onClose={onCloseRun} />}
       {rules.length === 0 && <div style={{ padding: '6px 8px', color: 'var(--ink-muted)' }}>No rules yet: pick an element of {name(v.targetSchemaId)} under + Rule for….</div>}

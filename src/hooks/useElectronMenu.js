@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { isClassDiagram } from '../rdf/classLayout'
 import { useOrmStore, useOrmStoreIgnoring } from '../store/ormStore'
 import { triggerPdfExport } from '../utils/pdfExport'
-import { newModel, openModel, openModelPath, saveModel, importNormaModel, importRdfModel } from '../utils/fileActions'
+import { newModel, openModel, openModelPath, saveModel, importNormaModel, importRdfModel, importRdfIntoFile } from '../utils/fileActions'
 import { removeSelectionFromDiagram, openDeleteFromSchema, canDeleteFromSchema } from '../utils/deleteSelection'
 import { undoRedo } from './useUndoRedo'
 import { textPanelOf, pageTextSelected } from '../utils/textPanel'
@@ -36,6 +36,7 @@ export function useElectronMenu() {
     on('menu:open', () => openModel())
     on('menu:importNorma', () => importNormaModel())
     on('menu:importRdf', () => importRdfModel())
+    on('menu:importRdfInto', () => importRdfIntoFile())
     on('menu:save', () => saveModel())
     on('menu:saveAs', () => saveModel({ saveAs: true }))
 

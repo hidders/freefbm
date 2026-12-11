@@ -3,7 +3,8 @@ import { layoutMappingDiagram } from '../layout/mappingLayout'
 import { useOrmStore } from '../store/ormStore'
 import { useShallow } from 'zustand/react/shallow'
 import { activeSchemaIdOf } from '../store/storeHelpers'
-import { confirmDeleteSchema } from '../utils/schemaActions'
+import { confirmDeleteSchema, checkAlignmentsOf } from '../utils/schemaActions'
+import { hasAlignments } from '../store/slices/schemaSlice.js'
 
 const FONT = 'var(--font-ui)'
 
@@ -291,6 +292,22 @@ export function NewSchemaMenu({ variant = 'strip' }) {
                 borderRadius: 8, padding: '1px 5px', lineHeight: '12px',
               }}>{PROFILE_LABELS.rdf.tag}</span>
               Ontology generated from {sc.name}
+            </div>
+          ))}
+          {ormSchemas.filter(sc => hasAlignments(useOrmStore.getState(), sc.id)).map(sc => (
+            <div key={`align-${sc.id}`}
+              className="check-alignments-item"
+              onClick={() => { setOpen(false); checkAlignmentsOf(sc.id) }}
+              title="Views from the schema's generated ontology into the ontologies of this file it is aligned with, each with its contract check"
+              style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', borderRadius: 4, fontSize: 12, cursor: 'pointer', color: 'var(--ink-1)' }}
+              onMouseEnter={e => { e.currentTarget.style.background = 'var(--bg-hover)' }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}
+            >
+              <span style={{
+                fontSize: 9, fontWeight: 700, color: '#fff', background: PROFILE_LABELS.rdf.color,
+                borderRadius: 8, padding: '1px 5px', lineHeight: '12px',
+              }}>{PROFILE_LABELS.rdf.tag}</span>
+              Check alignments of {sc.name}
             </div>
           ))}
           {[...relSchemas, ...ormSchemas].map(sc => (

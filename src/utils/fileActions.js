@@ -63,6 +63,21 @@ export async function importRdfModel() {
   try { openRdfFiles(result) } catch (err) { alert(`Failed to import the ontology.${err?.message ? `\n${err.message}` : ''}`) }
 }
 
+// File › Import schema › OWL ontology into this file…: an ontology (with
+// its shapes and data) as a new RDF schema of the open model, beside its
+// schemas (store.importRdfIntoModel), for checking the alignments of an
+// ontology-bound schema with it (Schema › Check alignments).
+export async function importRdfIntoFile() {
+  if (!api()?.openOwl) return
+  const result = await api().openOwl()
+  if (!result) return
+  if (result.error) { alert(result.error); return }
+  try {
+    useOrmStore.getState().importRdfIntoModel({ ontology: result.content, shapes: result.shapes ?? null, data: result.data ?? null },
+      { file: String(result.path ?? '').split(/[\\/]/).pop() || null })
+  } catch (err) { alert(`Failed to import the ontology.${err?.message ? `\n${err.message}` : ''}`) }
+}
+
 // Resolves to true when the model was written.
 export async function saveModel({ saveAs = false } = {}) {
   if (!api()) return false

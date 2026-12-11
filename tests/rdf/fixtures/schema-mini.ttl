@@ -1,0 +1,18 @@
+# A small part of schema.org as OWL, for the alignment checks (stage 6c of
+# docs/logic/owl-profile.tex): schema:attendee goes from an Event to a
+# Person, and every Person has a name.
+@prefix schema: <https://schema.org/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://schema.org/mini> a owl:Ontology ; rdfs:label "schema.org (part)" .
+
+schema:Thing a owl:Class .
+schema:Person a owl:Class ; rdfs:subClassOf schema:Thing .
+schema:Event a owl:Class ; rdfs:subClassOf schema:Thing .
+schema:CreativeWork a owl:Class ; rdfs:subClassOf schema:Thing .
+schema:Course a owl:Class ; rdfs:subClassOf schema:CreativeWork .
+schema:attendee a owl:ObjectProperty ; rdfs:domain schema:Event ; rdfs:range schema:Person .
+schema:name a owl:DatatypeProperty ; rdfs:range xsd:string .
+schema:Person rdfs:subClassOf [ a owl:Restriction ; owl:onProperty schema:name ; owl:someValuesFrom xsd:string ] .
