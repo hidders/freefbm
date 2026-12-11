@@ -24,7 +24,7 @@
 //   ctx.datatype(typeId)          the XML Schema datatype of a value type's
 //                                 literals (xsd:integer, …), or null
 //   ctx.fact(factId)              how a fact type is written: { mode:
-//                                 'unary' | 'property' | 'reified', cls, p,
+//                                 'unary' | 'flag' | 'property' | 'reified', cls, p,
 //                                 subj, obj, rho[], players[] }, or null when
 //                                 it is not exported (a fully derived one)
 //   ctx.below(sub, sup)           whether type sub is sup or a subtype of it
@@ -150,6 +150,7 @@ function writer(ctx) {
     }
     const fi = ctx.fact(a.factId) ?? no('a fact type that is not exported (fully derived)')
     if (fi.mode === 'unary') return `${args[0]} a ${full(fi.cls)} .`
+    if (fi.mode === 'flag') return `${args[0]} ${full(fi.p)} true .`
     if (fi.mode === 'property') return `${args[fi.subj]} ${full(fi.p)} ${args[fi.obj]} .`
     const r = fresh('r')
     return fi.rho.map((p, i) => `${r} ${full(p)} ${args[i]} .`).join(' ')

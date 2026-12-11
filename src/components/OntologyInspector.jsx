@@ -98,6 +98,18 @@ function OntologyHeader({ schema, setOwl }) {
   )
 }
 
+// a choice of how an element is written (feature 5)
+function EncodingChoice({ label, value, options, onChange, title }) {
+  return (
+    <div style={{ marginBottom: 8 }} title={title}>
+      <label style={lbl}>{label}</label>
+      <select value={value} onChange={e => onChange(e.target.value)} style={{ ...input, fontFamily: 'var(--font-ui)' }}>
+        {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+    </div>
+  )
+}
+
 // a name field that commits on blur or Enter, and refuses names an IRI can't end in
 function NameField({ label, value, placeholder, onCommit, title }) {
   const [text, setText] = useState(value ?? '')
@@ -119,7 +131,13 @@ function NameField({ label, value, placeholder, onCommit, title }) {
 
 // the names the export would give the element without its own
 function defaultsOf(state, schemaId, el) {
-  const plain = (x) => x.id === el.id ? (({ owl: _, ...rest }) => rest)(x) : x
+  // (its encoding choices kept: they decide what kind of name it gets)
+  const plain = (x) => {
+    if (x.id !== el.id) return x
+    const { owl, ...rest } = x
+    const keep = owl && { ...(owl.encoding && { encoding: owl.encoding }), ...(owl.datatype && { datatype: owl.datatype }) }
+    return keep && Object.keys(keep).length ? { ...rest, owl: keep } : rest
+  }
   const st = { ...state, objectTypes: state.objectTypes.map(plain), facts: state.facts.map(plain) }
   return elementNames(st, schemaId, plain(el))
 }
@@ -143,11 +161,29 @@ export function OntologyNamesSection({ el, kind }) {
   const full = (iri) => iri?.startsWith(':') ? `${base}${iri.slice(1)}` : iri
   const players = kind === 'fact' ? el.roles.map(r => state.objectTypes.find(o => o.id === r.objectTypeId)?.name
     ?? state.facts.find(f => f.id === r.objectTypeId)?.objectifiedName ?? '?') : []
+  // encoding choices (feature 5): a stored unary of an entity type as a
+  // class or a boolean property, a value type as a datatype of its own or a
+  // plain XML Schema type
+  const isUnary = kind === 'fact' && el.roles.length === 1 && !el.objectified
+  const canFlag = isUnary && !el.derivation && state.objectTypes.find(o => o.id === el.roles[0].objectTypeId)?.kind === 'entity'
+  const isValue = kind !== 'fact' && el.kind === 'value'
   return (
     <div style={{ marginBottom: 16 }}>
       <div style={head}>Ontology</div>
+      {canFlag && (
+        <EncodingChoice label="Written as" value={own.encoding === 'property' ? 'property' : 'class'}
+          options={[['class', 'A class'], ['property', 'A boolean property']]}
+          onChange={v => set({ encoding: v === 'property' ? 'property' : null, ...(v === 'property' ? { local: null } : { property: null }) })}
+          title="A class of the instances that play it, or a data property that says true or false of every instance of its player"/>
+      )}
+      {isValue && (
+        <EncodingChoice label="Written as" value={own.datatype === 'plain' ? 'plain' : 'datatype'}
+          options={[['datatype', 'A datatype of its own'], ['plain', 'A plain XML Schema type']]}
+          onChange={v => set({ datatype: v === 'plain' ? 'plain' : null })}
+          title="A named datatype (rdfs:Datatype) restricted to its value range, or the XML Schema type itself as the range of the properties into it, restricted there"/>
+      )}
       {cur.kind === 'property' ? <>
-        <NameField label={cur.data ? 'Data property' : 'Object property'} value={own.property} placeholder={localOf(dflt?.iri)}
+        <NameField label={cur.flag ? 'Data property (boolean)' : cur.data ? 'Data property' : 'Object property'} value={own.property} placeholder={localOf(dflt?.iri)}
           onCommit={v => set({ property: v })} title={full(cur.iri)}/>
         {!cur.data && el.roles.every(r => state.objectTypes.find(o => o.id === r.objectTypeId)?.kind === 'entity' || state.facts.find(f => f.id === r.objectTypeId)?.objectified) && (
           <div style={{ marginBottom: 8 }}>
@@ -165,9 +201,17 @@ export function OntologyNamesSection({ el, kind }) {
             title="Declared with owl:inverseOf; a graph may say the facts either way"/>
         )}
       </> : (
-        <NameField label={cur.kind === 'unaryClass' ? 'Class (unary)' : cur.kind === 'factClass' ? 'Class (reified fact type)' : 'Class'}
+        <NameField label={cur.kind === 'unaryClass' ? 'Class (unary)' : cur.kind === 'factClass' ? 'Class (reified fact type)' : isValue ? (own.datatype === 'plain' ? 'Value type (annotations only)' : 'Datatype') : 'Class'}
           value={own.local} placeholder={localOf(dflt?.iri)} onCommit={v => set({ local: v })} title={full(cur.iri)}/>
       )}
+      {cur.kind === 'factClass' && cur.rho && el.roles.map((r, i) => (
+        <NameField key={r.id} label={`Role ${i + 1} property (${r.roleName || players[i]})`}
+          value={own.roles?.[i]} placeholder={localOf(dflt?.rho?.[i])} title={full(cur.rho[i])}
+          onCommit={v => {
+            const roles = el.roles.map((_, j) => (j === i ? v : own.roles?.[j]) || null)
+            set({ roles: roles.some(Boolean) ? roles : null })
+          }}/>
+      ))}
       <div style={{ ...hint, fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>{full(cur.iri)}</div>
       <IriTemplate el={el} state={state} schemaId={schemaId} value={own.iriTemplate} onCommit={v => set({ iriTemplate: v })}/>
       {kind !== 'fact' && el.kind === 'entity' && !cur.reused && (

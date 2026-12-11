@@ -60,5 +60,7 @@ export function elementNames(state, schemaId, el) {
   const fi = info.get(el.id)
   if (!fi) return iriOf.has(el.id) ? out({ kind: 'class', iri: iriOf.get(el.id) }) : null
   if (fi.mode === 'property') return out({ kind: 'property', iri: fi.p, subj: fi.subj, data: fi.data, inverse: fi.inverse ?? null })
-  return out({ kind: fi.mode === 'unary' ? 'unaryClass' : 'factClass', iri: fi.cls })
+  // a unary written as a boolean property (feature 5)
+  if (fi.mode === 'flag') return out({ kind: 'property', iri: fi.p, data: true, flag: true })
+  return out({ kind: fi.mode === 'unary' ? 'unaryClass' : 'factClass', iri: fi.cls, ...(fi.rho && { rho: fi.rho }) })
 }
