@@ -5,6 +5,7 @@
 import React, { useState, useEffect } from 'react'
 import { useOrmStore } from '../store/ormStore'
 import { isOntologyBound, placementOf, owlNames, elementNames, localOf, validLocalName, PLACEMENTS } from '../export/owlSettings.js'
+import { ALIGN_RELATIONS, expandTerm, alignmentsOf } from '../export/vocabularies.js'
 
 const head = { fontSize: 10, color: 'var(--accent)', fontWeight: 700, letterSpacing: '0.1em', textTransform: 'uppercase',
   borderBottom: '1px solid var(--border-soft)', paddingBottom: 5, marginBottom: 10 }
@@ -111,6 +112,86 @@ export function OntologyNamesSection({ el, kind }) {
           value={own.local} placeholder={localOf(dflt?.iri)} onCommit={v => set({ local: v })} title={full(cur.iri)}/>
       )}
       <div style={{ ...hint, fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>{full(cur.iri)}</div>
+      {cur.reused ? (
+        <div style={{ ...hint, marginTop: 6 }}>
+          A term of an existing vocabulary: the export declares it by its type only, and keeps what the schema says of it
+          that would change its meaning (labels, domain and range, axioms) in FreeFBM's own annotations; the shapes check it.
+        </div>
+      ) : (
+        <Alignments el={el} kind={cur.kind === 'property' ? (cur.data ? 'data' : 'object') : 'class'} namespaces={state.namespaces ?? []}
+          onChange={align => set({ align: align.length ? align : null })}/>
+      )}
+    </div>
+  )
+}
+
+// Alignments with terms of other ontologies (stage 6b): equivalent to, a
+// subclass or sub-property of, or the inverse of an IRI; exported as OWL
+// axioms, not checked
+function Alignments({ el, kind, namespaces, onChange }) {
+  const list = alignmentsOf(el)
+  const rels = ALIGN_RELATIONS[kind === 'class' ? 'class' : 'property'].filter(([r]) => !(kind === 'data' && r === 'inverse'))
+  const put = (i, patch) => onChange(list.map((a, j) => j === i ? { ...a, ...patch } : a).filter(a => a.iri?.trim()))
+  return (
+    <div style={{ marginTop: 10 }}>
+      <label style={lbl}>Aligned with</label>
+      {list.map((a, i) => (
+        <AlignmentRow key={i} a={a} rels={rels} namespaces={namespaces}
+          onRel={rel => put(i, { rel })} onIri={iri => put(i, { iri })} onRemove={() => onChange(list.filter((_, j) => j !== i))}/>
+      ))}
+      <NewAlignment rels={rels} namespaces={namespaces} onAdd={(rel, iri) => onChange([...list, { rel, iri }])}/>
+      <div style={hint}>Written as OWL axioms and not checked, until that ontology is imported into the file.</div>
+    </div>
+  )
+}
+
+function TermInput({ value, namespaces, onCommit, placeholder }) {
+  const [text, setText] = useState(value ?? '')
+  useEffect(() => setText(value ?? ''), [value])
+  const t = text.trim()
+  const full = t ? expandTerm(t, namespaces) : null
+  const bad = t && !full
+  const commit = () => { if (!bad && t !== (value ?? '')) onCommit(t) }
+  return (
+    <div style={{ minWidth: 0 }}>
+      <input value={text} placeholder={placeholder} spellCheck={false}
+        onChange={e => setText(e.target.value)} onBlur={commit}
+        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setText(value ?? ''); e.currentTarget.blur() } }}
+        title={full ?? 'A full IRI, or prefix:name with a prefix of the model\'s namespaces or a well-known one (foaf, schema, dcterms, skos, prov, …)'}
+        style={{ ...input, ...(bad && { borderColor: 'var(--danger)' }) }}/>
+      {bad && <div style={{ ...hint, color: 'var(--danger)' }}>Not an IRI: write a full IRI or prefix:name with a known prefix.</div>}
+    </div>
+  )
+}
+
+function RelSelect({ value, rels, onChange }) {
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)} style={{ ...input, flex: 1, fontFamily: 'var(--font-ui)' }}>
+      {rels.map(([r, label]) => <option key={r} value={r}>{label}</option>)}
+    </select>
+  )
+}
+
+function AlignmentRow({ a, rels, namespaces, onRel, onIri, onRemove }) {
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <div style={{ display: 'flex', gap: 4, marginBottom: 3 }}>
+        <RelSelect value={a.rel} rels={rels} onChange={onRel}/>
+        <button className="ui-btn" title="Remove this alignment" onClick={onRemove} style={{ flex: 'none' }}>×</button>
+      </div>
+      <TermInput value={a.iri} namespaces={namespaces} onCommit={v => v ? onIri(v) : onRemove()}/>
+    </div>
+  )
+}
+
+function NewAlignment({ rels, namespaces, onAdd }) {
+  const [rel, setRel] = useState(rels[0][0])
+  const [n, setN] = useState(0)
+  return (
+    <div style={{ marginBottom: 4 }}>
+      <div style={{ display: 'flex', marginBottom: 3 }}><RelSelect value={rel} rels={rels} onChange={setRel}/></div>
+      <TermInput key={n} value="" namespaces={namespaces} placeholder={rels.some(([r, l]) => l === 'Subclass of') ? 'foaf:Person' : 'schema:member'}
+        onCommit={v => { if (v) { onAdd(rel, v); setN(n + 1) } }}/>
     </div>
   )
 }

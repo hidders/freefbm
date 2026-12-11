@@ -11,7 +11,7 @@
 // importOwl({ ontology, shapes, data }) → { data, log, name }: `data` is a
 // model in the file format, as importNorma gives one.
 
-import { Parser } from 'n3'
+import { Parser, DataFactory } from 'n3'
 import { parseFormulaText } from '../logic/formulaText.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
 import { asGraphical } from '../mapping/recognise.js'
@@ -73,6 +73,31 @@ export function parseRdfXml(text, baseIRI) {
   try { parser.saxParser.write(text ?? '').close() } catch (e) { error ??= e }
   if (error) throw new Error(`Not readable as RDF/XML: ${error.message ?? error}`)
   return { quads, prefixes }
+}
+
+// Terms of existing vocabularies that an ontology-bound schema reuses
+// (stage 6b of owl-profile.tex): the export writes the schema's labels,
+// comments, notes, domains and ranges of them as ffbm:label … ffbm:range,
+// and axioms with them on the left as Turtle in ffbm:unasserted, so as not
+// to change what the vocabulary says. Read back, they are what they stand for.
+const MOVED_BACK = { label: `${RDFS}label`, comment: `${RDFS}comment`, note: `${SKOS}note`, domain: `${RDFS}domain`, range: `${RDFS}range` }
+export function withReusedTerms({ quads, prefixes }) {
+  if (!quads.some(q => q.predicate.value.startsWith(FFBM) && (q.predicate.value === `${FFBM}unasserted` || q.predicate.value === `${FFBM}reused`))) return { quads, prefixes }
+  const reused = new Set(quads.filter(q => q.predicate.value === `${FFBM}reused`).map(q => q.subject.value))
+  const out = []
+  const head = Object.entries(prefixes ?? {}).map(([p, i]) => `@prefix ${p}: <${i}> .`).join('\n')
+  let n = 0
+  for (const q of quads) {
+    const p = q.predicate.value
+    const moved = p.startsWith(FFBM) && reused.has(q.subject.value) ? MOVED_BACK[p.slice(FFBM.length)] : null
+    if (moved) { out.push(DataFactory.quad(q.subject, DataFactory.namedNode(moved), q.object)); continue }
+    if (p === `${FFBM}unasserted` && q.object.termType === 'Literal') {
+      try { out.push(...new Parser({ blankNodePrefix: `un${n++}_` }).parse(`${head}\n${q.object.value}`)) } catch { out.push(q) }
+      continue
+    }
+    out.push(q)
+  }
+  return { quads: out, prefixes }
 }
 
 export class Graph {
@@ -138,7 +163,7 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
   const note = (text) => log.push({ level: 'note', text })
   const warn = (text) => log.push({ level: 'warn', text })
 
-  const ont = parseRdf(ontology)
+  const ont = withReusedTerms(parseRdf(ontology))
   const shp = shapes ? parseRdf(shapes) : { quads: [], prefixes: {} }
   // an ontology FreeFBM did not write: read at face value (owlPlain.js)
   if (isPlainOntology(ont.quads)) {
@@ -171,6 +196,7 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     colour: str(r, `${FFBM}colour`),
     description: str(r, `${RDFS}comment`),
     isDefault: str(r, `${FFBM}defaultNamespace`) === 'true',
+    vocabulary: str(r, `${FFBM}vocabulary`) === 'true',
   })).filter(n => n.prefix && n.iri)
   const nsOfIri = (v) => nsRecords.filter(n => v.startsWith(n.iri)).sort((a, b) => b.iri.length - a.iri.length)[0] ?? null
   const inNs = (t) => t?.termType === 'NamedNode' && (!ns || t.value.startsWith(ns) || !!nsOfIri(t.value))
@@ -197,6 +223,17 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
   }
   const axiomOf = (s, p, o) => axioms.get(`${key(s)} ${p} ${key(o)}`) ?? null
   const isOs = (s, p, o) => { const a = axiomOf(s, p, o); return !!a && str(a, `${FFBM}part`) === 'O_s' }
+  // alignments with other ontologies (stage 6b): axioms marked
+  // ffbm:alignment, the term as the schema wrote it; IRI → [{ rel, iri }]
+  const isAlignment = (s, p, o) => { const a = axiomOf(s, p, o); return !!a && str(a, `${FFBM}alignment`) != null }
+  const ALIGN_REL = { [`${OWL}equivalentClass`]: 'equivalent', [`${OWL}equivalentProperty`]: 'equivalent', [`${RDFS}subClassOf`]: 'sub', [`${RDFS}subPropertyOf`]: 'sub', [`${OWL}inverseOf`]: 'inverse' }
+  const alignmentsBy = new Map()
+  for (const a of g.subjects(TYPE, `${OWL}Axiom`)) {
+    const t = str(a, `${FFBM}alignment`), s = g.object(a, `${OWL}annotatedSource`), rel = ALIGN_REL[g.value(a, `${OWL}annotatedProperty`)]
+    if (t == null || !s || !rel) continue
+    if (!alignmentsBy.has(s.value)) alignmentsBy.set(s.value, [])
+    alignmentsBy.get(s.value).push({ rel, iri: t })
+  }
 
   // ── metadata ──────────────────────────────────────────────────────────────
   const propertyDefinitions = []
@@ -386,7 +423,7 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
       }
     } else {
       // a unary: its player is the class it is a subclass of (O_c)
-      const player = g.objects(c, `${RDFS}subClassOf`).find(o => o.termType === 'NamedNode' && !isOs(c, `${RDFS}subClassOf`, o))
+      const player = g.objects(c, `${RDFS}subClassOf`).find(o => o.termType === 'NamedNode' && !isOs(c, `${RDFS}subClassOf`, o) && !isAlignment(c, `${RDFS}subClassOf`, o))
       f = newFact(id, [role(id, 0, otOfIri.get(player?.value)?.id ?? null)])
     }
     readingsOf(c, f.roles.length, f)
@@ -758,6 +795,9 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     const inv = g.object(iri, `${FFBM}inverse`)
     if (inv?.termType === 'NamedNode') own.inverse = localOf(inv)
     if (el.property && el.subjectRole === 1 && el.roles.every(r => otById.get(r.objectTypeId)?.kind === 'entity' || factById.get(r.objectTypeId)?.objectified)) own.subject = 1
+    // its alignments with other ontologies (stage 6b): axioms marked ffbm:alignment
+    const align = alignmentsBy.get(iri.value ?? iri) ?? []
+    if (align.length) own.align = align
     if (Object.keys(own).length) el.owl = own
   }
   for (const f of facts) { delete f.property; delete f.subjectRole; delete f.rolePropIris }
@@ -774,7 +814,7 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     // an IRI the export made up (below the base) is not kept as the namespace's own
     const made = n.isDefault ? n.iri === defaultOwlBase(name || 'Model') : n.iri === namespaceIriBelow(ns ?? '', n.prefix)
     return { id: n.id, prefix: n.prefix, label: n.label, ...(n.colour && { colour: n.colour }), ...(!made && { iri: n.iri }),
-      ...(n.description && { description: n.description }), source: { kind: 'owl' } }
+      ...(n.description && { description: n.description }), ...(n.vocabulary && { vocabulary: true }), source: { kind: 'owl' } }
   })
   const defaultNs = nsRecords.find(n => n.isDefault) ?? null
   if (nsRecords.length) {

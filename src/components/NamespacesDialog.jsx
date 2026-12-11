@@ -121,6 +121,12 @@ function Dialog({ first }) {
               <Field label="IRI" hint="The namespace IRI of its terms in OWL and RDF; filled in by an OWL or SHACL import">
                 <Text value={current.iri ?? ''} placeholder="http://example.org/vocabulary#" onCommit={v => update({ iri: v.trim() })} mono />
               </Field>
+              <Field label="Existing vocabulary" hint="In a schema designed as an ontology, its elements are the vocabulary's own terms: the OWL export writes no definition for them, only what the schema adds">
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-2)' }}>
+                  <input type="checkbox" checked={!!current.vocabulary} onChange={e => update({ vocabulary: e.target.checked })} />
+                  Reuse its terms (foaf:, schema:, …)
+                </label>
+              </Field>
               <Field label="Description">
                 <Text value={current.description ?? ''} onCommit={v => update({ description: v })} multiline />
               </Field>
