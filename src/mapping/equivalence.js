@@ -26,6 +26,7 @@
 // { verdict, info: { source, target }, constraints: { source, target },
 //   accounting, ms }, see summarise.
 
+import { withMaterialised } from './materialised.js'
 import { worldOf, genericPopulation, genericInstance, contains, accountingSteps, isIdentifyingLink, restrictToNulls } from './accounting.js'
 import { prepareRun, executeRun, surrogateRenaming } from './runMapping.js'
 import { makePopulationEvaluator } from '../logic/derivedPopulation.js'
@@ -145,6 +146,7 @@ function keptBy(x, otherConstraints) {
 
 export function* equivalenceSteps(state, mapping) {
   mapping = withImplicitRules(state, mapping)
+  state = withMaterialised(state, mapping)
   const X0 = withExplicitSupertypes(state, mapping)
   if (X0) ({ state, mapping } = X0)
   state = withInheritedIdentifiers(state, [mapping.sourceSchemaId, mapping.targetSchemaId])?.state ?? state

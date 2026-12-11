@@ -96,7 +96,10 @@ export function generateOntology(state, ormSchemaId, { schemaId, name, mappingNa
   }
   const { rules, skipped } = exportRules(st, ormSchemaId, schemaId, { name: orm.name, base: files.base })
   const mapping = { ...mkMapping(mappingName ?? `${orm.name} to ${name}`, ormSchemaId, schemaId),
-    rules: rules.map(r => ({ ...r, source: r.target, target: r.source })) }
+    rules: rules.map(r => ({ ...r, source: r.target, target: r.source })),
+    // the export writes derived elements as stored: the mapping reads them so
+    // (mapping/materialised.js), each rule a constraint of the ORM2 side
+    materialised: [ormSchemaId] }
 
   // ── one class diagram of every class (RdfView draws it) ──────────────────
   const diagram = mkDiagram('Classes', schemaId)

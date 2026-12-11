@@ -660,6 +660,8 @@ export function loadMappings(raw, schemaIds, state = null) {
       })),
       // Elements a same-model mapping carries unchanged (sameModel.js).
       ...(Array.isArray(m.unchanged) && m.unchanged.length ? { unchanged: m.unchanged.filter(p => Array.isArray(p) && p.length === 2).map(([a, b]) => [String(a), String(b)]) } : {}),
+      // Schemas read with their derived elements stored (materialised.js).
+      ...(Array.isArray(m.materialised) && m.materialised.length ? { materialised: m.materialised.filter(id => schemaIds.has(id)) } : {}),
       // Constraints only (pairLock.js).
       ...(m.lock && typeof m.lock === 'object' && m.lock.base ? { lock: m.lock } : {}),
     }))

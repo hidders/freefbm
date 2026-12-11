@@ -292,11 +292,28 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
   // ── value types ───────────────────────────────────────────────────────────
   const vtOf = new Map()   // datatype IRI (or Literal) → value type id
   const dtKey = (dt) => dt && (dt.startsWith(XSD) || datatypes.has(dt)) ? dt : LITERAL
+  // The XML Schema type a named datatype stands for: what it is equivalent
+  // to (an XML Schema type, a data range on one, or an enumeration of its
+  // literals), followed through other named datatypes.
+  const baseXsd = (dt, seen = new Set()) => {
+    if (!dt || dt.startsWith(XSD)) return dt
+    if (seen.has(dt)) return null
+    seen.add(dt)
+    for (const gr of graphs) for (const e of gr.objects(dt, `${OWL}equivalentClass`)) {
+      if (named(e)) { const b = baseXsd(e.value, seen); if (b) return b; continue }
+      const on = gr.object(e, `${OWL}onDatatype`)
+      if (on && named(on)) { const b = baseXsd(on.value, seen); if (b) return b }
+      const one = gr.object(e, `${OWL}oneOf`)
+      const lit = one && gr.list(one).find(x => x.termType === 'Literal')
+      if (lit?.datatype?.value) return lit.datatype.value
+    }
+    return null
+  }
   const valueType = (dt) => {
     const k = dtKey(dt)
     if (vtOf.has(k)) return vtOf.get(k)
     const n = k === LITERAL ? 'Literal' : labelOf(k) ?? local(k)
-    const vt = { id: uid(`vt_${n}`), kind: 'value', name: freshName(n, k.startsWith(XSD) || k === LITERAL ? defaultKey : nsOfIri(k)), _ns: k.startsWith(XSD) || k === LITERAL ? defaultKey : nsOfIri(k), datatypeAssignment: k === LITERAL ? null : xsType(k), ...(k !== LITERAL ? { iri: k } : {}) }
+    const vt = { id: uid(`vt_${n}`), kind: 'value', name: freshName(n, k.startsWith(XSD) || k === LITERAL ? defaultKey : nsOfIri(k)), _ns: k.startsWith(XSD) || k === LITERAL ? defaultKey : nsOfIri(k), datatypeAssignment: k === LITERAL ? null : xsType(baseXsd(k) ?? k), ...(k !== LITERAL ? { iri: k } : {}) }
     objectTypes.push(vt); otById.set(vt.id, vt)
     vtOf.set(k, vt.id)
     return vt.id

@@ -37,6 +37,7 @@
 //   by: [{ key, entry, label }],                  the constraints of the other side that keep it
 //   counterexample: { lines: [text], violation: text } | null, deontic }
 
+import { withMaterialised } from './materialised.js'
 import { readingLabel } from '../logic/atomReading.js'
 import { formalise } from '../logic/constraintFormulas.js'
 import { counterexample } from '../verbalisation/negative.js'
@@ -422,6 +423,9 @@ function tooMany(i, w) {
   return specs.length > 0 && specs.every(hi => hi != null && Number.isFinite(hi) && i.count > hi)
 }
 
+// The subtype of a subtype link.
+const subOf = (w, linkId) => (w.els.subtypes ?? []).find(l => l.id === linkId)?.subId
+
 function issuesOf(w, pops, constraintId) {
   const active = new Set(Object.entries(pops.populations).filter(([, v]) => v.length).map(([k]) => k))
   // (Instances of an objectified fact type are its facts.)
@@ -435,7 +439,7 @@ function issuesOf(w, pops, constraintId) {
   const byConstruction = (c) => c.isPreferredIdentifier && c.id !== constraintId && derivedRootPI(w, c)
   const constraints = (constraintId !== undefined
     ? w.els.constraints.filter(c => c.id === constraintId || c.isPreferredIdentifier)
-    : w.els.constraints.filter(c => c.isPreferredIdentifier || (c.sequences ?? []).some(sq => (sq ?? []).some(m => factIds.has(m?.factId))) || active.has(c.targetObjectTypeId)
+    : w.els.constraints.filter(c => c.isPreferredIdentifier || (c.sequences ?? []).some(sq => (sq ?? []).some(m => factIds.has(m?.factId) || (m?.kind === 'subtype' && active.has(subOf(w, m.subtypeId))))) || active.has(c.targetObjectTypeId)
       || (isFormulaConstraint(c) && formulaTouches(c, factIds, active)))).filter(c => !byConstruction(c))
   const data = { ...w.els, schemas: w.ctx.schema ? [w.ctx.schema] : [], facts: stable(w, facts), constraints: stable(w, constraints), ...withDerivedFacts(w, pops, constraintId), nestedEntityMappings: {}, subtypeMappings: {} }
   // Formula constraints are checked by evaluating their formula (over all of
@@ -727,7 +731,11 @@ function participationOf(w) {
 // equality constraints whose join paths are not one fact type or a join of
 // binaries, and formula constraints of that shape. { key, rule, right }.
 const POSITIVE_PART = new Set(['true', 'fact', 'type', 'exists', 'and', 'vcmp'])
-const positivePart = (n) => !!n && POSITIVE_PART.has(n.t) && (n.t !== 'vcmp' || n.op === '≈')
+// (An equation with a data term, y ≈ x × 2, is no fact the chase can add: a
+// labelled null never equals a term over labelled nulls, so it would add
+// facts without end. Such a constraint is checked, not applied.)
+const dataTerm = (t) => !!t && (t.t === 'op' || t.t === 'agg' || t.t === 'aggregate')
+const positivePart = (n) => !!n && POSITIVE_PART.has(n.t) && (n.t !== 'vcmp' || (n.op === '≈' && !dataTerm(n.left) && !dataTerm(n.right)))
   && (n.t !== 'exists' || positivePart(n.body)) && (n.t !== 'and' || n.args.every(positivePart))
 const hasFormulaQueries = (c) => (c.queries ?? []).some(q => q && !q.atoms && q.body)
 // A disjunction with negated positive parts, (¬P1 ∧ ¬P2) ∨ … ∨ R, read as
@@ -1757,7 +1765,19 @@ function accountEntry(entry, A, B, run, fresh) {
         I0 = carriedBack(ch.pops)
         if (I0) { carried.push({ V: ch.pops, I0 }); continue }
       } else if (!ch.failed && !ch.exceeded && ch.fired.size) {
+        // The same constraint said again (an axiom and the shape saying it, a
+        // derivation rule and the axiom it is written as) removes the
+        // violation as it completes it: completed without each such one in
+        // turn, the rest (a node's key) may let the rules carry it.
         for (const k of ch.fired) (ownKeepers ??= []).includes(k) || ownKeepers.push(k)
+        let carriedNow = false
+        for (const k of ch.fired) {
+          const ch2 = chase(A, V0, fresh, { disabled: new Set([entry.key, k]), noChoices: true })
+          if (ch2.failed || ch2.exceeded || !violations(A, ch2.pops, match).length) continue
+          const I2 = carriedBack(ch2.pops)
+          if (I2) { carried.push({ V: ch2.pops, I0: I2 }); carriedNow = true; break }
+        }
+        if (carriedNow) continue
       }
     }
     // With labelled nulls replaced by constants the rules test.
@@ -1923,6 +1943,7 @@ export function accountMapping(state, mapping, options) {
 // result, so that the Mappings tab can show progress and stay responsive.
 export function* accountingSteps(state, mapping, { onlyKeys = null } = {}) {
   mapping = withImplicitRules(state, mapping)
+  state = withMaterialised(state, mapping)
   const X0 = withExplicitSupertypes(state, mapping)
   if (X0) ({ state, mapping } = X0)
   state = withInheritedIdentifiers(state, [mapping.sourceSchemaId, mapping.targetSchemaId])?.state ?? state

@@ -128,7 +128,8 @@ export function deriveAnnotated(state, rdfSchemaId, { schemaId, name = 'Schema',
   }
 
   const { rules, skipped } = exportRules(st, schemaId, rdfSchemaId, { name, base })
-  const mapping = { ...mkMapping(mappingName ?? 'Mapping', rdfSchemaId, schemaId), rules }
+  // derived elements are written as stored: the mapping reads them so
+  const mapping = { ...mkMapping(mappingName ?? 'Mapping', rdfSchemaId, schemaId), rules, materialised: [schemaId] }
 
   // ── one diagram of everything (the store lays it out) ────────────────────
   const diagram = mkDiagram('Main', schemaId)
@@ -227,8 +228,8 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
   const ident = new Set()
   for (const o of ctx.objectTypes) for (const p of schemeParts(o.id, ctx, els) ?? []) ident.add(p.factId)
   const items = [
-    ...ctx.objectTypes.filter(o => o.kind === 'entity' && !fully(o)).map(o => ({ el: o, kind: 'type', label: o.name })),
-    ...ctx.facts.filter(f => !f._implicit && !ident.has(f.id) && !fully(f)).map(f => ({ el: f, kind: 'fact', label: readingName(f, ctx) })),
+    ...ctx.objectTypes.filter(o => o.kind === 'entity').map(o => ({ el: o, kind: 'type', label: o.name })),
+    ...ctx.facts.filter(f => !f._implicit && !ident.has(f.id)).map(f => ({ el: f, kind: 'fact', label: readingName(f, ctx) })),
   ]
   const rules = [], skipped = []
   for (const it of items) {
