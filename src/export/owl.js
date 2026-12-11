@@ -71,7 +71,8 @@
 import { findRefMode, findCompositePI } from '../utils/refMode.js'
 import { valueKindName } from '../utils/datatypeValues.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
-import { writePopulationGraph, dataLocal } from './owlData.js'
+import { writePopulationGraph, dataLocal, nodeIri } from './owlData.js'
+import { referenceList } from './individuals.js'
 import { templatesOf, defaultDataNs, templateSparql, HEADER_FIELDS, headerProblems, isAbsoluteIri } from './iriTemplates.js'
 import { namespaceIdOf } from '../utils/namespaces.js'
 import { alignmentsOf, expandTerm } from './vocabularies.js'
@@ -361,10 +362,15 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     else if (cp?.factIds) identification.push({ typeId: e.id, parts: cp.factIds.map((fid, k) => ({ factId: fid, entityRole: cp.entityRoleIndices[k], roles: [cp.identifyingRoleIndices[k]] })) })
     else if (cp?.factId) identification.push({ typeId: e.id, parts: [{ factId: cp.factId, entityRole: cp.entityRoleIndex, roles: cp.identifyingRoleIndices }] })
   }
-  if (namesOnly) return { base, dataNs, iriOf, info, prefixIri, report, reusedIris, identification, otById, objectified, allSubtypes, allFacts }
+  // IRI templates of the types that name data nodes (feature 3; an
+  // ontology-bound schema's el.owl.iriTemplate)
+  const { templates, problems: templateProblems } = bound
+    ? templatesOf({ identification, allFacts, otById, objectified, allSubtypes, info }, [...ots, ...allFacts])
+    : { templates: new Map(), problems: [] }
+  if (namesOnly) return { base, dataNs, templates, iriOf, info, prefixIri, report, reusedIris, identification, otById, objectified, allSubtypes, allFacts }
 
   // ── Turtle ────────────────────────────────────────────────────────────────
-  const sections = { classes: [], datatypes: [], properties: [], structure: [], constraints: [], alignments: [], unasserted: [] }
+  const sections = { classes: [], datatypes: [], properties: [], structure: [], constraints: [], individuals: [], alignments: [], unasserted: [] }
   const reusedDecls = []   // the reused terms declared
   const block = (sink, subject, pairs, comment) => {
     let ps = pairs.filter(p => p && p[1] != null && p[1] !== '')
@@ -637,7 +643,27 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // an element whose IRI is the schema's own choice (ontology-bound schemas)
   const ownPairs = (el) => [...(ownLocal.has(el.id) ? [['ffbm:ownName', 'true']] : []),
     // its IRI template (feature 3), as written
-    ...(ownOwl(el).iriTemplate ? [['ffbm:iriTemplate', turtleString(String(ownOwl(el).iriTemplate).trim())]] : [])]
+    ...(ownOwl(el).iriTemplate ? [['ffbm:iriTemplate', turtleString(String(ownOwl(el).iriTemplate).trim())]] : []),
+    // its instances are named individuals (feature 8)
+    ...(individualsOf(el)?.values ? [['ffbm:namedIndividuals', 'true']] : [])]
+  // Named individuals (feature 8 of owl-profile.tex, sec:ontomode): an
+  // entity type of an ontology-bound schema with el.owl.individuals, a type
+  // without supertypes identified by a reference mode whose values are a
+  // list (an alethic value range on the reference role, else on its value
+  // type): reference data. Each listed value is a named individual of the
+  // ontology (its node, named as the data graph names it, with its reference
+  // value and that value as its label), the class is the enumeration of them
+  // (owl:oneOf, an O_c axiom of the value range) and they are pairwise
+  // different (owl:AllDifferent); the shapes say the same with sh:in. In
+  // FBM terms the enumeration is the value range: the individuals are terms
+  // of the ontology, and a population need not use them all.
+  // { values, key, vtId, factId, vtRoleIndex } or { why } or null
+  const individualsMemo = new Map()
+  function individualsOf(el) {
+    if (!bound || el?.kind !== 'entity') return null
+    if (!individualsMemo.has(el.id)) individualsMemo.set(el.id, referenceList({ ...el, owl: ownOwl(el) }, { allFacts, allOts, allSubtypes }))
+    return individualsMemo.get(el.id)
+  }
   const conAnn = (el, id = el?.id, name = el?.name, withId = false) => {
     const pairs = [['rdfs:label', name ? turtleString(name) : null], ...docPairs(el, id, false)]
       .filter(p => p && p[1] != null && p[1] !== '' && !(Array.isArray(p[1]) && !p[1].length))
@@ -1004,11 +1030,6 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
 
   // ── the derivation rules as CONSTRUCT queries ─────────────────────────────
   const constructed = []   // the derived elements the file has a query for
-  // IRI templates of the types that name data nodes (feature 3; an
-  // ontology-bound schema's el.owl.iriTemplate)
-  const { templates, problems: templateProblems } = bound
-    ? templatesOf({ identification, allFacts, otById, objectified, allSubtypes, info }, [...ots, ...allFacts])
-    : { templates: new Map(), problems: [] }
   for (const p of templateProblems) warn(`The IRI template of ${otById.has(p.id) ? nameOfAny(p.id) : factLabel(allFacts.find(f => f.id === p.id))} is not used: ${p.text}`)
   const derive = deriveQueries()
 
@@ -1184,6 +1205,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       `    rdfs:comment ${turtleString('The IRI template that names the data nodes of a class: {i} the i-th value of its identifier (from 1), {Name} the value of value type Name; below ffbm:dataNamespace unless an absolute IRI.')} .`,
       'ffbm:dataNamespace a owl:AnnotationProperty ;',
       `    rdfs:comment ${turtleString('The namespace the data graph names its nodes in, when not <ontology>/data#.')} .`,
+      'ffbm:namedIndividuals a owl:AnnotationProperty ;',
+      `    rdfs:comment ${turtleString('true on a class whose instances are the named individuals the ontology lists (reference data): the enumeration of the value range of its reference values.')} .`,
       'ffbm:ownName a owl:AnnotationProperty ;',
       `    rdfs:comment ${turtleString("true on an element whose IRI the schema chose, not one minted from the element's name.")} .`,
       'ffbm:inverse a owl:AnnotationProperty ;',
@@ -1216,6 +1239,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ...part('Properties: binary fact types and the roles of reified ones', sections.properties),
     ...part('Structure (O_s): subtype links and identifiers', sections.structure),
     ...part('Constraints (O_c)', sections.constraints),
+    ...part('Named individuals: reference data', sections.individuals),
     ...part('Alignments with other ontologies (not checked)', sections.alignments),
     ...part('Axioms about terms of existing vocabularies (not asserted)', sections.unasserted),
     ...part('Metadata: custom properties and groups', sections_meta),
@@ -1546,6 +1570,32 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
           `value range of role ${i + 1} of ${factLabel(fi.f)}`, conAnn({}, null, r.valueRangeName))
         coreShape(`${fi.f.id}:vr:${i}`, 'Value range', { targets: [`sh:targetObjectsOf ${p}`], body: shRange(parts, dt) })
       })
+    }
+
+    // ── named individuals: reference data (feature 8) ────────────────────────
+    for (const o of ots) {
+      const ind = individualsOf(o)
+      if (!ind) continue
+      if (!ind.values) { warn(`${o.name}: its instances are not written as named individuals: ${ind.why}.`); continue }
+      const cls = classIri(o.id)
+      const fi = info.get(ind.factId)
+      const dt = shDatatype.get(ind.vtId) ?? 'xsd:string'
+      const iris = ind.values.map(v => `<${nodeIri(templates.get(o.id) ?? null, dataNs, cls, [v])}>`)
+      if (new Set(iris).size < iris.length) { warn(`${o.name}: two of its named individuals get the same IRI from its template, so they are not written.`); continue }
+      const lit = (v) => dt === 'xsd:string' || dt === 'rdfs:Literal' ? turtleString(v) : `${turtleString(v)}^^${dt}`
+      ind.values.forEach((v, i) => {
+        sections.individuals.push(`${iris[i]} a owl:NamedIndividual , ${cls} ;`,
+          ...(fi?.mode === 'property' ? [`    ${fi.p} ${lit(v)} ;`] : []),
+          `    rdfs:label ${turtleString(v)} .`)
+      })
+      sections.individuals.push(`[] a owl:AllDifferent ; owl:distinctMembers ( ${iris.join(' ')} ) .`, '')
+      const used = new Set((state.populations?.[o.id] ?? []).map(String))
+      const unused = ind.values.filter(v => !used.has(v))
+      note(`${o.name}: ${ind.values.length} named individual${ind.values.length === 1 ? '' : 's'} (reference data)${unused.length ? `; not in the population: ${unused.join(', ')}` : ''}.`)
+      curKeys = [ind.key]
+      ocExpr(cls, 'owl:equivalentClass', { body: `a owl:Class ; owl:oneOf ( ${iris.join(' ')} )` },
+        `${o.name} is the enumeration of its named individuals`, [['ffbm:namedIndividuals', 'true']])
+      coreShape(ind.key, 'Value range', { targets: [`sh:targetClass ${cls}`], body: [`sh:in ( ${iris.join(' ')} )`] }, o)
     }
 
     // ── transitive rings: only on properties that may stay non-simple ───────

@@ -37,6 +37,18 @@ export function dataLocal(t) {
   return t.replace(/^.*[#/:]/, '').replace(/>$/, '')
 }
 
+export const flatCell = (cell) => Array.isArray(cell) ? cell.flatMap(flatCell) : [cell]
+const encLocal = (v) => encodeURIComponent(String(v)).replace(/\./g, '%2E').replace(/[!'()*~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+
+// The IRI (without < >) of the node of an instance whose identifier has the
+// values `values` (the cell flattened), of the type typeIri names: by its
+// template (tpl: { pieces } or null), else <dataNs><Class>_<values>, joined
+// by full stops. Runs of Generate ontology's mapping mint the same IRIs
+// (src/rdf/nodeIris.js).
+export function nodeIri(tpl, dataNs, typeIri, values) {
+  return tpl ? expandTemplate(tpl.pieces, values, dataNs) : `${dataNs}${dataLocal(typeIri)}_${values.map(encLocal).join('.')}`
+}
+
 export function writePopulationGraph(ctx, data) {
   const { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri = new Map() } = ctx
   // IRI templates of an ontology-bound schema (src/export/iriTemplates.js):
@@ -53,8 +65,7 @@ export function writePopulationGraph(ctx, data) {
   const add = (s, p, o) => { const t = `${s} ${p} ${o} .`; if (!triples.has(t)) { triples.add(t); out.push(t) } }
 
   // ── cells as nodes ────────────────────────────────────────────────────────
-  const flat = (cell) => Array.isArray(cell) ? cell.flatMap(flat) : [cell]
-  const enc = (v) => encodeURIComponent(String(v)).replace(/\./g, '%2E').replace(/[!'()*~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+  const flat = flatCell
   // the node of an instance of the type that names it: by its IRI template,
   // else <data namespace><Class>_<values>; two instances that a template
   // names alike are noted
@@ -62,7 +73,7 @@ export function writePopulationGraph(ctx, data) {
   let clashes = 0
   const minted = (typeIri, cell, typeId = null) => {
     const tpl = typeId != null ? templates.get(typeId) : null
-    const iri = tpl ? `<${expandTemplate(tpl.pieces, flat(cell), dataNs)}>` : `<${dataNs}${dataLocal(typeIri)}_${flat(cell).map(enc).join('.')}>`
+    const iri = `<${nodeIri(tpl, dataNs, typeIri, flat(cell))}>`
     const who = `${typeId ?? typeIri}|${key(cell)}`
     if (!namedBy.has(iri)) namedBy.set(iri, who)
     else if (namedBy.get(iri) !== who) clashes++

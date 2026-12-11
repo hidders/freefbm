@@ -35,7 +35,7 @@ export const annotatedSourceOf = (state, rdfSchemaId) => state.schemas?.find(s =
 
 // The base IRI the files were written with: their default prefix, else the
 // ontology's IRI with #.
-function baseOf(src) {
+export function baseOf(src) {
   const ont = parseRdf(src.ontology)
   const ontIri = ont.quads.find(q => q.predicate.value.endsWith('#type') && q.object.value === 'http://www.w3.org/2002/07/owl#Ontology')?.subject.value
   return ont.prefixes[''] ?? (ontIri ? `${ontIri}#` : null)
@@ -196,6 +196,7 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
   const encode = (side, ormCtx, inverse = null) => {
     let n = 0
     const vmap = new Map(), types = new Map(), vars = [], atoms = []
+    const reified = []   // the nodes of reified fact types: { v, factId }
     const rv = (id) => { if (!vmap.has(id)) vmap.set(id, `r${++n}`); return vmap.get(id) }
     const setType = (v, t) => { if (t && !types.has(v)) types.set(v, t) }
     for (const v of side.vars) {
@@ -224,6 +225,7 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
         else if (fi.mode === 'unary') atoms.push({ t: 'type', typeId: cls(fi.cls), arg: rv(a.args[0]) })
         else {
           const r = fresh(cls(fi.cls))
+          reified.push({ v: r, factId: a.factId })
           fi.rho.forEach((p, i) => factAtom(prop(p), [r, rv(a.args[i])]))
         }
       } else if (a.t === 'type') atoms.push({ t: 'type', typeId: classOfType(a.typeId), arg: rv(a.arg) })
@@ -235,8 +237,9 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
       if (!types.has(v)) throw new Missing(`no type for a variable`)
       vars.push({ id: v, typeId: types.get(v) })
     }
-    return { vars, atoms }
+    return { vars, atoms, vmap, reified }
   }
+  const tree = ({ vars, atoms }) => sideToTree({ vars, atoms })
 
   // ── the mapping ──────────────────────────────────────────────────────────
   const ctx = sideContext(st, schemaId), els = elsOf(ctx)
@@ -261,7 +264,17 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
     const rootNames = it.kind === 'fact' ? names : [names.flat()]
     try {
       const side = ownPattern(it.el, it.kind, ctx, els, rootNames)
-      rules.push({ id: uid(), name: it.label, source: sideToTree(encode(side, ctx)), target: sideToTree(side) })
+      const enc = encode(side, ctx)
+      // the node an entity type's rule builds: a run into the RDF schema
+      // names it as the export does, from the identifier's values
+      // (src/rdf/nodeIris.js), instead of inventing an IRI
+      // (an objectified or reified fact type's node from its tuple, unless
+      // it has an identifier of its own)
+      const own = it.kind === 'type' ? side.vars.find(v => v.typeId === it.el.id) : null
+      const tuple = it.kind === 'fact' && !gc.identification.some(x => x.typeId === it.el.id) ? enc.reified.find(x => x.factId === it.el.id) : null
+      const node = own && enc.vmap.has(own.id) ? { v: enc.vmap.get(own.id), typeId: it.el.id, ys: rootNames[0] }
+        : tuple ? { v: tuple.v, typeId: it.el.id, ys: rootNames.flat() } : null
+      rules.push({ id: uid(), name: it.label, source: tree(enc), target: sideToTree(side), ...(node ? { node } : {}) })
     } catch (err) {
       skipped.push(`${it.label} (${err instanceof Missing ? err.message : err?.message ?? err})`)
     }
@@ -275,7 +288,7 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
     try {
       const names = f.roles.map((r, i) => (keyLeaves(r.objectTypeId, ctx, els) ?? []).map((vt, j) => `${snake(ctx.otById.get(vt)?.name) || 'v'}_${i + 1}${j ? `_${j + 1}` : ''}`))
       const side = ownPattern(f, 'fact', ctx, els, names)
-      rules.push({ id: uid(), name: label, source: sideToTree(encode(side, ctx, f.id)), target: sideToTree(side) })
+      rules.push({ id: uid(), name: label, source: tree(encode(side, ctx, f.id)), target: sideToTree(side) })
     } catch (err) {
       skipped.push(`${label} (${err instanceof Missing ? err.message : err?.message ?? err})`)
     }

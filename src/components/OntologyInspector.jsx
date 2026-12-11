@@ -7,6 +7,8 @@ import { useOrmStore } from '../store/ormStore'
 import { isOntologyBound, placementOf, owlNames, elementNames, localOf, validLocalName, PLACEMENTS } from '../export/owlSettings.js'
 import { ALIGN_RELATIONS, expandTerm, alignmentsOf } from '../export/vocabularies.js'
 import { dataLocal } from '../export/owlData.js'
+import { referenceList } from '../export/individuals.js'
+import { findRefMode } from '../utils/refMode.js'
 import { identifierLeaves, parseTemplate, expandTemplate, namesNodes, isAbsoluteIri, defaultDataNs, HEADER_FIELDS } from '../export/iriTemplates.js'
 
 const head = { fontSize: 10, color: 'var(--accent)', fontWeight: 700, letterSpacing: '0.1em', textTransform: 'uppercase',
@@ -18,7 +20,7 @@ const hint = { fontSize: 10, color: 'var(--ink-muted)', marginTop: 3 }
 
 // the whole state, re-read when elements, schemas or namespaces change
 function useOwlState() {
-  useOrmStore(s => s.facts); useOrmStore(s => s.objectTypes); useOrmStore(s => s.schemas); useOrmStore(s => s.namespaces)
+  useOrmStore(s => s.facts); useOrmStore(s => s.objectTypes); useOrmStore(s => s.schemas); useOrmStore(s => s.namespaces); useOrmStore(s => s.populations)
   return useOrmStore.getState()
 }
 
@@ -168,6 +170,9 @@ export function OntologyNamesSection({ el, kind }) {
       )}
       <div style={{ ...hint, fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>{full(cur.iri)}</div>
       <IriTemplate el={el} state={state} schemaId={schemaId} value={own.iriTemplate} onCommit={v => set({ iriTemplate: v })}/>
+      {kind !== 'fact' && el.kind === 'entity' && !cur.reused && (
+        <NamedIndividuals el={el} state={state} schemaId={schemaId} on={!!own.individuals} onToggle={v => set({ individuals: v || null })}/>
+      )}
       {cur.reused ? (
         <div style={{ ...hint, marginTop: 6 }}>
           A term of an existing vocabulary: the export declares it by its type only, and keeps what the schema says of it
@@ -204,6 +209,51 @@ function IriTemplate({ el, state, schemaId, value, onCommit }) {
       <div style={hint}>{leaves.map((l, i) => `{${i + 1}} ${l.name}`).join(' · ')}</div>
       {parsed.warning && <div style={{ ...hint, color: '#a86400' }}>{parsed.warning}</div>}
       <div style={{ ...hint, fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>{cell != null ? 'e.g. ' : ''}{example}</div>
+    </div>
+  )
+}
+
+// Named individuals (feature 8): the type is reference data, the listed
+// values of its reference mode named individuals of the ontology
+function NamedIndividuals({ el, state, schemaId, on, onToggle }) {
+  const inSchema = (x) => (x.schemaId ?? schemaId) === schemaId
+  const ctx = { allFacts: state.facts.filter(inSchema), allOts: state.objectTypes.filter(inSchema), allSubtypes: (state.subtypes ?? []).filter(inSchema) }
+  if (ctx.allSubtypes.some(st => st.subId === el.id)) return null
+  const rm = findRefMode(el, ctx.allFacts, ctx.allOts)
+  if (!rm && !on) return null
+  const info = on ? referenceList({ ...el, owl: { ...(el.owl ?? {}), individuals: true } }, ctx) : null
+  const population = [...new Set((state.populations?.[el.id] ?? []).filter(c => !Array.isArray(c)).map(String))]
+  const listed = info?.values ?? []
+  const unused = listed.filter(v => !population.includes(v))
+  const differs = population.length && (population.length !== listed.length || unused.length)
+  // the population's values as the list, where the list is (else on the reference role)
+  const takePopulation = () => {
+    const range = population.map(value => ({ type: 'single', value }))
+    if (info?.on === 'type') { state.updateObjectType(info.vtId, { valueRange: range }); return }
+    const f = state.facts.find(x => x.id === rm.factId)
+    state.updateFact(f.id, { roles: f.roles.map((r, i) => i === rm.vtRoleIndex ? { ...r, valueRange: range } : r) })
+  }
+  return (
+    <div style={{ marginTop: 10 }}>
+      <label style={{ fontSize: 12, display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}
+        title="Reference data: each value its reference mode lists is a named individual of the ontology, and the class is the enumeration of them (owl:oneOf)">
+        <input type="checkbox" checked={on} onChange={e => onToggle(e.target.checked)}/>
+        Named individuals (reference data)
+      </label>
+      {on && info?.why && <div style={{ ...hint, color: '#a86400' }}>Not written as named individuals: {info.why}.</div>}
+      {on && info?.values && (
+        <div style={hint}>
+          {listed.length} named individual{listed.length === 1 ? '' : 's'}, the list of values of {info.vtName}
+          {info.on === 'role' ? ' on its reference role' : ''}: {listed.join(', ')}
+          {unused.length ? `; not in the population: ${unused.join(', ')} (the ontology declares them all)` : ''}
+        </div>
+      )}
+      {on && rm && differs ? (
+        <button className="ui-btn" style={{ marginTop: 4, fontSize: 11 }} onClick={takePopulation}
+          title="Write the reference values of the instances in the population as the list of values">
+          Take the list from the population ({population.length})
+        </button>
+      ) : null}
     </div>
   )
 }

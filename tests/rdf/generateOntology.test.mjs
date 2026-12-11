@@ -5,7 +5,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { generateOntology } from '../../src/rdf/generateOntology.js'
 import { checkRule } from '../../src/mapping/mapping.js'
-import { roundTrip } from '../../src/mapping/runMapping.js'
+import { roundTrip, runMapping } from '../../src/mapping/runMapping.js'
+import { IRI_ID } from '../../src/rdf/encodingG.js'
 import { accountMapping } from '../../src/mapping/accounting.js'
 
 const ot = (id, name, kind = 'entity', extra = {}) => ({ id, name, kind, schemaId: 's', ...extra })
@@ -134,10 +135,10 @@ test('accounting over derived elements: the rules are kept, nothing lost', () =>
 // from Building (containsRoom) with an inverse property, Person's name in
 // the shapes only and its uniqueness in OWL only. The rules and accounting
 // read what the export writes.
-function bound() {
-  const m = model()
-  m.schemas[0].owl = { bound: true, placement: { 'f_name:mand:0': 'shacl', 'f_name:uc:0': 'owl' } }
-  m.objectTypes.find(o => o.id === 'P').owl = { local: 'Human' }
+function bound(extra = (m) => m) {
+  const m = extra(model())
+  m.schemas[0].owl = { bound: true, ...m.schemas[0].owl, placement: { 'f_name:mand:0': 'shacl', 'f_name:uc:0': 'owl' } }
+  m.objectTypes.find(o => o.id === 'P').owl = { ...m.objectTypes.find(o => o.id === 'P').owl, local: 'Human' }
   const fin = m.facts.find(f => f.id === 'f_in')
   fin.owl = { property: 'containsRoom', subject: 1, inverse: 'inBuilding' }
   m.populations = { ...m.populations, B: ['MAL'], BC: ['MAL'], R: [['MAL', '151']], RN: ['151'] }
@@ -171,5 +172,28 @@ test('ontology-bound: accounting, nothing lost', () => {
   for (const side of ['source', 'target']) {
     const open = r.sides[side].filter(x => x.status === 'lost' || x.status === 'unknown').map(x => `${x.key} ${x.status}: ${x.reason}`)
     assert.deepEqual(open, [], side)
+  }
+})
+
+// Runs into the RDF schema name nodes as the data graph does (rule.node,
+// src/rdf/nodeIris.js): by IRI templates, else <data#><Class>_<values>,
+// also nodes with a composite identifier; nothing invented.
+test('runs into the RDF schema name nodes as the data graph does', () => {
+  for (const tpl of [false, true]) {
+    // the population's values as text, as files hold them
+    const text = (m) => { m.populations = { ...m.populations, P: ['1', '2'], Nr: ['1', '2'] }; m.factPopulations = { ...m.factPopulations, f_name: [['1', 'Ann'], ['2', 'Bob']], f_smokes: [['2']] }; return m }
+    const { g, st } = bound(tpl ? (m) => {
+      text(m)
+      m.schemas[0].owl = { dataNs: 'https://example.org/id/' }
+      m.objectTypes.find(o => o.id === 'P').owl = { iriTemplate: 'person/{PersonNr}' }
+      m.objectTypes.find(o => o.id === 'R').owl = { iriTemplate: 'https://example.org/room/{1}-{2}' }
+      return m
+    } : text)
+    assert.ok(g.mapping.rules.filter(r => r.node).length >= 4)
+    const run = runMapping(st, g.mapping, 'forward')
+    assert.deepEqual(run.invented, [])
+    const made = [...new Set(run.populations[IRI_ID])].sort()
+    assert.deepEqual(made, [...new Set(st.populations[IRI_ID])].sort())
+    if (tpl) assert.deepEqual(made, ['https://example.org/id/Building_MAL', 'https://example.org/id/person/1', 'https://example.org/id/person/2', 'https://example.org/room/MAL-151'])
   }
 })

@@ -1227,9 +1227,45 @@ imports) is written on the ontology as \iri{dcterms:} terms,
 \iri{owl:versionInfo}, \iri{owl:versionIRI} and \iri{owl:imports}; the
 annotated import reads it back, with the templates (\iri{ffbm:iriTemplate})
 and the data namespace (\iri{ffbm:dataNamespace}). Imports are written,
-not fetched. Runs of Generate's mapping still invent IRIs for nodes they
-build from keys; the RDF schema made by Generate ontology holds the
-templated ones, read from the data graph.
+not fetched. Runs of Generate's mapping name the nodes they build in the
+same way (stage 6e).
+
+\paragraph{Stage 6e (done): named individuals, and node IRIs in runs.}
+Feature 8. An entity type of an ontology-bound schema may be
+\emph{reference data} (\code{el.owl.individuals}): a type without
+supertypes, identified by a reference mode whose values are a list (an
+alethic value range of single values on the reference role, else on its
+value type). That list is FBM's statement of the enumeration, so the
+setting adds no constraint: it says how the value range is written. Each
+listed value $v$ is a named individual of the ontology, named as the data
+graph names the instance with reference value $v$ (the type's template,
+else \iri{<data>Class\_v}), typed by the class, with its reference value
+and $v$ as its label; the class is
+\ax{EquivalentClasses}(C\ \ax{ObjectOneOf}($a_1 \dots a_n$)), an O$_c$
+axiom of the value range annotated \iri{ffbm:namedIndividuals}, the
+individuals are \ax{DifferentIndividuals} (OWL has no unique name
+assumption), and the shapes say it again with \iri{sh:in} on the class's
+nodes, checking the same key. The individuals are terms of the ontology: a
+population need not use them all (the export lists those it does not), and
+the data graph states the ones it uses, so it conforms on its own. The
+annotated import reads the setting back from \iri{ffbm:namedIndividuals}
+on the class and leaves the enumeration and its \iri{sh:in} shape to the
+value range they repeat. Choosing the list from the population (one value
+per instance) is a button of the Inspector, not a second meaning of the
+setting.
+
+Runs into the RDF schema name nodes as the export does: the rules
+Generate ontology and Derive write from FreeFBM's own files mark the node
+an entity type's rule builds, and the node of an objectified or reified
+fact type without an identifier of its own (\code{rule.node}), and a run
+from the ORM2 schema gives it the IRI \code{nodeIri} gives for the
+identifier's values (\code{src/rdf/nodeIris.js}), so its population holds
+the data graph's IRIs instead of invented ones. A labelled null of
+accounting is no value to name a node by, so accounting's runs still
+invent; to decide the enumeration, accounting reads a labelled null of a
+type with few values (a reference mode's list) as each of them before it
+calls a constraint lost: Generate's mapping then keeps \ax{ObjectOneOf}
+as implied by the value range.
 
 % ════════════════════════════════════════════════════════════════════════════
 \section{Example}

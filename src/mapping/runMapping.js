@@ -33,6 +33,7 @@ import { withMaterialised } from './materialised.js'
 import { projCellKey } from '../utils/populationValidation.js'
 import { findRefMode, findCompositePI, findInheritedPI, identifyingFactIds } from '../utils/refMode.js'
 import { asSide, expandSide, sideContext, sideSchemaId, readingName, checkRule, SIDES } from './mapping.js'
+import { nodeMinter } from '../rdf/nodeIris.js'
 import { withImplicitRules } from './sameModel.js'
 import { withInheritedIdentifiers } from './inheritedIdentifiers.js'
 
@@ -411,6 +412,13 @@ function buildSide(side, y, data, pop, ident) {
     if (a.t === 'bind' && a.v && y[a.y] != null) env.set(a.v, y[a.y])
     if (a.t === 'const' && a.v) env.set(a.v, constValue(a.text))
   }
+  // The RDF node the rule marks: named from its identifier's values as the
+  // OWL export names it (prepareRun, src/rdf/nodeIris.js).
+  if (side.node && !env.has(side.node.v)) {
+    const vals = side.node.ys.map(n => y[n])
+    const iri = vals.every(v => v != null) ? side.node.iri(vals) : null
+    if (iri) env.set(side.node.v, iri)
+  }
   // Entity variables from their reference schemes, until nothing changes;
   // then (below) values from the entities, and invented surrogates.
   for (let outer = true; outer;) {
@@ -634,6 +642,8 @@ export function prepareRun(state, mapping, direction = 'forward', { check = true
   const ctxs = { source: sideContext(state, mapping.sourceSchemaId), target: sideContext(state, mapping.targetSchemaId) }
   const log = []
   const rules = []
+  // IRIs for the RDF nodes rules mark (src/rdf/nodeIris.js)
+  const mint = nodeMinter(state, mapping, sideSchemaId(mapping, to))
   for (const [k, r] of mapping.rules.entries()) {
     const name = r.name || `Rule ${k + 1}`
     // A rule between derived elements (Rmap's views) holds by their rules:
@@ -652,6 +662,11 @@ export function prepareRun(state, mapping, direction = 'forward', { check = true
       if (errors.length) log.push({ level: 'warning', text: `${name}: run although it has ${errors.length === 1 ? 'an error' : `${errors.length} errors`} (${errors[0].text})` })
     }
     if (hasNot(toSide.atoms)) log.push({ level: 'note', text: `${name}: the negated part of the ${to} pattern is a condition; nothing is built for it` })
+    // an RDF node this rule builds, named as the OWL export names it
+    if (r.node && mint && (toSide.vars ?? []).some(v => v.id === r.node.v)) {
+      const { v, typeId, ys } = r.node
+      toSide.node = { v, ys, iri: (vals) => mint(typeId, vals) }
+    }
     rules.push({ id: r.id, name, fromSide, toSide })
   }
   return {

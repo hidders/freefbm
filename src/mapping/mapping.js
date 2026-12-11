@@ -657,6 +657,10 @@ export function loadMappings(raw, schemaIds, state = null) {
         source: rows(normPattern(r.source), m.sourceSchemaId), target: rows(normPattern(r.target), m.targetSchemaId),
         // A derived element's rule (Rmap's views): runs skip it.
         ...(r.derived ? { derived: true } : {}),
+        // The RDF node an entity type's rule builds, named as the OWL
+        // export names it (src/rdf/nodeIris.js): { v, typeId, ys }.
+        ...(r.node && typeof r.node.v === 'string' && typeof r.node.typeId === 'string' && Array.isArray(r.node.ys)
+          ? { node: { v: r.node.v, typeId: r.node.typeId, ys: r.node.ys.map(String) } } : {}),
       })),
       // Elements a same-model mapping carries unchanged (sameModel.js).
       ...(Array.isArray(m.unchanged) && m.unchanged.length ? { unchanged: m.unchanged.filter(p => Array.isArray(p) && p.length === 2).map(([a, b]) => [String(a), String(b)]) } : {}),
