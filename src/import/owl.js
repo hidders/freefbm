@@ -397,8 +397,11 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
   }
 
   // ── properties: binaries written as one property ──────────────────────────
+  // the inverse properties an ontology-bound schema names (ffbm:inverse):
+  // definitions of their fact type, not fact types of their own
+  const inverseProps = new Set(g.quads.filter(q => q.predicate.value === `${FFBM}inverse`).map(q => q.object.value))
   for (const p of [...g.subjects(TYPE, `${OWL}ObjectProperty`), ...g.subjects(TYPE, `${OWL}DatatypeProperty`)]) {
-    if (!inNs(p) || str(p, `${FFBM}roleNumber`) != null) continue
+    if (!inNs(p) || str(p, `${FFBM}roleNumber`) != null || inverseProps.has(p.value)) continue
     const id = idOf(p, 'f')
     const dom = otOfIri.get(g.value(p, `${RDFS}domain`)), rng = otOfIri.get(g.value(p, `${RDFS}range`))
     const subj = Number(str(p, `${FFBM}subjectRole`) ?? 1) - 1
@@ -746,6 +749,17 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
   const byPlace = (a, b) => (atOf.get(a.id) ?? Infinity) - (atOf.get(b.id) ?? Infinity)
   objectTypes.sort(byPlace)
   facts.sort(byPlace)
+  // an ontology-bound schema's own names, property directions and inverse
+  // properties (el.owl, stage 6a of owl-profile.tex)
+  for (const [iri, el] of [...otOfIri, ...factOfHome]) {
+    if (!el?.id || !(objectTypes.includes(el) || facts.includes(el))) continue
+    const own = {}
+    if (str(iri, `${FFBM}ownName`) === 'true') own[el.property ? 'property' : 'local'] = iri.replace(/^.*[#/]/, '')
+    const inv = g.object(iri, `${FFBM}inverse`)
+    if (inv?.termType === 'NamedNode') own.inverse = localOf(inv)
+    if (el.property && el.subjectRole === 1 && el.roles.every(r => otById.get(r.objectTypeId)?.kind === 'entity' || factById.get(r.objectTypeId)?.objectified)) own.subject = 1
+    if (Object.keys(own).length) el.owl = own
+  }
   for (const f of facts) { delete f.property; delete f.subjectRole; delete f.rolePropIris }
   const derived = derivationRules({ fromFormula, resolve, objectTypes, facts, subtypes, warn })
   for (const x of [...objectTypes, ...facts]) delete x._derivationText
@@ -769,11 +783,19 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
       if (n && n !== defaultNs) el.namespaceId = n.id
     }
   }
+  // an ontology-bound schema: the setting and where each constraint goes
+  let owlSettings = null
+  if (ontIri && str(ontIri, `${FFBM}ontologyBound`) === 'true') {
+    const placement = {}
+    for (const l of literals(ontIri, `${FFBM}owlOnly`)) placement[l.value] = 'owl'
+    for (const l of literals(ontIri, `${FFBM}shaclOnly`)) placement[l.value] = 'shacl'
+    owlSettings = { bound: true, ...(Object.keys(placement).length && { placement }) }
+  }
   const model = {
     version: 2,
     schema: {
       language: lang,
-      schemas: [{ id: 'schema_owl', name: name || 'Schema', profile: 'orm2', ...(defaultNs && { namespaceId: defaultNs.id }) }],
+      schemas: [{ id: 'schema_owl', name: name || 'Schema', profile: 'orm2', ...(defaultNs && { namespaceId: defaultNs.id }), ...(owlSettings && { owl: owlSettings }) }],
       ...(namespaces.length && { namespaces }),
       objectTypes, factTypes: facts, subtypes, externalConstraints: constraints,
       ...(groups.length && { groups }),

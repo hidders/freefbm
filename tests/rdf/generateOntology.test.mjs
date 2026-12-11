@@ -129,3 +129,47 @@ test('accounting over derived elements: the rules are kept, nothing lost', () =>
     assert.deepEqual(open, [], side)
   }
 })
+
+// An ontology-bound schema (stage 6a): own names, Room in Building written
+// from Building (containsRoom) with an inverse property, Person's name in
+// the shapes only and its uniqueness in OWL only. The rules and accounting
+// read what the export writes.
+function bound() {
+  const m = model()
+  m.schemas[0].owl = { bound: true, placement: { 'f_name:mand:0': 'shacl', 'f_name:uc:0': 'owl' } }
+  m.objectTypes.find(o => o.id === 'P').owl = { local: 'Human' }
+  const fin = m.facts.find(f => f.id === 'f_in')
+  fin.owl = { property: 'containsRoom', subject: 1, inverse: 'inBuilding' }
+  m.populations = { ...m.populations, B: ['MAL'], BC: ['MAL'], R: [['MAL', '151']], RN: ['151'] }
+  m.factPopulations = { ...m.factPopulations, f_bc: [['MAL', 'MAL']], f_in: [[['MAL', '151'], 'MAL']], f_rn: [[['MAL', '151'], '151']] }
+  const g = generateOntology({ ...m, mappings: [] }, 's', { schemaId: 'g', name: 'Test (RDF)' })
+  const st = {
+    ...m, mappings: [g.mapping],
+    schemas: [...m.schemas, g.schemaRecord], namespaces: [...m.namespaces, ...g.namespaces],
+    objectTypes: [...m.objectTypes, ...g.objectTypes], facts: [...m.facts, ...g.facts],
+    subtypes: [...m.subtypes, ...g.subtypes], constraints: [...m.constraints, ...g.constraints],
+    populations: { ...m.populations, ...g.populations }, factPopulations: { ...m.factPopulations, ...g.factPopulations },
+  }
+  return { g, st }
+}
+
+test('ontology-bound: own names and the inverse property have rules', () => {
+  const { g, st } = bound()
+  assert.ok(g.objectTypes.some(o => o.iri?.endsWith('#Human')))
+  const inv = g.facts.find(f => f.iri?.endsWith('#inBuilding'))
+  assert.ok(inv, 'the inverse property is a fact type of the RDF schema')
+  assert.ok(g.mapping.rules.some(r => /\(inverse\)$/.test(r.name)))
+  for (const r of g.mapping.rules) assert.deepEqual(checkRule(r, g.mapping, st).filter(m => m.level === 'error'), [], r.name)
+  const rt = roundTrip(st, g.mapping, 'forward')
+  assert.deepEqual(rt.compare.filter(c => c.lost || c.gained).map(c => c.name), [])
+  assert.equal(st.factPopulations[inv.id]?.length, 1)
+})
+
+test('ontology-bound: accounting, nothing lost', () => {
+  const { g, st } = bound()
+  const r = accountMapping(st, g.mapping)
+  for (const side of ['source', 'target']) {
+    const open = r.sides[side].filter(x => x.status === 'lost' || x.status === 'unknown').map(x => `${x.key} ${x.status}: ${x.reason}`)
+    assert.deepEqual(open, [], side)
+  }
+})

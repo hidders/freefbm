@@ -1125,6 +1125,22 @@ switch) shows prefixed names and alignment badges on the shapes.
 Items 1, 3, 5 and 7 are Generate's choices made visible; 2, 4 and 8 add
 meaning; 6 is small.
 
+\paragraph{Stage 6a (done): the setting, names and placement.} The setting
+is \code{schema.owl.bound} (Schema settings, \emph{Designed as an
+ontology}). Item~1: each element may give its local name, a binary between
+entity types its subject, and an object property its inverse, declared with
+\iri{owl:inverseOf}; names chosen so are minted first and marked
+\iri{ffbm:ownName}, the inverse \iri{ffbm:inverse} on its property, so the
+import reads them back. Item~4: \code{schema.owl.placement} maps a
+constraint's key to OWL or SHACL. SHACL only leaves its axioms out; OWL only
+deactivates its shapes (\iri{sh:deactivated}), so a SHACL processor does not
+check it and an import still reads it, but only when an OWL axiom says it:
+otherwise its shape stays and the export's report says so. Generate
+ontology's mapping gets a rule per inverse property, and accounting reads
+the RDF schema the files give: since that schema reads every axiom as a
+constraint (the closed reading), an OWL-only constraint is still kept by
+the RDF schema, and a SHACL-only one by its shape.
+
 % ════════════════════════════════════════════════════════════════════════════
 \section{Example}
 \label{sec:example}
@@ -1214,8 +1230,9 @@ Each stage is one or two PRs and leaves FreeFBM working.
     files, \texttt{rdf-generate-check}); accounting decides it (stage 5b, done);
     derived elements have rules, read materialised (stage 5c, done).
   \item \emph{Ontology-bound schemas.} The setting and the features of
-    Section~\ref{sec:ontomode}, as Generate's defaults; alignment checked
-    against imported ontologies last.
+    Section~\ref{sec:ontomode}, as Generate's defaults: the setting, names
+    and IRIs, and OWL or SHACL per constraint (stage 6a, done); reuse and
+    alignment (6b), checked against imported ontologies last.
 \end{enumerate}
 SHACL first or OWL first? The profile and the diagram take both from the
 start, since the parsers exist and a class box shows both. Stage~3 is

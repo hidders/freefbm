@@ -46,6 +46,7 @@ import { pluralise as spanishPlural } from '../verbalisation/languages/spanish.j
 import { pluralise as polishPlural, declineNominalHead as polishNominalHead } from '../verbalisation/languages/polish.js'
 import { pluralise as germanPlural, declineNominalHead as germanNominalHead, defaultForm as germanForm } from '../verbalisation/languages/german.js'
 import { DIAGRAM_BACKGROUNDS } from '../diagram/diagramBackground.js'
+import { OntologySchemaSetting, OntologyNamesSection, PlacementRow } from './OntologyInspector.jsx'
 
 // ── Validation error components ───────────────────────────────────────────────
 
@@ -1400,6 +1401,7 @@ function ObjectTypeInspector({ ot }) {
         </Row>
       </Section>
 
+      <OntologyNamesSection el={ot} kind="type"/>
       <DocumentationSection el={ot} onChange={patch => store.updateObjectType(ot.id, patch)}/>
       <PropertiesSection el={ot} kind={ot.kind} onChange={patch => store.updateObjectType(ot.id, patch)}/>
       <GroupMembershipSection id={ot.id}/>
@@ -1791,6 +1793,7 @@ function RoleInspector({ fact, roleIndex, mandatorySelected = false }) {
         onNavigateValueRange={() => store.selectValueRange({ factId: fact.id, roleIndex })}
         onNavigateCardinalityRange={() => store.selectCardinalityRange({ factId: fact.id, roleIndex })}
       />
+      {role.mandatory && <PlacementRow schemaId={fact.schemaId} entryKey={`${fact.id}:mand:${roleIndex}`}/>}
       <PropertiesSection el={role} kind="role" onChange={patch => store.updateRole(fact.id, roleIndex, patch)}/>
       <GroupMembershipSection id={role.id}/>
       {mandatorySelected && role.mandatoryId && <GroupMembershipSection id={role.mandatoryId} title="Groups of the mandatory constraint"/>}
@@ -2045,6 +2048,7 @@ function UniquenessBarInspector({ fact, uIndex }) {
             onChange={v => store.setUniquenessDeontic(fact.id, u, v)}/>
         </Row>
       )}
+      {!isImplicit && <PlacementRow schemaId={fact.schemaId} entryKey={`${fact.id}:uc:${u.join(',')}`}/>}
       {!isImplicit && <GroupMembershipSection id={uc.id}/>}
       {!isImplicit && (
         <div style={{ marginTop: 8 }}>
@@ -2202,6 +2206,7 @@ function InternalFrequencyInspector({ fact, ifItem }) {
           moved={store.frequencyLabelMoved(fact.id, ifItem.id)}
           onDefault={() => store.resetFrequencyLabel(fact.id, ifItem.id)}/>
       )}
+      {!isImplicit && <PlacementRow schemaId={fact.schemaId} entryKey={`${fact.id}:freq:${ifItem.id}`}/>}
       {!isImplicit && <GroupMembershipSection id={ifItem.id}/>}
       {!isImplicit && (
         <div style={{ marginTop: 8 }}>
@@ -3404,6 +3409,7 @@ function FactInspector({ fact }) {
       <FactPresentationSubsection fact={fact} store={store} />
       <FactConstraintsSubsection fact={fact} store={store} />
 
+      <OntologyNamesSection el={fact} kind="fact"/>
       <DocumentationSection el={fact} onChange={patch => store.updateFact(fact.id, patch)}/>
       <PropertiesSection el={fact} kind="fact" onChange={patch => store.updateFact(fact.id, patch)}/>
       <GroupMembershipSection id={fact.id}/>
@@ -4731,6 +4737,7 @@ function ExternalConstraintInspector({ c }) {
         )
       })()}
 
+      <PlacementRow schemaId={c.schemaId} entryKey={c.id}/>
       <DocumentationSection el={c} onChange={patch => store.updateConstraint(c.id, patch)}/>
       <PropertiesSection el={c} kind="constraint" onChange={patch => store.updateConstraint(c.id, patch)}/>
       <GroupMembershipSection id={c.id}/>
@@ -5183,6 +5190,8 @@ export default function Inspector() {
               Target platform for value type datatype assignments
             </div>
           </div>
+
+          <OntologySchemaSetting schemaId={activeSchemaIdOf(store)}/>
 
           <PropertyDefinitionsEditor/>
 
