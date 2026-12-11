@@ -277,6 +277,22 @@ export function NewSchemaMenu({ variant = 'strip' }) {
               Derived table in {sc.name}…
             </div>
           ))}
+          {ormSchemas.map(sc => (
+            <div key={`ontology-${sc.id}`}
+              className="generate-ontology-item"
+              onClick={() => { setOpen(false); useOrmStore.getState().generateOntologyFromOrm(sc.id) }}
+              title="An RDF schema of the classes, properties, axioms and shapes that the OWL export writes, with the mapping to it"
+              style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', borderRadius: 4, fontSize: 12, cursor: 'pointer', color: 'var(--ink-1)' }}
+              onMouseEnter={e => { e.currentTarget.style.background = 'var(--bg-hover)' }}
+              onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}
+            >
+              <span style={{
+                fontSize: 9, fontWeight: 700, color: '#fff', background: PROFILE_LABELS.rdf.color,
+                borderRadius: 8, padding: '1px 5px', lineHeight: '12px',
+              }}>{PROFILE_LABELS.rdf.tag}</span>
+              Ontology generated from {sc.name}
+            </div>
+          ))}
           {[...relSchemas, ...ormSchemas].map(sc => (
             <div key={`transform-${sc.id}`}
               className="transform-schema-item"

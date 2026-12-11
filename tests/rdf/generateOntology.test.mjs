@@ -1,0 +1,79 @@
+// Generate ontology, stage 5 (src/rdf/generateOntology.js): an ORM2 schema
+// written as the RDF schema its export reads as, with a mapping from it whose
+// rules check and give the population back.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { generateOntology } from '../../src/rdf/generateOntology.js'
+import { checkRule } from '../../src/mapping/mapping.js'
+import { roundTrip } from '../../src/mapping/runMapping.js'
+
+const ot = (id, name, kind = 'entity', extra = {}) => ({ id, name, kind, schemaId: 's', ...extra })
+let n = 0
+const role = (objectTypeId, extra = {}) => ({ id: `r${n++}`, objectTypeId, ...extra })
+const text = { profileId: 'abstract', datatypeId: 'text' }
+
+// Person(.nr) has Name, smokes, works for Company (.name) in Year;
+// Student a subtype of Person; Room (Building, RoomNr) with a composite identifier
+function model() {
+  const objectTypes = [
+    ot('P', 'Person'), ot('Nr', 'PersonNr', 'value', { datatypeAssignment: { profileId: 'abstract', datatypeId: 'integer' } }),
+    ot('N', 'PersonName', 'value', { datatypeAssignment: text }),
+    ot('St', 'Student'),
+    ot('C', 'Company'), ot('CN', 'CompanyName', 'value', { datatypeAssignment: text }), ot('Y', 'Year', 'value', { datatypeAssignment: text }),
+    ot('B', 'Building'), ot('BC', 'BuildingCode', 'value', { datatypeAssignment: text }),
+    ot('R', 'Room'), ot('RN', 'RoomNr', 'value', { datatypeAssignment: text }),
+  ]
+  const fact = (id, roles, readingParts, uniqueness, extra = {}) => ({ id, schemaId: 's', arity: roles.length, roles, readingParts, uniqueness, ...extra })
+  const facts = [
+    fact('f_nr', [role('P'), role('Nr')], ['', 'has', ''], [{ id: 'u1', roles: [1] }], { preferredUniqueness: [[1]] }),
+    fact('f_name', [role('P', { mandatory: true }), role('N')], ['', 'has', ''], [{ id: 'u2', roles: [0] }]),
+    fact('f_smokes', [role('P')], ['', 'smokes'], []),
+    fact('f_works', [role('P'), role('C'), role('Y')], ['', 'works for', 'in', ''], [{ id: 'u6', roles: [0, 2] }]),
+    fact('f_cname', [role('C'), role('CN')], ['', 'has', ''], [{ id: 'u7', roles: [1] }, { id: 'u8', roles: [0] }], { preferredUniqueness: [[1]] }),
+    fact('f_bc', [role('B'), role('BC')], ['', 'has', ''], [{ id: 'u9', roles: [1] }, { id: 'u10', roles: [0] }], { preferredUniqueness: [[1]] }),
+    fact('f_in', [role('R', { mandatory: true }), role('B')], ['', 'is in', ''], [{ id: 'u11', roles: [0] }]),
+    fact('f_rn', [role('R', { mandatory: true }), role('RN')], ['', 'has', ''], [{ id: 'u12', roles: [0] }]),
+  ]
+  const subtypes = [{ id: 'st', schemaId: 's', subId: 'St', superId: 'P', inheritsPreferredIdentifier: true }]
+  const constraints = [{ id: 'roomId', schemaId: 's', constraintType: 'uniqueness', isPreferredIdentifier: true, targetObjectTypeId: 'R',
+    sequences: [[{ kind: 'role', factId: 'f_in', roleIndex: 1 }, { kind: 'role', factId: 'f_rn', roleIndex: 1 }]] }]
+  return {
+    schemas: [{ id: 's', name: 'Test', profile: 'orm2' }], namespaces: [],
+    objectTypes, facts, subtypes, constraints, diagrams: [],
+    populations: { P: [1, 2], Nr: [1, 2], N: ['Ann', 'Bob'] },
+    factPopulations: { f_name: [[1, 'Ann'], [2, 'Bob']], f_smokes: [[2]] },
+  }
+}
+
+
+function generated() {
+  const m = { ...model(), mappings: [] }
+  const g = generateOntology(m, 's', { schemaId: 'g', name: 'Test (RDF)' })
+  const st = {
+    ...m,
+    schemas: [...m.schemas, g.schemaRecord],
+    namespaces: [...m.namespaces, ...g.namespaces],
+    objectTypes: [...m.objectTypes, ...g.objectTypes], facts: [...m.facts, ...g.facts],
+    subtypes: [...m.subtypes, ...g.subtypes], constraints: [...m.constraints, ...g.constraints],
+    populations: { ...m.populations, ...g.populations }, factPopulations: { ...m.factPopulations, ...g.factPopulations },
+    mappings: [g.mapping],
+  }
+  return { g, st }
+}
+
+test('the RDF schema keeps the files the export writes', () => {
+  const { g } = generated()
+  assert.equal(g.schemaRecord.profile, 'rdf')
+  assert.equal(g.schemaRecord.ffbmSource.ontology, g.files.ttl)
+  assert.ok(g.objectTypes.some(o => o.iri?.endsWith('#Person')))
+  assert.ok(g.diagram.occurrences.length >= 6)
+})
+
+test('the mapping runs ORM2 to RDF and back without loss', () => {
+  const { g, st } = generated()
+  assert.equal(g.mapping.sourceSchemaId, 's')
+  assert.equal(g.mapping.targetSchemaId, 'g')
+  for (const r of g.mapping.rules) assert.deepEqual(checkRule(r, g.mapping, st).filter(m => m.level === 'error'), [], r.name)
+  const rt = roundTrip(st, g.mapping, 'forward')
+  assert.deepEqual(rt.compare.filter(c => c.lost || c.gained), [])
+})

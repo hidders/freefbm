@@ -9,7 +9,7 @@ import { activeSchemaIdOf } from '../store/storeHelpers'
 
 export const SCHEMA_ACTIONS = [
   'schema:newOrm2', 'schema:newRelational',
-  'schema:generateTables', 'schema:guessOrm', 'schema:deriveOrm', 'schema:transform', 'schema:refactor', 'schema:derivedTable',
+  'schema:generateTables', 'schema:generateOntology', 'schema:guessOrm', 'schema:deriveOrm', 'schema:transform', 'schema:refactor', 'schema:derivedTable',
   'schema:delete',
 ]
 
@@ -26,6 +26,7 @@ export function schemaMenuState(state) {
     'schema:newOrm2': true,
     'schema:newRelational': true,
     'schema:generateTables': !!sc && !relational && !rdf,
+    'schema:generateOntology': !!sc && !relational && !rdf,
     'schema:guessOrm': !!sc && relational,
     'schema:deriveOrm': !!sc && rdf,
     'schema:transform': !!sc && !rdf,
@@ -46,6 +47,7 @@ export function runSchemaAction(action) {
     case 'schema:newOrm2':        return st.addSchema('Schema', 'orm2')
     case 'schema:newRelational':  return st.addSchema('Relational', 'relational')
     case 'schema:generateTables': return useOrmStore.setState({ generateRelationalDialog: { ormSchemaId: id } })
+    case 'schema:generateOntology': return st.generateOntologyFromOrm(id)
     case 'schema:guessOrm':       return useOrmStore.setState({ guessOrmDialog: { relSchemaId: id } })
     case 'schema:deriveOrm':      return useOrmStore.setState({ deriveOrmDialog: { rdfSchemaId: id } })
     case 'schema:transform':      return useOrmStore.setState({ transformDialog: { schemaId: id } })

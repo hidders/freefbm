@@ -28,6 +28,7 @@ import { ownPattern, elsOf, sideToTree, keyLeaves, schemeParts, snake } from '..
 import { uid, mkDiagram, mkOcc } from '../store/storeHelpers.js'
 
 const TMP = '__ffbm_derive__'
+const fully = (x) => x.derivation === 'derived'
 
 // The FreeFBM source an RDF schema keeps, or null.
 export const annotatedSourceOf = (state, rdfSchemaId) => state.schemas?.find(s => s.id === rdfSchemaId)?.ffbmSource ?? null
@@ -126,11 +127,49 @@ export function deriveAnnotated(state, rdfSchemaId, { schemaId, name = 'Schema',
     subtypes: [...state.subtypes, ...subtypes], constraints: [...state.constraints, ...constraints],
   }
 
+  const { rules, skipped } = exportRules(st, schemaId, rdfSchemaId, { name, base })
+  const mapping = { ...mkMapping(mappingName ?? 'Mapping', rdfSchemaId, schemaId), rules }
+
+  // ── one diagram of everything (the store lays it out) ────────────────────
+  const diagram = mkDiagram('Main', schemaId)
+  let i = 0
+  const occOf = new Map()
+  for (const el of [...objectTypes, ...facts.filter(f => !f._implicit)]) {
+    const o = mkOcc(el.id, 120 + (i % 8) * 220, 100 + Math.floor(i / 8) * 140)
+    i++
+    diagram.occurrences.push(o)
+    occOf.set(el.id, o)
+  }
+  const drawn = subtypes.filter(s => occOf.has(s.subId) && occOf.has(s.superId))
+  diagram.subtypeOccurrences = drawn.map(s => s.id)
+  diagram.subtypeEndpointOccs = Object.fromEntries(drawn.map(s => [s.id, [{ subOccId: occOf.get(s.subId).id, superOccId: occOf.get(s.superId).id }]]))
+  diagram.constraintOccurrences = constraints.map(c => ({ id: `cocc_${uid()}`, schemaConstraintId: c.id, x: 0, y: 0, roleOccurrenceRefs: {}, queryOccurrenceRefs: {} }))
+
+  note(`Read as FreeFBM wrote it: ${rdfSchema?.name ?? 'the RDF schema'} came from FreeFBM's own files, so the ORM2 schema is the one their ffbm: annotations describe.`)
+  if (skipped.length) warn(`No mapping rule for ${skipped.length} element${skipped.length === 1 ? '' : 's'}: ${skipped.slice(0, 8).join('; ')}${skipped.length > 8 ? '; …' : ''}`)
+  const stats = {
+    entityTypes: objectTypes.filter(o => o.kind === 'entity').length, valueTypes: objectTypes.filter(o => o.kind === 'value').length,
+    factTypes: facts.filter(f => !f._implicit).length, subtypes: subtypes.length, constraints: constraints.length,
+    rules: rules.length, keys: 0, annotated: true,
+    derived: [...objectTypes, ...facts].filter(fully).length,
+    semiDerived: [...objectTypes, ...facts].filter(x => x.derivation === 'semiDerived').length,
+  }
+  return { namespaceId: defaultNs, objectTypes, facts, subtypes, constraints, namespaces: newNamespaces, groups, propertyDefinitions, diagram, mapping, log, stats }
+}
+
+// The rules between an ORM2 schema and the RDF schema its export reads as
+// (the export's naming read backwards: exportOwl's graphContext), per entity
+// type and per fact type that identifies nothing: source the element's
+// encoding over the RDF schema's classes and properties, target its own
+// pattern (as a same-model mapping writes it). Derive uses them as they are
+// (RDF → ORM2), Generate ontology the other way round (generateOntology.js).
+// { rules, skipped }
+export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {}) {
   // ── how the export writes each element ───────────────────────────────────
   const gc = exportOwl(st, { schemaId, name, ...(base && { base }) }).graphContext
   const full = (t) => (t ? gc.expandIri(t) ?? t : null)
-  const rdfOts = state.objectTypes.filter(o => o.schemaId === rdfSchemaId)
-  const rdfFacts = state.facts.filter(f => f.schemaId === rdfSchemaId)
+  const rdfOts = st.objectTypes.filter(o => o.schemaId === rdfSchemaId)
+  const rdfFacts = st.facts.filter(f => f.schemaId === rdfSchemaId)
   const classByIri = new Map(rdfOts.filter(o => o.iri).map(o => [o.iri, o]))
   const propByIri = new Map(rdfFacts.filter(f => f.iri).map(f => [f.iri, f]))
   class Missing extends Error {}
@@ -187,7 +226,6 @@ export function deriveAnnotated(state, rdfSchemaId, { schemaId, name = 'Schema',
   const ctx = sideContext(st, schemaId), els = elsOf(ctx)
   const ident = new Set()
   for (const o of ctx.objectTypes) for (const p of schemeParts(o.id, ctx, els) ?? []) ident.add(p.factId)
-  const fully = (x) => x.derivation === 'derived'
   const items = [
     ...ctx.objectTypes.filter(o => o.kind === 'entity' && !fully(o)).map(o => ({ el: o, kind: 'type', label: o.name })),
     ...ctx.facts.filter(f => !f._implicit && !ident.has(f.id) && !fully(f)).map(f => ({ el: f, kind: 'fact', label: readingName(f, ctx) })),
@@ -212,31 +250,5 @@ export function deriveAnnotated(state, rdfSchemaId, { schemaId, name = 'Schema',
       skipped.push(`${it.label} (${err instanceof Missing ? err.message : err?.message ?? err})`)
     }
   }
-  const mapping = { ...mkMapping(mappingName ?? 'Mapping', rdfSchemaId, schemaId), rules }
-
-  // ── one diagram of everything (the store lays it out) ────────────────────
-  const diagram = mkDiagram('Main', schemaId)
-  let i = 0
-  const occOf = new Map()
-  for (const el of [...objectTypes, ...facts.filter(f => !f._implicit)]) {
-    const o = mkOcc(el.id, 120 + (i % 8) * 220, 100 + Math.floor(i / 8) * 140)
-    i++
-    diagram.occurrences.push(o)
-    occOf.set(el.id, o)
-  }
-  const drawn = subtypes.filter(s => occOf.has(s.subId) && occOf.has(s.superId))
-  diagram.subtypeOccurrences = drawn.map(s => s.id)
-  diagram.subtypeEndpointOccs = Object.fromEntries(drawn.map(s => [s.id, [{ subOccId: occOf.get(s.subId).id, superOccId: occOf.get(s.superId).id }]]))
-  diagram.constraintOccurrences = constraints.map(c => ({ id: `cocc_${uid()}`, schemaConstraintId: c.id, x: 0, y: 0, roleOccurrenceRefs: {}, queryOccurrenceRefs: {} }))
-
-  note(`Read as FreeFBM wrote it: ${rdfSchema?.name ?? 'the RDF schema'} came from FreeFBM's own files, so the ORM2 schema is the one their ffbm: annotations describe.`)
-  if (skipped.length) warn(`No mapping rule for ${skipped.length} element${skipped.length === 1 ? '' : 's'}: ${skipped.slice(0, 8).join('; ')}${skipped.length > 8 ? '; …' : ''}`)
-  const stats = {
-    entityTypes: objectTypes.filter(o => o.kind === 'entity').length, valueTypes: objectTypes.filter(o => o.kind === 'value').length,
-    factTypes: facts.filter(f => !f._implicit).length, subtypes: subtypes.length, constraints: constraints.length,
-    rules: rules.length, keys: 0, annotated: true,
-    derived: [...objectTypes, ...facts].filter(fully).length,
-    semiDerived: [...objectTypes, ...facts].filter(x => x.derivation === 'semiDerived').length,
-  }
-  return { namespaceId: defaultNs, objectTypes, facts, subtypes, constraints, namespaces: newNamespaces, groups, propertyDefinitions, diagram, mapping, log, stats }
+  return { rules, skipped }
 }
