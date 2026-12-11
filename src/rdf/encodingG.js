@@ -156,12 +156,18 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
     for (const d of gr.subjects(TYPE, `${RDFS}Datatype`)) if (named(d) && !builtin(d.value)) datatypes.add(d.value)
   }
   const annProps = new Set(g.subjects(TYPE, `${OWL}AnnotationProperty`).filter(named).map(t => t.value))
+  // a super-property of an annotation property that nothing declares is one too
+  for (let more = true; more;) {
+    more = false
+    for (const q of g.quads) if (q.predicate.value === `${RDFS}subPropertyOf` && annProps.has(q.subject.value) && named(q.object) && !annProps.has(q.object.value)
+      && !objProps.has(q.object.value) && !dataProps.has(q.object.value)) { annProps.add(q.object.value); more = true }
+  }
   // properties that axioms use without declaring them (another ontology's):
   // a data property when a data range is said of their values, else an object
   // property
   {
     const used = new Map()   // IRI → 'data' | 'object'
-    const use = (t, kind = 'object') => { if (named(t) && !builtin(t.value) && !objProps.has(t.value) && !dataProps.has(t.value)) used.set(t.value, used.get(t.value) === 'data' ? 'data' : kind) }
+    const use = (t, kind = 'object') => { if (named(t) && !builtin(t.value) && !annProps.has(t.value) && !objProps.has(t.value) && !dataProps.has(t.value)) used.set(t.value, used.get(t.value) === 'data' ? 'data' : kind) }
     const isData = (gr, t) => !!t && (named(t) ? (t.value.startsWith(XSD) || t.value === LITERAL || datatypes.has(t.value)) : !!(gr.object(t, `${OWL}onDatatype`) || gr.object(t, `${OWL}withRestrictions`) || gr.list(gr.object(t, `${OWL}oneOf`) ?? { value: `${RDF}nil` })[0]?.termType === 'Literal'))
     const pe = (gr, t) => (t?.termType === 'BlankNode' && gr.object(t, `${OWL}inverseOf`)) || t
     for (const gr of graphs) for (const q of gr.quads) {
@@ -199,7 +205,10 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
   // classes in class expressions' lists (unions, intersections)
   for (const gr of graphs) for (const q of gr.quads) if (q.predicate.value === `${OWL}unionOf` || q.predicate.value === `${OWL}intersectionOf`) for (const m of gr.list(q.object)) if (named(m) && !m.value.startsWith(XSD) && m.value !== LITERAL && !datatypes.has(m.value)) addClass(m)
   // properties used by individuals only
-  const typed = new Set(stated.filter(q => q.predicate.value === TYPE).map(q => keyOf(q.subject)))
+  // (individuals: nodes with a type of their own; a class, a property or the
+  // ontology described by an annotation the ontology does not declare is not
+  // one: such a property is an annotation, left out as declared ones are)
+  const typed = new Set(stated.filter(q => q.predicate.value === TYPE && (!builtin(q.object.value) || q.object.value === `${OWL}NamedIndividual`)).map(q => keyOf(q.subject)))
   for (const q of stated) {
     const p = q.predicate.value
     if (builtin(p) || annProps.has(p) || isProp(p) || classSet.has(p)) continue

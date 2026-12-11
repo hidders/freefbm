@@ -842,6 +842,51 @@ diagram with a class side is laid out at once, since its classes have no
 ORM2 positions to start from. In the logical view (Advanced mode) the
 side is drawn in ORM2 again.
 
+\paragraph{Derive, the rest (stage 4a).} Derive now reads what the old
+one-step import read, from the RDF schema's constraints
+(\texttt{src/rdf/deriveRules.js}, \code{readDeriveAxioms}), each with a
+choice in the dialog where there is one:
+\begin{itemize}
+  \item \emph{Equivalent classes} are one entity type; \emph{subtype
+    links} are the stated ones plus those axioms give (the members of a
+    union that defines a class, the named conjuncts of a definition, the
+    domain of the restriction that defines a class without one), the
+    hierarchy then transitively reduced.
+  \item A \emph{union} domain or range ($p$'s subjects are $A$ or $B$,
+    said of every subject, not of a class) is a new entity type
+    $A\mathrm{Or}B$ with $A$ and $B$ below it, itself below their least
+    common superclass; an end nothing gives a class takes the least common
+    class of the individuals that play it.
+  \item An \emph{inverse or equivalent pair} of properties is one fact
+    type with a reading each way (choice: two fact types, the axiom a
+    constraint); super-properties and merged pairs share their players.
+  \item A \emph{definition} $C \equiv \varphi$ of a class below another
+    (or below Thing) is a fully derived subtype with rule $\varphi$;
+    \emph{sub-properties}, \emph{transitivity} and \emph{property chains}
+    make their property semi-derived, the rule the disjunction of what
+    gives it (choice per axiom: rule or constraint; a definition that
+    reads itself, through others or not, stays a constraint). The rules
+    are the RDF formulas renamed into the ORM2 schema
+    (\code{toOrmRule}), since the mapping is one to one there; the mapping
+    has no rule for a derived class.
+  \item A class with a key of two or more functional, mandatory
+    properties of its own and nothing else is a \emph{fact type} of that
+    many roles, ``Room has booking with Course'' (choice: entity type).
+  \item A leaf class with one superclass and no properties may be a
+    \emph{unary} of its superclass, ``Person is tutor'' (off by default).
+\end{itemize}
+\texttt{scripts/rdf-derive-compare.mjs} runs both on a file and compares
+the counts, names, new validation problems and mapping rule errors. On
+the test set Derive gives the old import's entity types, subtype links
+and fact types (Pizza, Koala, People, PROV-O, SOSA, BFO, Wine, FHKB, the
+fixtures), with no new problems and no rule errors; the differences left
+are names (a data property's reading is ``has'' where its label only
+names the value; classes keep their local name, not their label),
+properties of other vocabularies that the RDF schema keeps (SSN, DCAT),
+and shapes-only files, where the RDF import reads fewer classes than the
+old one (SHACL-SHACL, DASH). The \code{ffbm:} annotations as defaults, and
+removing the one-step import, are stage 4b.
+
 \subsection{Constraints: carried, not translated by hand}
 \label{sec:accounting}
 
@@ -1041,7 +1086,8 @@ Each stage is one or two PRs and leaves FreeFBM working.
     SHACL application profiles (DCAT-AP, Core Person) and simple
     ontologies.
   \item \emph{Derive, the rest.} Reified classes, unaries, inverse pairs,
-    \emph{Thing} and union supertypes, derived elements, the \code{ffbm:} annotations as defaults; then
+    \emph{Thing} and union supertypes, derived elements (stage 4a, done);
+    the \code{ffbm:} annotations as defaults (stage 4b); then
     the one-step import is removed, after Derive with its defaults is
     compared on the test set (\texttt{owl-import-tests/}) with today's
     output, which it should reproduce.

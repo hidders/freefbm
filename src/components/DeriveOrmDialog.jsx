@@ -21,8 +21,16 @@ export default function DeriveOrmDialog() {
 function Dialog({ rdfSchemaId }) {
   const close = () => useOrmStore.setState({ deriveOrmDialog: null })
   const schema = useOrmStore(s => s.schemas.find(x => x.id === rdfSchemaId))
-  const an = useMemo(() => analyseRdf(useOrmStore.getState(), rdfSchemaId), [rdfSchemaId])
-  const [ident, setIdent] = useState(() => Object.fromEntries(an.classes.filter(c => c.root).map(c => [c.id, c.ident])))
+  // choices that change the analysis (stage 4: inverse pairs, reified
+  // classes, unaries, axioms as rules or constraints)
+  const [merge, setMerge] = useState({})
+  const [reify, setReify] = useState({})
+  const [unaries, setUnaries] = useState({})
+  const [asConstraints, setAsConstraints] = useState({})
+  const opts = { merge, reify, unaries, asConstraints }
+  const an = useMemo(() => analyseRdf(useOrmStore.getState(), rdfSchemaId, opts), [rdfSchemaId, merge, reify, unaries, asConstraints])
+  const [identSet, setIdent] = useState({})
+  const ident = { ...Object.fromEntries(an.classes.filter(c => c.root).map(c => [c.id, c.ident])), ...identSet }
   const nConstraints = useOrmStore(s => s.constraints.filter(c => c.schemaId === rdfSchemaId).length)
   // (carrying runs accounting per axiom: minutes past a few hundred, so off by default there)
   const [carry, setCarry] = useState(() => nConstraints <= CARRY_BY_DEFAULT)
@@ -35,7 +43,7 @@ function Dialog({ rdfSchemaId }) {
     // (let the dialog show that it is working before the derivation blocks)
     setTimeout(() => {
       try {
-        useOrmStore.getState().deriveOrmFromRdf(rdfSchemaId, { ident, assertions: carry, diagrams: keepDiagrams, layout: layoutOrmDiagram })
+        useOrmStore.getState().deriveOrmFromRdf(rdfSchemaId, { ident, ...opts, assertions: carry, diagrams: keepDiagrams, layout: layoutOrmDiagram })
       } finally { close() }
     }, 30)
   }
@@ -104,6 +112,51 @@ function Dialog({ rdfSchemaId }) {
               </tbody>
             </table>
           </>}
+          {an.pairs.length > 0 && (
+            <Section title="Inverse and equivalent properties" n={an.pairs.length}
+              hint="A property and its inverse (or an equivalent property) are read as one fact type with a reading each way, or as two fact types with the axiom kept as a constraint."
+              all={[() => setMerge({}), () => setMerge(Object.fromEntries(an.pairs.map(p => [p.key, false])))]} allLabels={['One fact type each', 'Two fact types each']}>
+              {an.pairs.map(p => (
+                <Row key={p.key} label={p.text}>
+                  <Choice value={p.merge} onChange={v => setMerge(m => ({ ...m, [p.key]: v }))} labels={['One fact type', 'Two']} />
+                </Row>
+              ))}
+            </Section>
+          )}
+          {an.reifiable.length > 0 && (
+            <Section title="Classes read as fact types" n={an.reifiable.length}
+              hint="A class with a key of two or more functional, mandatory properties of its own and nothing else is a reified relationship: it can be read as a fact type with a role per key property.">
+              {an.reifiable.map(r => (
+                <Row key={r.id} label={`${r.name} (key ${r.key.label})`}>
+                  <Choice value={r.on} onChange={v => setReify(m => ({ ...m, [r.id]: v }))} labels={['Fact type', 'Entity type']} />
+                </Row>
+              ))}
+            </Section>
+          )}
+          {an.rules.length > 0 && (
+            <Section title="Axioms as rules or constraints" n={an.rules.length}
+              hint="An axiom that defines a class or a property can derive it (a derived subtype, a semi-derived fact type) or stay a constraint on stored elements."
+              all={[() => setAsConstraints({}), () => setAsConstraints(Object.fromEntries(an.rules.map(r => [r.key, true])))]} allLabels={['All rules', 'All constraints']}>
+              {an.rules.map(r => (
+                <Row key={r.key} label={r.text} title={r.why.join('; ')}>
+                  {r.ok
+                    ? <Choice value={r.rule} onChange={v => setAsConstraints(m => ({ ...m, [r.key]: !v }))} labels={['Rule', 'Constraint']} />
+                    : <span style={{ color: 'var(--ink-3)' }} title={r.why.join('; ')}>Constraint ({r.why[0]})</span>}
+                </Row>
+              ))}
+            </Section>
+          )}
+          {an.unaries.length > 0 && (
+            <Section title="Classes read as unary fact types" n={an.unaries.length}
+              hint="A leaf class with one superclass and no properties of its own can be a subtype or a unary fact type of its superclass (Student or Person is a student)."
+              all={[() => setUnaries(Object.fromEntries(an.unaries.map(u => [u.id, true]))), () => setUnaries({})]} allLabels={['All unaries', 'All subtypes']}>
+              {an.unaries.map(u => (
+                <Row key={u.id} label={`${u.name} (below ${an.nameOf(u.super)})`}>
+                  <Choice value={!u.on} onChange={v => setUnaries(m => ({ ...m, [u.id]: !v }))} labels={['Subtype', 'Unary']} />
+                </Row>
+              ))}
+            </Section>
+          )}
           <div style={{ fontWeight: 600, color: 'var(--ink-1)', margin: '10px 0 4px' }}>Classes</div>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <tbody>
@@ -136,6 +189,45 @@ function Dialog({ rdfSchemaId }) {
         </div>
       </div>
     </div>
+  )
+}
+
+// a folding section of choices, open when it is short
+function Section({ title, n, hint, all, allLabels, children }) {
+  return (
+    <details open={n <= 8} style={{ margin: '8px 0' }}>
+      <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--ink-1)' }}>
+        {title} <span style={{ fontWeight: 400, color: 'var(--ink-3)' }}>({n})</span>
+      </summary>
+      <div style={{ color: 'var(--ink-2)', margin: '4px 0 6px', lineHeight: 1.45 }}>{hint}</div>
+      {all && (
+        <div style={{ display: 'flex', gap: 6, marginBottom: 4 }}>
+          {all.map((f, i) => <button key={i} className="ui-btn" onClick={f} style={{ fontSize: 11 }}>{allLabels[i]}</button>)}
+        </div>
+      )}
+      <table style={{ width: '100%', borderCollapse: 'collapse' }}><tbody>{children}</tbody></table>
+    </details>
+  )
+}
+
+function Row({ label, title, children }) {
+  return (
+    <tr style={{ borderTop: '1px solid var(--border-soft)' }} title={title}>
+      <td style={{ padding: '3px 6px 3px 0', color: 'var(--ink-1)' }}>{label}</td>
+      <td style={{ padding: '3px 0', textAlign: 'right', whiteSpace: 'nowrap' }}>{children}</td>
+    </tr>
+  )
+}
+
+// a two-way segmented control: true is the first label
+function Choice({ value, onChange, labels }) {
+  return (
+    <span style={{ display: 'inline-flex' }}>
+      {[true, false].map((v, i) => (
+        <button key={i} className="ui-btn" aria-pressed={value === v} onClick={() => onChange(v)}
+          style={{ fontSize: 11, borderRadius: i ? '0 4px 4px 0' : '4px 0 0 4px', marginLeft: i ? -1 : 0 }}>{labels[i]}</button>
+      ))}
+    </span>
   )
 }
 
