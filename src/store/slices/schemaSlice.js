@@ -203,6 +203,17 @@ export const createSchemaSlice = (set, get) => ({
           next.placement = o
         }
         if (!next.bound) delete next.bound
+        // the data namespace and the ontology header (features 3 and 7):
+        // empty fields are left out
+        if (!next.dataNs) delete next.dataNs
+        if (next.header) {
+          const h = {}
+          for (const [k, v] of Object.entries(next.header)) {
+            const t = Array.isArray(v) ? v.map(x => String(x).trim()).filter(Boolean) : String(v ?? '').trim()
+            if (t.length) h[k] = t
+          }
+          if (Object.keys(h).length) next.header = h; else delete next.header
+        }
         if (next.placement && !Object.keys(next.placement).length) delete next.placement
         return Object.keys(next).length ? { ...x, owl: next } : (({ owl: _, ...rest }) => rest)(x)
       }),

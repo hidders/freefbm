@@ -1206,6 +1206,31 @@ checked. The views are saved with the model (marked as Check alignments'
 own, which makes them again) and shown in the Mappings tab with their
 contract checks.
 
+\paragraph{Stage 6d (done): IRI templates and the ontology header.}
+Features 3 and 7. A type that names data nodes (a root entity type or
+objectified fact type; its subtypes are named by its nodes) or a fact type
+written as a reified class may give an IRI template,
+\iri{room/\{BuildingCode\}-\{RoomNr\}}: \iri{\{i\}} is the $i$-th value
+of its identifier (a composite part's values in their own order),
+\iri{\{Name\}} the value of value type \emph{Name} when one value has it.
+Values are percent-encoded as SPARQL's \iri{ENCODE\_FOR\_URI} does, so the
+CONSTRUCT queries of derived types mint the same IRIs, and a template that
+is not an absolute IRI is read below the schema's data namespace (its own,
+else \iri{<base>/data\#}). A template that leaves out a value may name two
+instances alike; the editor warns, and the export reports each clash.
+Reading a graph back does not look at IRIs (instances are read from their
+identifying facts), so a template changes names only; the round trips of
+stages 4b and 5a are unchanged. IRIs as identity (reference mode
+\emph{has IRI}) are what Derive already gives for classes without a key.
+The header (title, description, version, version IRI, creators, licence,
+imports) is written on the ontology as \iri{dcterms:} terms,
+\iri{owl:versionInfo}, \iri{owl:versionIRI} and \iri{owl:imports}; the
+annotated import reads it back, with the templates (\iri{ffbm:iriTemplate})
+and the data namespace (\iri{ffbm:dataNamespace}). Imports are written,
+not fetched. Runs of Generate's mapping still invent IRIs for nodes they
+build from keys; the RDF schema made by Generate ontology holds the
+templated ones, read from the data graph.
+
 % ════════════════════════════════════════════════════════════════════════════
 \section{Example}
 \label{sec:example}
