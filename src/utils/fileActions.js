@@ -6,8 +6,6 @@
 
 import { useOrmStore } from '../store/ormStore'
 import { openModelFile } from '../import/openModelFile'
-import { openOwlFiles } from '../import/openOwlFiles'
-import { importOwl } from '../import/owl'
 import { openRdfFiles } from '../rdf/openRdfFiles'
 
 const api = () => (typeof window !== 'undefined' ? window.electronAPI : null)
@@ -52,30 +50,13 @@ export async function importNormaModel() {
   catch (err) { alert(`Failed to import the NORMA model.${err?.message ? `\n${err.message}` : ''}`) }
 }
 
-// File › Import schema › OWL ontology and SHACL shapes…: an ontology (and its shapes and
-// data graph) becomes a new, unsaved model with an import log
-// (src/import/openOwlFiles.js); a plain ontology with axioms that may be rules
-// or constraints first opens the import dialog.
-export async function importOwlModel() {
-  if (!api()?.openOwl) return
-  if (!confirmDiscard('import an OWL ontology')) return
-  const result = await api().openOwl()
-  if (!result) return
-  if (result.error) { alert(result.error); return }
-  try {
-    // axioms that may be rules or constraints: the import dialog asks (OwlImportDialog.jsx)
-    const first = importOwl({ ontology: result.content, shapes: result.shapes, data: result.data })
-    if (first.choices?.length) useOrmStore.setState({ owlImportDialog: { files: result, first } })
-    else openOwlFiles(result, { imported: first })
-  } catch (err) { alert(`Failed to import the ontology.${err?.message ? `\n${err.message}` : ''}`) }
-}
-
-// File › Import schema › OWL ontology and SHACL shapes as an RDF schema…: the
-// same files read into an RDF schema (encoding G, src/rdf/encodingG.js), every
-// axiom and shape a constraint, beside the import into ORM2 above.
+// File › Import schema › OWL ontology and SHACL shapes…: an ontology, a shapes
+// graph or both (and a data graph) read into an RDF schema (encoding G,
+// src/rdf/encodingG.js), every axiom and shape a constraint; Schema › Derive
+// ORM2 schema… goes on to ORM2 (stage 4b: no one-step import).
 export async function importRdfModel() {
   if (!api()?.openOwl) return
-  if (!confirmDiscard('import an ontology as an RDF schema')) return
+  if (!confirmDiscard('import an OWL ontology')) return
   const result = await api().openOwl()
   if (!result) return
   if (result.error) { alert(result.error); return }

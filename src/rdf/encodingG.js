@@ -34,7 +34,7 @@
 
 import { DataFactory } from 'n3'
 import { Graph, parseRdf } from '../import/owl.js'
-import { owl1Definitions } from '../import/owlPlain.js'
+import { owl1Definitions, isPlainOntology } from '../import/owlPlain.js'
 import { shapesAsOntology, isShapesGraph, declaresVocabulary } from '../import/shaclPlain.js'
 import { sparqlFormula, tidyCounts } from '../import/shapeFormulas.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
@@ -78,7 +78,14 @@ export function importRdf({ ontology, shapes = null, data = null }) {
     const shapeNodes = new Set(shapeQuads.filter(isShapeQuad).map(q => keyOf(q.subject)))
     if (ontQuads.length) ontQuads = ontQuads.filter(q => !isShapeQuad(q) && !shapeNodes.has(keyOf(q.subject)))
   }
-  return importRdfQuads({ ontQuads, shapeQuads, dataQuads: dat.quads, prefixes: { ...dat.prefixes, ...shp.prefixes, ...ont.prefixes } })
+  const out = importRdfQuads({ ontQuads, shapeQuads, dataQuads: dat.quads, prefixes: { ...dat.prefixes, ...shp.prefixes, ...ont.prefixes } })
+  // FreeFBM's own files: their text is kept, so that Derive can read the
+  // ffbm: annotations (rdf/deriveAnnotated.js)
+  if (!isPlainOntology(ont.quads) && out.data?.schema?.schemas?.[0]) {
+    out.data.schema.schemas[0].ffbmSource = { ontology, shapes, ...(typeof data === 'string' && data.trim() && { data }) }
+    out.log.push({ level: 'note', text: 'Written by FreeFBM: Derive ORM2 schema reads its ffbm: annotations, so it gives back the ORM2 schema the files were exported from.' })
+  }
+  return out
 }
 
 export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [], prefixes = {} }) {
@@ -234,7 +241,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
 
   const typeOf = new Map()   // class IRI → entity type id
   for (const c of classSet) {
-    const ot = { id: uid(`ot_${local(c)}`), kind: 'entity', name: freshName(labelOf(c) ?? local(c), nsOfIri(c)), _ns: nsOfIri(c), isIndependent: true, iri: c, ...lexiconOf(c), ...docOf(c) }
+    const ot = { id: uid(`rdf_c_${local(c)}`), kind: 'entity', name: freshName(labelOf(c) ?? local(c), nsOfIri(c)), _ns: nsOfIri(c), isIndependent: true, iri: c, ...lexiconOf(c), ...docOf(c) }
     objectTypes.push(ot)
     typeOf.set(c, ot.id)
   }
@@ -325,7 +332,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
   const factOf = new Map()   // property IRI → fact type
   const seenReadings = new Set()
   for (const p of [...objProps, ...dataProps]) {
-    const f = newFact(uid(`f_${local(p)}`), [playerOf(p, 0), dataProps.has(p) ? dataPlayer(p) : playerOf(p, 1)])
+    const f = newFact(uid(`rdf_p_${local(p)}`), [playerOf(p, 0), dataProps.has(p) ? dataPlayer(p) : playerOf(p, 1)])
     f._ns = nsOfIri(p)
     f.iri = p
     f.readingParts = ['', readingText(p), '']

@@ -228,8 +228,7 @@ function buildMenu(win) {
         { type: 'separator' },
         { label: 'Import schema', submenu: [
           { label: 'NORMA .orm…', click: send('menu:importNorma') },
-          { label: 'OWL ontology and SHACL shapes…', click: send('menu:importOwl') },
-          { label: 'OWL ontology and SHACL shapes as an RDF schema…', click: send('menu:importRdf') },
+          { label: 'OWL ontology and SHACL shapes…', click: send('menu:importRdf') },
           { label: 'SQL DDL (PostgreSQL, Oracle, SQL Server, MySQL or SQLite)…', click: send('menu:importSql') },
         ] },
         { label: 'Export schema', submenu: [

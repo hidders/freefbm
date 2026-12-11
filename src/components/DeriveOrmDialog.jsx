@@ -3,6 +3,7 @@ import { useOrmStore } from '../store/ormStore'
 import { layoutOrmDiagram } from '../layout/ormLayout'
 import { plainDiagramsOf } from '../mapping/carryDiagrams.js'
 import { analyseRdf } from '../rdf/deriveOrm.js'
+import { annotatedSourceOf } from '../rdf/deriveAnnotated.js'
 
 const FONT = 'var(--font-ui)'
 const CARRY_BY_DEFAULT = 400
@@ -33,6 +34,12 @@ function Dialog({ rdfSchemaId }) {
   const ident = { ...Object.fromEntries(an.classes.filter(c => c.root).map(c => [c.id, c.ident])), ...identSet }
   const nConstraints = useOrmStore(s => s.constraints.filter(c => c.schemaId === rdfSchemaId).length)
   // (carrying runs accounting per axiom: minutes past a few hundred, so off by default there)
+  // from FreeFBM's own files (stage 4b): read as their ffbm: annotations say,
+  // which gives back the exported schema; the constraints are then exact, so
+  // nothing is carried
+  const hasSource = useOrmStore(s => !!annotatedSourceOf(s, rdfSchemaId))
+  const [annotated, setAnnotated] = useState(true)
+  const asWritten = hasSource && annotated
   const [carry, setCarry] = useState(() => nConstraints <= CARRY_BY_DEFAULT)
   const diagramNames = useOrmStore(s => plainDiagramsOf(s, rdfSchemaId).map(d => d.name).join('\u0000'))
   const nDiagrams = diagramNames ? diagramNames.split('\u0000').length : 0
@@ -43,7 +50,7 @@ function Dialog({ rdfSchemaId }) {
     // (let the dialog show that it is working before the derivation blocks)
     setTimeout(() => {
       try {
-        useOrmStore.getState().deriveOrmFromRdf(rdfSchemaId, { ident, ...opts, assertions: carry, diagrams: keepDiagrams, layout: layoutOrmDiagram })
+        useOrmStore.getState().deriveOrmFromRdf(rdfSchemaId, { ident, ...opts, annotated: asWritten, assertions: carry && !asWritten, diagrams: keepDiagrams, layout: layoutOrmDiagram })
       } finally { close() }
     }, 30)
   }
@@ -69,6 +76,20 @@ function Dialog({ rdfSchemaId }) {
           </div>
         </div>
         <div style={{ overflowY: 'auto', padding: '8px 14px', fontSize: 12 }}>
+          {hasSource && (
+            <div style={{ margin: '4px 0 8px', lineHeight: 1.45, color: 'var(--ink-2)' }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 }}>
+                <div style={{ fontWeight: 600, color: 'var(--ink-1)' }}>Written by FreeFBM</div>
+                <Choice value={annotated} onChange={setAnnotated} labels={['Read as FreeFBM wrote it', 'Read the axioms']} />
+              </div>
+              {annotated
+                ? <>These files were exported by FreeFBM, and their annotations describe the ORM2 schema they came from: its names, readings,
+                    reference schemes, constraints, derivation rules and sample population. The new schema is that schema, and the mapping says
+                    how the classes and properties write it.</>
+                : <>The annotations are left aside, and the schema is derived from the classes, properties, axioms and shapes as for any ontology.</>}
+            </div>
+          )}
+          {!asWritten && <>
           <div style={{ color: 'var(--ink-2)', marginBottom: 6 }}>
             {an.classes.length} classes, {an.props.filter(p => !p.data).length} object properties, {an.props.filter(p => p.data).length} data properties.
           </div>
@@ -170,13 +191,14 @@ function Dialog({ rdfSchemaId }) {
               ))}
             </tbody>
           </table>
+          </>}
         </div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: '1px solid var(--border-soft)', flexWrap: 'wrap' }}>
-          <label title={`Constraint accounting finds the axioms and shapes the ORM2 schema doesn't keep, and each is added to it as its translation (a graphical constraint where one fits, else a formula). With ${nConstraints} axioms and shapes this can take a while.`}
+          {asWritten ? <span style={{ marginRight: 'auto' }} /> : <label title={`Constraint accounting finds the axioms and shapes the ORM2 schema doesn't keep, and each is added to it as its translation (a graphical constraint where one fits, else a formula). With ${nConstraints} axioms and shapes this can take a while.`}
             style={{ marginRight: 'auto', display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer' }}>
             <input type="checkbox" checked={carry} onChange={e => setCarry(e.target.checked)} />
             Keep every constraint{nConstraints > CARRY_BY_DEFAULT ? ` (${nConstraints} axioms and shapes: may take minutes)` : ''}
-          </label>
+          </label>}
           {nDiagrams > 1 && (
             <label title={`One diagram in the new schema per diagram of ${schema?.name ?? 'this schema'}, with what the mapping makes of its classes`}
               style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer' }}>

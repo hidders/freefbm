@@ -18,7 +18,6 @@ import TransformDialog from './components/TransformDialog'
 import DdlExportDialog from './components/DdlExportDialog'
 import OwlExportDialog from './components/OwlExportDialog'
 import NamespacesDialog from './components/NamespacesDialog'
-import OwlImportDialog from './components/OwlImportDialog'
 import StatusBar from './components/StatusBar'
 import WelcomeScreen from './components/WelcomeScreen'
 import DiagramTabs from './components/DiagramTabs'
@@ -303,7 +302,6 @@ export default function App() {
         <DdlExportDialog />
         <OwlExportDialog />
         <NamespacesDialog />
-        <OwlImportDialog />
         <DeleteFromSchemaDialog />
         <ShortcutsDialog />
         <AboutDialog />

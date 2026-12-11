@@ -978,7 +978,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     for (const t of dataGraph.notes) note(t)
   }
   // how the graph names things, for reading a data graph back (readPopulationGraph)
-  const graphContext = { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri }
+  const graphContext = { base, iriOf, info, isClassId, shDatatype, otById, objectified, allSubtypes, allFacts, allOts, identification, prefixIri, expandIri }
   return { ttl, shacl, report, base, derive, constructed, data: dataGraph?.ttl ?? null, dataUsed: dataGraph?.used ?? null, graphContext }
 
   // ── the formalised constraints, shape names and messages ──────────────────

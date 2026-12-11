@@ -1,0 +1,242 @@
+// Derive ORM2 schema from FreeFBM's own files (stage 4b of
+// docs/logic/owl-profile.tex, sec:derive): an RDF schema imported from an
+// ontology and shapes that FreeFBM wrote keeps their text (ffbmSource on the
+// schema record, encodingG.js), and Derive's defaults are then what the
+// ffbm: annotations say. The ORM2 schema is the one the annotations
+// describe, read by the OWL import's own reader (import/owl.js, exact on
+// FreeFBM's files: names, readings, identifiers, unaries, reified and
+// objectified fact types, derivation rules, graphical constraints), and the
+// mapping from the RDF schema to it follows the export's naming read
+// backwards (exportOwl's graphContext: which class, property or role
+// properties each element is written as): per entity type and per fact type
+// that identifies nothing, the element's own pattern on the ORM2 side (as a
+// same-model mapping writes it, fold.js ownPattern) and its encoding on the
+// RDF side.
+//
+// deriveAnnotated(state, rdfSchemaId, { schemaId, name, mappingName }) gives
+// { objectTypes, facts, subtypes, constraints, namespaces, groups,
+// propertyDefinitions, diagram, mapping, log, stats }, or null when the RDF
+// schema keeps no FreeFBM source.
+
+import { importOwl, parseRdf } from '../import/owl.js'
+import { exportOwl } from '../export/owl.js'
+import { readPopulationGraph } from '../export/owlData.js'
+import { normaliseFacts, normaliseConstraints } from '../store/normalise.js'
+import { cloneSchema } from '../mapping/refactor.js'
+import { sideContext, mkMapping, readingName } from '../mapping/mapping.js'
+import { ownPattern, elsOf, sideToTree, keyLeaves, schemeParts, snake } from '../mapping/fold.js'
+import { uid, mkDiagram, mkOcc } from '../store/storeHelpers.js'
+
+const TMP = '__ffbm_derive__'
+
+// The FreeFBM source an RDF schema keeps, or null.
+export const annotatedSourceOf = (state, rdfSchemaId) => state.schemas?.find(s => s.id === rdfSchemaId)?.ffbmSource ?? null
+
+// The base IRI the files were written with: their default prefix, else the
+// ontology's IRI with #.
+function baseOf(src) {
+  const ont = parseRdf(src.ontology)
+  const ontIri = ont.quads.find(q => q.predicate.value.endsWith('#type') && q.object.value === 'http://www.w3.org/2002/07/owl#Ontology')?.subject.value
+  return ont.prefixes[''] ?? (ontIri ? `${ontIri}#` : null)
+}
+
+// The sample population of the derived schema, read from the data graph the
+// files came with as the OWL import reads it (owlData.js): exactly the
+// population exported, where running the mapping would give the RDF schema's
+// population, closed under the Horn part of the axioms. Null without a data
+// graph. { populations, factPopulations, subtypeMappings, nestedEntityMappings }
+export function annotatedPopulation(state, rdfSchemaId, schemaId, name) {
+  const src = annotatedSourceOf(state, rdfSchemaId)
+  if (!src?.data) return null
+  const base = baseOf(src)
+  const { graphContext } = exportOwl(state, { schemaId, name, ...(base && { base }) })
+  return readPopulationGraph(graphContext, parseRdf(src.data).quads)
+}
+
+export function deriveAnnotated(state, rdfSchemaId, { schemaId, name = 'Schema', mappingName = null } = {}) {
+  const src = annotatedSourceOf(state, rdfSchemaId)
+  if (!src?.ontology) return null
+  const log = []
+  const note = (text) => log.push({ level: 'note', text })
+  const warn = (text) => log.push({ level: 'warn', text })
+
+  // ── the ORM2 schema the annotations describe ─────────────────────────────
+  const { data } = importOwl({ ontology: src.ontology, shapes: src.shapes ?? null })
+  const S = data?.schema
+  if (!S?.objectTypes) return null
+  const base = baseOf(src)
+
+  // namespaces: the ones the annotations describe, as they were (prefix,
+  // label, colour, IRI, description), apart from the RDF schema's own
+  const takenNs = new Set((state.namespaces ?? []).map(n => n.id))
+  const nsMap = new Map(), newNamespaces = []
+  for (const n of S.namespaces ?? []) {
+    const id = takenNs.has(n.id) ? `ns_${uid()}` : n.id
+    nsMap.set(n.id, id)
+    newNamespaces.push({ ...n, id })
+  }
+  const ownDefault = S.schemas?.[0]?.namespaceId
+  const rdfSchema = state.schemas.find(s => s.id === rdfSchemaId)
+  // no default of its own: the schema gets a fresh one, as a new schema does
+  // (the RDF schema's carries the base IRI, which the export would then write)
+  const defaultNs = (ownDefault && nsMap.get(ownDefault)) ?? null
+  const withNs = (x) => {
+    if (!x.namespaceId) return x
+    const id = nsMap.get(x.namespaceId)
+    if (!id || id === defaultNs) { const { namespaceId: _n, ...rest } = x; return rest }
+    return { ...x, namespaceId: id }
+  }
+  const tag = (x) => withNs({ ...x, schemaId: TMP })
+  const tmpSchema = { id: TMP, name, profile: 'orm2', ...(defaultNs && { namespaceId: defaultNs }) }
+  const tmp = {
+    ...state,
+    schemas: [...state.schemas, tmpSchema],
+    objectTypes: [...state.objectTypes, ...S.objectTypes.map(tag)],
+    facts: [...state.facts, ...normaliseFacts(S.factTypes).map(tag)],
+    subtypes: [...state.subtypes, ...(S.subtypes ?? []).map(tag)],
+    constraints: [...state.constraints, ...normaliseConstraints(S.externalConstraints).map(tag)],
+    diagrams: state.diagrams ?? [],
+  }
+  // the file's own ids when none is taken (a file opened again), else fresh ones
+  const taken = new Set()
+  for (const x of [...state.objectTypes, ...state.facts, ...state.subtypes, ...state.constraints]) {
+    taken.add(x.id)
+    for (const r of x.roles ?? []) taken.add(r.id)
+    for (const u of x.uniqueness ?? []) if (u?.id) taken.add(u.id)
+  }
+  const own = [...tmp.objectTypes, ...tmp.facts, ...tmp.subtypes, ...tmp.constraints].filter(x => x.schemaId === TMP)
+  const clashing = own.filter(x => taken.has(x.id) || (x.roles ?? []).some(r => taken.has(r.id)) || (x.uniqueness ?? []).some(u => u?.id && taken.has(u.id)))
+  const clash = own.some(x => taken.has(x.id) || (x.roles ?? []).some(r => taken.has(r.id)) || (x.uniqueness ?? []).some(u => u?.id && taken.has(u.id)))
+  const clone = clash
+    ? cloneSchema(tmp, TMP, name)
+    : { schema: { id: TMP }, idMap: new Map(), objectTypes: tmp.objectTypes.filter(x => x.schemaId === TMP), facts: tmp.facts.filter(x => x.schemaId === TMP),
+      subtypes: tmp.subtypes.filter(x => x.schemaId === TMP), constraints: tmp.constraints.filter(x => x.schemaId === TMP) }
+  const into = (x) => (x.schemaId === clone.schema.id ? { ...x, schemaId } : x)
+  const objectTypes = clone.objectTypes.map(into), facts = clone.facts.map(into)
+  const subtypes = clone.subtypes.map(into), constraints = clone.constraints.map(into)
+  const remapIds = (list, f) => (list ?? []).map(f)
+  const groups = remapIds(S.groups, g => ({ ...g, id: `group_${uid()}`, schemaId, members: (g.members ?? []).map(m => clone.idMap.get(m) ?? m) }))
+  const propertyDefinitions = remapIds(S.propertyDefinitions, p => ({ ...p, schemaId }))
+  const schemaRecord = { id: schemaId, name, profile: 'orm2', ...(defaultNs && { namespaceId: defaultNs }) }
+  const st = {
+    ...state,
+    schemas: [...state.schemas, schemaRecord],
+    namespaces: [...(state.namespaces ?? []), ...newNamespaces],
+    objectTypes: [...state.objectTypes, ...objectTypes], facts: [...state.facts, ...facts],
+    subtypes: [...state.subtypes, ...subtypes], constraints: [...state.constraints, ...constraints],
+  }
+
+  // ── how the export writes each element ───────────────────────────────────
+  const gc = exportOwl(st, { schemaId, name, ...(base && { base }) }).graphContext
+  const full = (t) => (t ? gc.expandIri(t) ?? t : null)
+  const rdfOts = state.objectTypes.filter(o => o.schemaId === rdfSchemaId)
+  const rdfFacts = state.facts.filter(f => f.schemaId === rdfSchemaId)
+  const classByIri = new Map(rdfOts.filter(o => o.iri).map(o => [o.iri, o]))
+  const propByIri = new Map(rdfFacts.filter(f => f.iri).map(f => [f.iri, f]))
+  class Missing extends Error {}
+  const cls = (t) => { const c = classByIri.get(full(t)); if (!c) throw new Missing(`no class ${full(t)}`); return c.id }
+  const prop = (t) => { const p = propByIri.get(full(t)); if (!p) throw new Missing(`no property ${full(t)}`); return p }
+  const classOfType = (typeId) => cls(gc.iriOf.get(typeId))
+
+  // a pattern of the ORM2 schema written over the RDF schema
+  const encode = (side, ormCtx) => {
+    let n = 0
+    const vmap = new Map(), types = new Map(), vars = [], atoms = []
+    const rv = (id) => { if (!vmap.has(id)) vmap.set(id, `r${++n}`); return vmap.get(id) }
+    const setType = (v, t) => { if (t && !types.has(v)) types.set(v, t) }
+    for (const v of side.vars) {
+      const t = ormCtx.otById.get(v.typeId)
+      if (t?.kind !== 'value') setType(rv(v.id), classOfType(v.typeId))
+      else rv(v.id)
+    }
+    const fresh = (typeId) => { const v = `r${++n}`; types.set(v, typeId); return v }
+    const factAtom = (f, args) => {
+      atoms.push({ t: 'fact', factId: f.id, args })
+      args.forEach((a, i) => setType(a, f.roles[i].objectTypeId))
+    }
+    for (const a of side.atoms) {
+      if (a.t === 'fact') {
+        const link = /^(.+)_il_(\d+)$/.exec(a.factId)
+        if (link) {
+          const fi = gc.info.get(link[1])
+          if (fi?.mode !== 'reified') throw new Missing(`no role property for ${a.factId}`)
+          factAtom(prop(fi.rho[Number(link[2])]), [rv(a.args[0]), rv(a.args[1])])
+          continue
+        }
+        const fi = gc.info.get(a.factId)
+        if (!fi) throw new Missing(`fact type ${a.factId} is not written`)
+        if (fi.mode === 'property') factAtom(prop(fi.p), [rv(a.args[fi.subj]), rv(a.args[fi.obj])])
+        else if (fi.mode === 'unary') atoms.push({ t: 'type', typeId: cls(fi.cls), arg: rv(a.args[0]) })
+        else {
+          const r = fresh(cls(fi.cls))
+          fi.rho.forEach((p, i) => factAtom(prop(p), [r, rv(a.args[i])]))
+        }
+      } else if (a.t === 'type') atoms.push({ t: 'type', typeId: classOfType(a.typeId), arg: rv(a.arg) })
+      else if (a.t === 'bind' || a.t === 'const') atoms.push({ ...a, v: rv(a.v) })
+      else throw new Missing(`a ${a.t} part`)
+    }
+    for (const v of [...vmap.values(), ...types.keys()]) {
+      if (vars.some(x => x.id === v)) continue
+      if (!types.has(v)) throw new Missing(`no type for a variable`)
+      vars.push({ id: v, typeId: types.get(v) })
+    }
+    return { vars, atoms }
+  }
+
+  // ── the mapping ──────────────────────────────────────────────────────────
+  const ctx = sideContext(st, schemaId), els = elsOf(ctx)
+  const ident = new Set()
+  for (const o of ctx.objectTypes) for (const p of schemeParts(o.id, ctx, els) ?? []) ident.add(p.factId)
+  const fully = (x) => x.derivation === 'derived'
+  const items = [
+    ...ctx.objectTypes.filter(o => o.kind === 'entity' && !fully(o)).map(o => ({ el: o, kind: 'type', label: o.name })),
+    ...ctx.facts.filter(f => !f._implicit && !ident.has(f.id) && !fully(f)).map(f => ({ el: f, kind: 'fact', label: readingName(f, ctx) })),
+  ]
+  const rules = [], skipped = []
+  for (const it of items) {
+    const typeIds = it.kind === 'fact' ? it.el.roles.map(r => r.objectTypeId) : [it.el.id]
+    if (typeIds.some(t => !keyLeaves(t, ctx, els))) { skipped.push(`${it.label} (no identifier)`); continue }
+    const taken = new Set()
+    const names = typeIds.map(tid => (keyLeaves(tid, ctx, els) ?? []).map(vt => {
+      const b = snake(ctx.otById.get(vt)?.name) || 'v'
+      let nm = b
+      for (let i = 2; taken.has(nm); i++) nm = `${b}_${i}`
+      taken.add(nm)
+      return nm
+    }))
+    const rootNames = it.kind === 'fact' ? names : [names.flat()]
+    try {
+      const side = ownPattern(it.el, it.kind, ctx, els, rootNames)
+      rules.push({ id: uid(), name: it.label, source: sideToTree(encode(side, ctx)), target: sideToTree(side) })
+    } catch (err) {
+      skipped.push(`${it.label} (${err instanceof Missing ? err.message : err?.message ?? err})`)
+    }
+  }
+  const mapping = { ...mkMapping(mappingName ?? 'Mapping', rdfSchemaId, schemaId), rules }
+
+  // ── one diagram of everything (the store lays it out) ────────────────────
+  const diagram = mkDiagram('Main', schemaId)
+  let i = 0
+  const occOf = new Map()
+  for (const el of [...objectTypes, ...facts.filter(f => !f._implicit)]) {
+    const o = mkOcc(el.id, 120 + (i % 8) * 220, 100 + Math.floor(i / 8) * 140)
+    i++
+    diagram.occurrences.push(o)
+    occOf.set(el.id, o)
+  }
+  const drawn = subtypes.filter(s => occOf.has(s.subId) && occOf.has(s.superId))
+  diagram.subtypeOccurrences = drawn.map(s => s.id)
+  diagram.subtypeEndpointOccs = Object.fromEntries(drawn.map(s => [s.id, [{ subOccId: occOf.get(s.subId).id, superOccId: occOf.get(s.superId).id }]]))
+  diagram.constraintOccurrences = constraints.map(c => ({ id: `cocc_${uid()}`, schemaConstraintId: c.id, x: 0, y: 0, roleOccurrenceRefs: {}, queryOccurrenceRefs: {} }))
+
+  note(`Read as FreeFBM wrote it: ${rdfSchema?.name ?? 'the RDF schema'} came from FreeFBM's own files, so the ORM2 schema is the one their ffbm: annotations describe.`)
+  if (skipped.length) warn(`No mapping rule for ${skipped.length} element${skipped.length === 1 ? '' : 's'}: ${skipped.slice(0, 8).join('; ')}${skipped.length > 8 ? '; …' : ''}`)
+  const stats = {
+    entityTypes: objectTypes.filter(o => o.kind === 'entity').length, valueTypes: objectTypes.filter(o => o.kind === 'value').length,
+    factTypes: facts.filter(f => !f._implicit).length, subtypes: subtypes.length, constraints: constraints.length,
+    rules: rules.length, keys: 0, annotated: true,
+    derived: [...objectTypes, ...facts].filter(fully).length,
+    semiDerived: [...objectTypes, ...facts].filter(x => x.derivation === 'semiDerived').length,
+  }
+  return { namespaceId: defaultNs, objectTypes, facts, subtypes, constraints, namespaces: newNamespaces, groups, propertyDefinitions, diagram, mapping, log, stats }
+}

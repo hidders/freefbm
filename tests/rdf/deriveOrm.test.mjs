@@ -30,8 +30,8 @@ const named = (b, n) => b.objectTypes.find(o => o.name === n)
 test('keys are read from HasKey formulas', () => {
   const { state } = library()
   const keys = state.constraints.map(c => formulaKey(c.rule)).filter(Boolean)
-  assert.ok(keys.some(k => k.typeId === 'ot_Loan' && k.parts.length === 2))
-  assert.ok(keys.some(k => k.typeId === 'ot_Member' && k.parts[0].factId === 'f_memberId'))
+  assert.ok(keys.some(k => k.typeId === 'rdf_c_Loan' && k.parts.length === 2))
+  assert.ok(keys.some(k => k.typeId === 'rdf_c_Member' && k.parts[0].factId === 'rdf_p_memberId'))
 })
 
 test('the analysis offers the keys that qualify; a key is the default', () => {
@@ -84,7 +84,7 @@ test('a key identifies its class and drops the IRI', () => {
   assert.equal(st.populations[named(b, 'Loan').id].length, 2)
   // and back: nodes get invented IRIs from the key
   const back = runMapping(st, b.mapping, 'backward')
-  assert.ok((back.populations.ot_Member ?? []).length === 3)
+  assert.ok((back.populations.rdf_c_Member ?? []).length === 3)
 })
 
 test('Thing when a property has no domain', () => {
