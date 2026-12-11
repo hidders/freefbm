@@ -885,7 +885,7 @@ names the value; classes keep their local name, not their label),
 properties of other vocabularies that the RDF schema keeps (SSN, DCAT),
 and shapes-only files, where the RDF import reads fewer classes than the
 old one (SHACL-SHACL, DASH). The \code{ffbm:} annotations as defaults, and
-removing the one-step import, are stage 4b.
+removing the one-step import, are stage 4b (Section~\ref{sec:shortcut}).
 
 \subsection{Constraints: carried, not translated by hand}
 \label{sec:accounting}
@@ -930,9 +930,32 @@ FreeFBM's own files keep their exact round trip through the same two
 steps: the \code{ffbm:} annotations (which element a class or property
 stands for, readings, identifiers, the reading of an axiom as a rule)
 become the defaults of Derive's dialog, so that Derive with its defaults
-gives back the schema that was exported, and \texttt{owl-roundtrip-check}
-tests export, import and Derive together. Until Derive can do this
-(stage~4), the menu keeps today's behaviour for those files.
+gives back the schema that was exported.
+
+\paragraph{Stage 4b (done).} The RDF import keeps the text of files that
+FreeFBM wrote on the RDF schema (ontology, shapes and data graph), and
+Derive's dialog then offers \emph{Read as FreeFBM wrote it} (the default)
+beside \emph{Read the axioms}. Read as written, the ORM2 schema is the one
+the annotations describe, read by the export's own reader (names in every
+language, readings, reference schemes, unaries, reified and objectified
+fact types, derivation rules, constraints, metadata and namespaces, with
+the file's ids where the model has none of them already), and the mapping
+is the export's naming read backwards: per entity type and per fact type
+that identifies nothing, its own pattern on the ORM2 side (as a
+same-model mapping writes it) and its encoding over the RDF schema on the
+other (a property a fact atom, a unary a class, a reified fact type a node
+of its class with its role properties). Nothing needs carrying: the ORM2
+constraints are the ones exported. The sample population is read from the
+data graph rather than by running the mapping, as the RDF schema's
+population is closed under the Horn part of the axioms
+(Section~\ref{sec:profile}) and the exported one need not be (a
+transitive ring the sample breaks). \texttt{rdf-derive-roundtrip} exports
+each schema with its population, imports it as an RDF schema, derives and
+exports again: the sample and its seven coverage variants come back with
+the same ontology, shapes and data graph, and ATOP too but for the two
+derivation rules that \texttt{owl-roundtrip-check} also gives back in an
+equivalent form; every mapping rule checks. With that, the one-step
+import is gone from the menu; its reader stays as the library Derive uses.
 
 \subsection{Generate ontology}
 
@@ -1087,10 +1110,9 @@ Each stage is one or two PRs and leaves FreeFBM working.
     ontologies.
   \item \emph{Derive, the rest.} Reified classes, unaries, inverse pairs,
     \emph{Thing} and union supertypes, derived elements (stage 4a, done);
-    the \code{ffbm:} annotations as defaults (stage 4b); then
-    the one-step import is removed, after Derive with its defaults is
-    compared on the test set (\texttt{owl-import-tests/}) with today's
-    output, which it should reproduce.
+    the \code{ffbm:} annotations as defaults, and the one-step import
+    removed (stage 4b, done), after Derive was compared on the test set
+    (\texttt{owl-import-tests/}) with the old import's output.
   \item \emph{Generate ontology.} The export as a mapping, the RDF schema
     writing Turtle and shapes; \texttt{owl-roundtrip-check} and the
     coverage check run through it.

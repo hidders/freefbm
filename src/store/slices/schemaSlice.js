@@ -6,6 +6,7 @@ import { exportPostgresDdl } from '../../relational/ddlExport.js'
 import { exportSqlDdl } from '../../relational/sqlExport.js'
 import { guessOrmSchema } from '../../relational/guessOrm.js'
 import { deriveOrmSchema } from '../../rdf/deriveOrm.js'
+import { deriveAnnotated, annotatedSourceOf, annotatedPopulation } from '../../rdf/deriveAnnotated.js'
 import { generateRelational, withViewChoices } from '../../relational/rmap.js'
 import { runMapping, withRunApplied } from '../../mapping/runMapping.js'
 import { carryLost } from './mappingSlice.js'
@@ -345,6 +346,9 @@ export const createSchemaSlice = (set, get) => ({
         constraints: [...s.constraints, ...built.constraints],
         diagrams: [...s.diagrams, built.diagram],
         mappings: [...(s.mappings ?? []), built.mapping],
+        ...(built.namespaces?.length && { namespaces: [...(s.namespaces ?? []), ...built.namespaces] }),
+        ...(built.groups?.length && { groups: [...(s.groups ?? []), ...built.groups] }),
+        ...(built.propertyDefinitions?.length && { propertyDefinitions: [...(s.propertyDefinitions ?? []), ...built.propertyDefinitions] }),
         isDirty: true,
       }))
       get().setActiveDiagram(built.diagram.id)
@@ -376,15 +380,21 @@ export const createSchemaSlice = (set, get) => ({
   // accounting) is carried as its translation; the sample population is
   // carried by running the mapping. layout(state, diagramId) lays the new
   // diagram out. Returns { schemaId, mappingId, stats }.
-  deriveOrmFromRdf(rdfSchemaId, { ident = {}, merge = {}, asConstraints = {}, unaries = {}, reify = {}, assertions = true, diagrams = true, layout = null } = {}) {
+  // With annotated (the default when the RDF schema came from FreeFBM's own
+  // files), the ORM2 schema is the one their ffbm: annotations describe
+  // (rdf/deriveAnnotated.js), and the choices of the analysis don't apply.
+  deriveOrmFromRdf(rdfSchemaId, { ident = {}, merge = {}, asConstraints = {}, unaries = {}, reify = {}, assertions = true, diagrams = true, layout = null, annotated = true, name = null } = {}) {
     const st = get()
     const rdf = st.schemas.find(x => x.id === rdfSchemaId)
     if (!rdf) return null
     const used = new Set(st.schemas.map(x => x.name))
-    let unique = `${rdf.name} (ORM2)`
-    for (let i = 2; used.has(unique); i++) unique = `${rdf.name} (ORM2) ${i}`
+    let unique = name ?? `${rdf.name} (ORM2)`
+    for (let i = 2; used.has(unique); i++) unique = `${name ?? `${rdf.name} (ORM2)`} ${i}`
     const schema = mkSchema(unique, 'orm2')
-    const built = deriveOrmSchema(st, rdfSchemaId, { schemaId: schema.id, ident, merge, asConstraints, unaries, reify, mappingName: `${rdf.name} to ${unique}` })
+    const fromAnnotations = annotated && annotatedSourceOf(st, rdfSchemaId)
+    const built = (fromAnnotations && deriveAnnotated(st, rdfSchemaId, { schemaId: schema.id, name: unique, mappingName: `${rdf.name} to ${unique}` }))
+      || deriveOrmSchema(st, rdfSchemaId, { schemaId: schema.id, ident, merge, asConstraints, unaries, reify, mappingName: `${rdf.name} to ${unique}` })
+    if (built.namespaceId) schema.namespaceId = built.namespaceId
     let added = [], carried = null, twins = [], laid = []
     set(s => ({ historyBatch: (s.historyBatch ?? 0) + 1 }))
     try {
@@ -396,6 +406,9 @@ export const createSchemaSlice = (set, get) => ({
         constraints: [...s.constraints, ...built.constraints],
         diagrams: [...s.diagrams, built.diagram],
         mappings: [...(s.mappings ?? []), built.mapping],
+        ...(built.namespaces?.length && { namespaces: [...(s.namespaces ?? []), ...built.namespaces] }),
+        ...(built.groups?.length && { groups: [...(s.groups ?? []), ...built.groups] }),
+        ...(built.propertyDefinitions?.length && { propertyDefinitions: [...(s.propertyDefinitions ?? []), ...built.propertyDefinitions] }),
         isDirty: true,
       }))
       get().setActiveDiagram(built.diagram.id)
@@ -407,7 +420,18 @@ export const createSchemaSlice = (set, get) => ({
       // the sample population
       const now = get()
       const rdfIds = new Set([...now.objectTypes, ...now.facts].filter(x => x.schemaId === rdfSchemaId).map(x => x.id))
-      if ([...rdfIds].some(id => now.populations?.[id]?.length || now.factPopulations?.[id]?.length)) {
+      // from FreeFBM's own files: the data graph read as the OWL import reads it
+      const own = built.stats?.annotated ? (() => { try { return annotatedPopulation(now, rdfSchemaId, schema.id, unique) } catch { return null } })() : null
+      if (own) {
+        set(s => ({
+          populations: { ...s.populations, ...own.populations },
+          factPopulations: { ...s.factPopulations, ...own.factPopulations },
+          subtypeMappings: { ...s.subtypeMappings, ...own.subtypeMappings },
+          nestedEntityMappings: { ...s.nestedEntityMappings, ...own.nestedEntityMappings },
+        }))
+        const n = built.objectTypes.filter(o => o.kind === 'entity').reduce((k, o) => k + (own.populations?.[o.id]?.length ?? 0), 0)
+        carried = { n, problems: [], read: true }
+      } else if ([...rdfIds].some(id => now.populations?.[id]?.length || now.factPopulations?.[id]?.length)) {
         try {
           const run = runMapping(now, built.mapping, 'forward')
           set(s => ({ ...withRunApplied(s, run) }))
@@ -427,7 +451,7 @@ export const createSchemaSlice = (set, get) => ({
       { level: 'note', text: `Schema ${unique}: ${n.entityTypes} entity types, ${n.valueTypes} value types, ${n.factTypes} fact types${n.subtypes ? `, ${n.subtypes} subtype links` : ''}${n.keys ? `; ${n.keys} classes identified by a key` : ''}` },
       { level: 'note', text: `Mapping ${built.mapping.name}: ${n.rules} rules (Mappings tab: Run, Round trip, Account for constraints)` },
       ...added.map(text => ({ level: /^Added/.test(text) ? 'note' : 'warn', text })),
-      ...(carried ? [{ level: 'note', text: `Carried the population over by running the mapping: ${carried.n} instances` }, ...carried.problems.slice(0, 20).map(l => ({ level: 'warn', text: l.text }))] : []),
+      ...(carried ? [{ level: 'note', text: carried.read ? `Read the sample population from the data graph: ${carried.n} instances` : `Carried the population over by running the mapping: ${carried.n} instances` }, ...carried.problems.slice(0, 20).map(l => ({ level: 'warn', text: l.text }))] : []),
       ...(twins.length ? [{ level: 'note', text: `Diagrams of ${rdf.name} carried over: ${twins.length}` }] : []),
       ...laid,
       ...built.log,

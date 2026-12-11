@@ -34,6 +34,11 @@ export default function ImportLogPanel() {
                 style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', font: 'inherit',
                   color: 'var(--accent)', textDecoration: 'underline' }}>{e.action.label}</button>
             </>}
+            {e.action?.run === 'deriveOrm' && <>
+              {' '}<button onClick={() => useOrmStore.setState({ deriveOrmDialog: { rdfSchemaId: e.action.schemaId } })}
+                style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', font: 'inherit',
+                  color: 'var(--accent)', textDecoration: 'underline' }}>{e.action.label}</button>
+            </>}
           </li>
         ))}
       </ul>

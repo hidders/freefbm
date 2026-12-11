@@ -1,11 +1,11 @@
-// File › Import schema › OWL ontology and SHACL shapes…: an ontology (written by
-// FreeFBM's OWL export or not), a shapes graph, or both, in Turtle or RDF/XML
-// (its shapes and data graph beside it, when there), imported as a new,
-// unsaved model with an import log. The schema is laid out on one diagram by
-// the ORM2 auto layout.
+// What an import does once its model is loaded: the diagram laid out, the
+// model marked unsaved, the import log shown. The OWL import itself always
+// gives an RDF schema (src/rdf/openRdfFiles.js; stage 4b of
+// docs/logic/owl-profile.tex): Derive ORM2 schema is the one way to ORM2, and
+// reads FreeFBM's own files by their ffbm: annotations (src/rdf/deriveAnnotated.js).
+// The one-step reader into ORM2 (import/owl.js, importOwl) stays a library:
+// Derive and the checks in scripts/ use it.
 
-import { importOwl, owlDataPopulation, parseRdf } from './owl'
-import { plainDataPopulation, withEntailedFacts } from './owlPlain'
 import { useOrmStore } from '../store/ormStore'
 import { layoutOrmDiagram } from '../layout/ormLayout'
 import { findRefMode } from '../utils/refMode'
@@ -18,44 +18,6 @@ const MAX_LAID_OUT = 250
 // links without them (Pizza's 111 types and fact types with 566 constraints
 // took over three minutes to lay out)
 const MAX_CONSTRAINTS_LAID_OUT = 60
-
-// imported: importOwl's result for these files when already computed (the
-// import dialog's first run); asConstraints: the axioms to read as constraints
-export function openOwlFiles({ path, content, shapes = null, data = null }, { imported = null, asConstraints = null } = {}) {
-  const store = useOrmStore.getState()
-  const { data: model, log, name, plain } = imported ?? importOwl({ ontology: content, shapes, data, asConstraints })
-  // the namespaces say which file they came from (the Namespaces… dialog)
-  const file = String(path ?? '').split(/[\\/]/).pop()
-  const at = new Date().toISOString()
-  for (const n of model.schema?.namespaces ?? []) n.source = { ...(n.source ?? { kind: 'owl' }), ...(file && { file }), at }
-  let full = model
-  if (plain) {
-    // a plain ontology: its individuals (and the data graph's) are the sample population
-    store.loadModel(model, null)
-    const s = useOrmStore.getState()
-    const quads = [...parseRdf(content).quads, ...(data ? parseRdf(data).quads : [])]
-    const pop = plainDataPopulation(s, s.schemas[0]?.id, quads, plain, name)
-    full = { ...model, populations: pop.populations, factPopulations: pop.factPopulations,
-      subtypeMappings: pop.subtypeMappings, nestedEntityMappings: pop.nestedEntityMappings }
-    store.loadModel(full, null)
-    const ent = withEntailedFacts(useOrmStore.getState())
-    if (ent.added) { full = { ...full, factPopulations: ent.factPopulations }; log.push({ level: 'note', text: `${ent.added} facts of semi-derived fact types added, as their rules entail them.` }) }
-    if (pop.individuals) log.push({ level: 'note', text: `Read ${pop.individuals} individuals as the sample population.` })
-    for (const t of pop.notes) log.push({ level: 'warn', text: t })
-  } else if (data) {
-    // the population needs the schema in the store: load, read, load again
-    store.loadModel(model, null)
-    const s = useOrmStore.getState()
-    const pop = owlDataPopulation(s, s.schemas[0]?.id, data, name)
-    full = { ...model, populations: pop.populations, factPopulations: pop.factPopulations,
-      subtypeMappings: pop.subtypeMappings, nestedEntityMappings: pop.nestedEntityMappings }
-    const n = Object.values(pop.populations).reduce((a, c) => a + c.length, 0) + Object.values(pop.factPopulations).reduce((a, c) => a + c.length, 0)
-    log.push({ level: 'note', text: `Read the sample population from the data graph: ${n} instances and facts.` })
-    for (const t of pop.notes) log.push({ level: 'warn', text: t })
-  }
-  store.loadModel(full, null)
-  finishImport(path, log, 'owl')
-}
 
 // Lays out the diagram of a model an import just loaded (from the store),
 // marks it unsaved and shows the import log. Shared by the RDF profile's

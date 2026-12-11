@@ -1074,6 +1074,9 @@ export function loadSchemas(raw, collections) {
       ...(typeof x.namespaceId === 'string' && x.namespaceId && { namespaceId: x.namespaceId }),
       ...(x.sql && typeof x.sql === 'object' && { sql: x.sql }),
       ...(Array.isArray(x.uncarried) && x.uncarried.length && { uncarried: x.uncarried }),
+      // an RDF schema imported from FreeFBM's own files keeps their text,
+      // whose ffbm: annotations Derive reads (rdf/deriveAnnotated.js)
+      ...(x.ffbmSource && typeof x.ffbmSource.ontology === 'string' && { ffbmSource: { ontology: x.ffbmSource.ontology, shapes: typeof x.ffbmSource.shapes === 'string' ? x.ffbmSource.shapes : null, ...(typeof x.ffbmSource.data === 'string' && { data: x.ffbmSource.data }) } }),
     }))
   if (!schemas.length) schemas.push(mkSchema('Schema'))
   const known = new Set(schemas.map(x => x.id))
