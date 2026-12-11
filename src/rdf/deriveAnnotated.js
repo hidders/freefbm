@@ -168,7 +168,7 @@ export function deriveAnnotated(state, rdfSchemaId, { schemaId, name = 'Schema',
     derived: [...objectTypes, ...facts].filter(fully).length,
     semiDerived: [...objectTypes, ...facts].filter(x => x.derivation === 'semiDerived').length,
   }
-  return { namespaceId: defaultNs, objectTypes, facts, subtypes, constraints, namespaces: newNamespaces, groups, propertyDefinitions, diagram, mapping, log, stats }
+  return { namespaceId: defaultNs, ...(schemaRecord.owl && { schemaOwl: schemaRecord.owl }), objectTypes, facts, subtypes, constraints, namespaces: newNamespaces, groups, propertyDefinitions, diagram, mapping, log, stats }
 }
 
 // The rules between an ORM2 schema and the RDF schema its export reads as

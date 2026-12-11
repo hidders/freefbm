@@ -1141,6 +1141,39 @@ the RDF schema the files give: since that schema reads every axiom as a
 constraint (the closed reading), an OWL-only constraint is still kept by
 the RDF schema, and a SHACL-only one by its shape.
 
+\paragraph{Stage 6b (done): reuse and alignment.} Item~2. A namespace may
+be marked as an \emph{existing vocabulary} (Schema $\rangle$ Namespaces,
+\code{vocabulary}); in an ontology-bound schema an element of such a
+namespace is that vocabulary's term. The export declares it by its type
+only (OWL~2~DL wants a declaration while the vocabulary is not imported),
+and writes what the schema says of it that would change what the
+vocabulary means in FreeFBM's own terms: its labels, comments, notes,
+domain and range as \iri{ffbm:label}, \iri{ffbm:comment}, \iri{ffbm:note},
+\iri{ffbm:domain}, \iri{ffbm:range}, and each axiom with only reused terms
+on its left (a key, functionality, a mandatory role, a subclass link of a
+reused class) as Turtle in an \iri{ffbm:unasserted} annotation; a reused
+root is left out of the roots' disjointness. Axioms about the schema's own
+terms that name reused ones ($\cls{Student} \sqsubseteq \cls{foaf:Person}$,
+the domain of an own property) are written as usual, and the shapes check
+everything as for any element: a valid graph is the same with or without
+reuse. The import reads the moved annotations and the unasserted axioms
+back, so the round trip is exact; the RDF import (encoding~G) reads the
+ontology as it is, so its schema has only what the vocabulary's terms are
+given there and what the shapes say.
+
+An element of the schema's own namespace may be aligned with terms of other
+ontologies (\code{el.owl.align}, a list of \code{\{rel, iri\}}): equivalent
+to, a subclass or sub-property of, or (object properties) the inverse of an
+IRI, written as a full IRI or prefix:name with a prefix of the model's
+namespaces or a well-known one. Each is the OWL axiom, annotated
+\iri{ffbm:alignment} with the term as written, and the term is declared by
+its type; no shape checks it. The RDF import marks such axioms
+(\code{owlSource.alignment}), and constraint accounting leaves them out: no
+rule maps the terms aligned with. Checking an alignment, once that ontology
+is imported into the file as an RDF schema, is the last step (6c): the
+alignment is then a mapping rule between the two RDF schemas, and
+accounting says whether they agree.
+
 % ════════════════════════════════════════════════════════════════════════════
 \section{Example}
 \label{sec:example}
@@ -1232,7 +1265,7 @@ Each stage is one or two PRs and leaves FreeFBM working.
   \item \emph{Ontology-bound schemas.} The setting and the features of
     Section~\ref{sec:ontomode}, as Generate's defaults: the setting, names
     and IRIs, and OWL or SHACL per constraint (stage 6a, done); reuse and
-    alignment (6b), checked against imported ontologies last.
+    alignment (6b, done), checked against imported ontologies last (6c).
 \end{enumerate}
 SHACL first or OWL first? The profile and the diagram take both from the
 start, since the parsers exist and a class box shows both. Stage~3 is

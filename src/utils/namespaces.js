@@ -3,8 +3,12 @@
 // two namespaces and then means two things, and within a namespace a name
 // means one thing, also across schemas. A namespace is
 //
-//   { id, prefix, label, colour, iri?, description?, source? }
+//   { id, prefix, label, colour, iri?, description?, source?, vocabulary? }
 //
+// `vocabulary: true` marks an existing vocabulary (foaf:, schema:): in an
+// ontology-bound schema its elements are its terms, and the OWL export
+// writes no declaration for them, only what the schema adds (stage 6b of
+// docs/logic/owl-profile.tex).
 // kept in `state.namespaces` (saved as `schema.namespaces`). Each schema has
 // a default namespace (`schema.namespaceId`), where its new elements go: an
 // element without `namespaceId` (or naming a namespace that is gone) is in
@@ -56,6 +60,7 @@ export function mkNamespace(fields = {}, existing = []) {
     colour: fields.colour || nextColour(existing),
     ...(fields.iri && { iri: fields.iri }),
     ...(fields.description && { description: fields.description }),
+    ...(fields.vocabulary && { vocabulary: true }),
     source: fields.source ?? { kind: 'created' },
   }
 }
@@ -77,6 +82,7 @@ export function loadNamespaces(raw) {
       colour: typeof x.colour === 'string' && /^#[0-9a-fA-F]{6}$/.test(x.colour) ? x.colour : nextColour(out),
       ...(typeof x.iri === 'string' && x.iri && { iri: x.iri }),
       ...(typeof x.description === 'string' && x.description && { description: x.description }),
+      ...(x.vocabulary === true && { vocabulary: true }),
       source: x.source && typeof x.source === 'object' && typeof x.source.kind === 'string' ? x.source : { kind: 'created' },
     })
   }

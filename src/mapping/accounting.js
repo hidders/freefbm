@@ -1958,7 +1958,11 @@ export function* accountingSteps(state, mapping, { onlyKeys = null } = {}) {
   const fresh = (typeId) => { const v = `⊥${++n}`; if (typeId) fresh.types.set(v, typeId); return v }
   fresh.types = new Map()
   const allEntries = { source: entriesOf(state, mapping.sourceSchemaId), target: entriesOf(state, mapping.targetSchemaId) }
-  const todo = Object.fromEntries(SIDES.map(side => [side, allEntries[side].filter(e => !skipEntry(e) && !isExplicitSupertypeKey(e.key) && (!onlyKeys || onlyKeys.has(e.key)))]))
+  // alignments with other ontologies (an RDF schema's axioms marked
+  // ffbm:alignment, stage 6b of owl-profile.tex) are not checked here: no
+  // rule maps the terms aligned with
+  const alignments = new Set((state.constraints ?? []).filter(c => c.owlSource?.alignment).map(c => c.id))
+  const todo = Object.fromEntries(SIDES.map(side => [side, allEntries[side].filter(e => !skipEntry(e) && !isExplicitSupertypeKey(e.key) && !alignments.has(e.key) && (!onlyKeys || onlyKeys.has(e.key)))]))
   const total = todo.source.length + todo.target.length
   let done = 0
   const sides = {}

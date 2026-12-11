@@ -29,6 +29,10 @@ export function placementOf(state, schemaId, key) {
 // a name an IRI may end in
 export const validLocalName = (v) => /^[A-Za-z_][\w.-]*$/.test(v) && !/\.$/.test(v)
 
+// (stage 6b) an element whose namespace is an existing vocabulary is that
+// vocabulary's term (elementNames' reused); others may be aligned with terms
+// of other ontologies, el.owl.align (src/export/vocabularies.js)
+
 // The names the export gives each element (its defaults when the element
 // says none): { iriOf: id → prefixed IRI, info: fact id → how it is written }.
 // Cached per state's elements and namespaces.
@@ -50,10 +54,11 @@ export const localOf = (iri) => (iri ?? '').replace(/^[^:]*:/, '')
 // What the Inspector shows of an element: its kind of IRI, its name and the
 // default, or null when the export writes it as nothing of its own.
 export function elementNames(state, schemaId, el) {
-  const { iriOf, info } = owlNames(state, schemaId)
-  if (iriOf.has(el.id) && !info.get(el.id)) return { kind: 'class', iri: iriOf.get(el.id) }
+  const { iriOf, info, reusedIris } = owlNames(state, schemaId)
+  const out = (x) => ({ ...x, reused: !!reusedIris?.has(x.iri) })
+  if (iriOf.has(el.id) && !info.get(el.id)) return out({ kind: 'class', iri: iriOf.get(el.id) })
   const fi = info.get(el.id)
-  if (!fi) return iriOf.has(el.id) ? { kind: 'class', iri: iriOf.get(el.id) } : null
-  if (fi.mode === 'property') return { kind: 'property', iri: fi.p, subj: fi.subj, data: fi.data, inverse: fi.inverse ?? null }
-  return { kind: fi.mode === 'unary' ? 'unaryClass' : 'factClass', iri: fi.cls }
+  if (!fi) return iriOf.has(el.id) ? out({ kind: 'class', iri: iriOf.get(el.id) }) : null
+  if (fi.mode === 'property') return out({ kind: 'property', iri: fi.p, subj: fi.subj, data: fi.data, inverse: fi.inverse ?? null })
+  return out({ kind: fi.mode === 'unary' ? 'unaryClass' : 'factClass', iri: fi.cls })
 }

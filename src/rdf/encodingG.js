@@ -272,7 +272,20 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
     else bs.add(b)
   }
   const prefixesAll = { ...prefixes }
-  const srcOfQuad = (gr, q) => { const dl = dlAxiom(gr, q); return { kind: 'axiom', text: turtleOf(gr, [q], prefixesAll), ...(dl ? { dl } : {}), ...(named(q.subject) ? { iri: q.subject.value } : {}) } }
+  // alignments an ontology-bound schema wrote (stage 6b of owl-profile.tex):
+  // axioms annotated ffbm:alignment, not checked by accounting until the
+  // ontology aligned with is imported and mapped
+  const FFBM_ALIGN = 'https://freefbm.org/ns/owl#alignment'
+  const alignmentAxioms = new Set()
+  for (const a of ontQuads.filter(q => q.predicate.value === FFBM_ALIGN).map(q => q.subject)) {
+    const v = (p) => ontQuads.find(q => q.subject.equals(a) && q.predicate.value === `${OWL}${p}`)?.object?.value
+    alignmentAxioms.add(`${v('annotatedSource')} ${v('annotatedProperty')} ${v('annotatedTarget')}`)
+  }
+  const srcOfQuad = (gr, q) => {
+    const dl = dlAxiom(gr, q)
+    const aligned = alignmentAxioms.size && alignmentAxioms.has(`${q.subject.value} ${q.predicate.value} ${q.object.value}`)
+    return { kind: 'axiom', text: turtleOf(gr, [q], prefixesAll), ...(dl ? { dl } : {}), ...(named(q.subject) ? { iri: q.subject.value } : {}), ...(aligned ? { alignment: true } : {}) }
+  }
   for (const ot of objectTypes) {
     if (ot.kind !== 'entity' || ot.id === RESOURCE_ID) continue
     const bs = [...(supsOf.get(ot.id) ?? [])]

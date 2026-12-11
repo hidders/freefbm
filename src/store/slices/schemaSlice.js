@@ -74,12 +74,13 @@ export const createSchemaSlice = (set, get) => ({
       if (nss.some(n => n.id !== id && n.prefix === p)) return `The prefix “${p}” is taken`
       patch = { ...patch, prefix: p }
     }
-    const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => ['prefix', 'label', 'colour', 'iri', 'description'].includes(k)))
+    const clean = Object.fromEntries(Object.entries(patch).filter(([k]) => ['prefix', 'label', 'colour', 'iri', 'description', 'vocabulary'].includes(k)))
     set(s => ({
       namespaces: s.namespaces.map(n => {
         if (n.id !== id) return n
         const out = { ...n, ...clean }
         for (const k of ['iri', 'description']) if (k in clean && !String(clean[k] ?? '').trim()) delete out[k]
+        if ('vocabulary' in clean) { if (clean.vocabulary) out.vocabulary = true; else delete out.vocabulary }
         if ('label' in clean && !String(clean.label ?? '').trim()) out.label = out.prefix
         return out
       }),
@@ -458,6 +459,7 @@ export const createSchemaSlice = (set, get) => ({
     const built = (fromAnnotations && deriveAnnotated(st, rdfSchemaId, { schemaId: schema.id, name: unique, mappingName: `${rdf.name} to ${unique}` }))
       || deriveOrmSchema(st, rdfSchemaId, { schemaId: schema.id, ident, merge, asConstraints, unaries, reify, mappingName: `${rdf.name} to ${unique}` })
     if (built.namespaceId) schema.namespaceId = built.namespaceId
+    if (built.schemaOwl) schema.owl = built.schemaOwl
     let added = [], carried = null, twins = [], laid = []
     set(s => ({ historyBatch: (s.historyBatch ?? 0) + 1 }))
     try {

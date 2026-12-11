@@ -73,6 +73,7 @@ import { valueKindName } from '../utils/datatypeValues.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
 import { writePopulationGraph, dataLocal } from './owlData.js'
 import { namespaceIdOf } from '../utils/namespaces.js'
+import { alignmentsOf, expandTerm } from './vocabularies.js'
 import { withDerivedPopulations } from '../logic/derivedPopulation.js'
 import { canonicalizePopulationData } from '../utils/populationValidation.js'
 import { formalise } from '../logic/constraintFormulas.js'
@@ -193,6 +194,18 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     return p
   }
   const pfxOf = (el) => pfxOfNs(namespaceIdOf(state, el))
+  // An element of a namespace marked as an existing vocabulary (foaf:,
+  // schema:) is that vocabulary's term, in an ontology-bound schema (stage 6b
+  // of owl-profile.tex): it is declared by its type only, and what the schema
+  // says of it that would change the term's meaning (labels, domains and
+  // ranges, axioms with it on the left) is written in FreeFBM's own
+  // annotations instead (ffbm:label, ffbm:domain, ffbm:unasserted), while the
+  // shapes check it as for any other element.
+  const isReused = (el) => {
+    if (!bound) return false
+    const nsId = namespaceIdOf(state, el)
+    return !!nsId && nsId !== defaultNsId && !!nsById.get(nsId)?.vocabulary
+  }
   // a prefixed name written in full, or null
   const expandIri = (t) => {
     if (t.startsWith(':')) return base + t.slice(1)
@@ -323,13 +336,33 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     }
   }
 
+  // the IRIs of reused terms, and of the schema's own
+  const reusedIris = new Set(), ownIris = new Set()
+  for (const el of [...ots, ...objectified.values(), ...facts]) {
+    const fi = info.get(el.id)
+    const iris = [iriOf.get(el.id), fi?.p, fi?.cls, fi?.inverse, ...(fi?.rho ?? [])].filter(Boolean)
+    for (const i of iris) (isReused(el) ? reusedIris : ownIris).add(i)
+  }
+  for (const i of reusedIris) ownIris.delete(i)
+  if (bound) for (const n of nsById.values()) if (n.vocabulary && usedNamespaces.has(n.id) && !n.iri) warn(`The namespace ${n.prefix} is marked as an existing vocabulary but has no IRI: its terms are written below the base.`)
+
   // names only (the Inspector's defaults, owlSettings.js)
-  if (namesOnly) return { base, iriOf, info, prefixIri, report }
+  if (namesOnly) return { base, iriOf, info, prefixIri, report, reusedIris }
 
   // ── Turtle ────────────────────────────────────────────────────────────────
-  const sections = { classes: [], datatypes: [], properties: [], structure: [], constraints: [] }
+  const sections = { classes: [], datatypes: [], properties: [], structure: [], constraints: [], alignments: [], unasserted: [] }
+  const reusedDecls = []   // the reused terms declared
   const block = (sink, subject, pairs, comment) => {
-    const ps = pairs.filter(p => p && p[1] != null && p[1] !== '')
+    let ps = pairs.filter(p => p && p[1] != null && p[1] !== '')
+    if (reusedIris.has(subject) && sink !== sections_meta) {
+      // a reused term: its type, and the schema's own words about it in
+      // FreeFBM's annotations; nothing in RDFS, OWL or SKOS
+      const MOVED = { 'rdfs:label': 'ffbm:label', 'rdfs:comment': 'ffbm:comment', 'skos:note': 'ffbm:note', 'rdfs:domain': 'ffbm:domain', 'rdfs:range': 'ffbm:range' }
+      ps = ps.flatMap(([p, o]) => p === 'a' || !/^(rdfs|owl|skos|rdf):/.test(p) ? [[p, o]] : MOVED[p] ? [[MOVED[p], o]] : [])
+      ps.push(['ffbm:reused', 'true'])
+      reusedDecls.push(subject)
+      comment = `${comment ? `${comment}; ` : ''}a term of an existing vocabulary: declared by its type only (OWL 2 DL wants a declaration while the vocabulary is not imported)`
+    }
     if (comment) sink.push(`# ${comment}`)
     sink.push(`${subject}${ps.map(([p, o], i) => `${i ? ' ;\n    ' : ' '}${p} ${Array.isArray(o) ? o.join(', ') : o}`).join('')} .`)
     sink.push('')
@@ -344,8 +377,28 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   }
   const list = (items) => `( ${items.join(' ')} )`
 
+  // An axiom with a reused term on its left (and none of the schema's own
+  // terms there) would change what the vocabulary means for everyone who uses
+  // it: its Turtle is kept as the text of an ffbm:unasserted annotation (on
+  // the term, else on the ontology), which FreeFBM's import reads as the
+  // axiom and other tools as a comment, and the shapes check it.
+  const TERM_RE = /(?:[A-Za-z][\w-]*)?:[A-Za-z_][\w-]*(?:\.[\w-]+)*/g
+  const aboutReused = (text) => {
+    if (!reusedIris.size) return false
+    const els = (String(text).match(TERM_RE) ?? []).filter(t => reusedIris.has(t) || ownIris.has(t))
+    return els.length > 0 && els.every(t => reusedIris.has(t))
+  }
+  let unassertedCount = 0
+  const unasserted = (s, p, o, comment, pre = [], ann = []) => {
+    unassertedCount++
+    const text = [...pre, `${s} ${p === 'rdf:type' ? 'a' : p} ${o} .`,
+      ...(ann.length ? [`[] a owl:Axiom ; owl:annotatedSource ${s} ; owl:annotatedProperty ${p} ; owl:annotatedTarget ${o}${annText(ann)} .`] : [])].join('\n')
+    const on = /^[A-Za-z]*:[A-Za-z_]/.test(s) ? s : `<${baseStem}>`
+    sections.unasserted.push(...(comment ? [`# ${comment}`] : []), `${on} ffbm:unasserted ${turtleString(text)} .`, '')
+  }
   // O_s axioms, with their annotation
   const osAxiom = (s, p, o, comment, pre = [], ann = []) => {
+    if (aboutReused(s)) return unasserted(s, p, o, comment, pre, [['ffbm:part', '"O_s"'], ...ann])
     const sink = sections.structure
     if (comment) sink.push(`# ${comment}`)
     sink.push(...pre, `${s} ${p} ${o} .`)
@@ -366,6 +419,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     return false
   }
   const ocAxiom = (text, comment) => {
+    if (aboutReused(text.startsWith('[]') ? text : text.split(/\s/)[0])) { unassertedCount++; return }
     if (leftOut()) return
     if (ocSeen.has(text)) return
     ocSeen.add(text); ocCount++
@@ -375,6 +429,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // an O_c axiom (s p o) of a constraint, with the constraint's annotations;
   // labelled(pre) writes o with a labelled blank node the annotation can name
   const ocAx = (s, p, oInline, comment, ann = [], labelled = null) => {
+    if (aboutReused(s)) { const pre = []; return unasserted(s, p, labelled ? labelled(pre) : oInline, comment, pre, ann) }
     if (leftOut()) return
     const shown = p === 'rdf:type' ? 'a' : p
     const text = `${s} ${shown} ${oInline} .`
@@ -419,6 +474,12 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // an O_c axiom (s p o) whose subject and object may be class expressions,
   // with the constraint's annotations (the blank nodes are then labelled)
   const ocExpr = (s, p, o, comment, ann = []) => {
+    if (aboutReused(inlineOf(s))) {
+      const pre = []
+      const name = (x) => { if (typeof x === 'string') return x; if (x.list) return labelledList(x.list, pre); const b = blank(); pre.push(`${b} ${x.body} .`); return b }
+      const sn = name(s), on = name(o)
+      return unasserted(sn, p, on, comment, pre, ann)
+    }
     if (leftOut()) return
     const text = `${inlineOf(s)} ${p} ${inlineOf(o)} .`
     if (!ann.length || ocSeen.has(text)) return ocAxiom(text, comment)
@@ -660,6 +721,47 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     }
   }
 
+  // ── alignments (stage 6b): an element of an ontology-bound schema aligned
+  // with terms of other ontologies, el.owl.align = [{ rel, iri }]; written as
+  // the OWL axiom, marked ffbm:alignment, and not checked by the shapes
+  // (until that ontology is imported and the alignment is a mapping rule)
+  const externalDecls = new Map()   // full IRI → its declared type
+  let alignCount = 0
+  if (bound) {
+    const aligned = [
+      ...ots.filter(o => o.kind === 'entity').map(o => ({ el: o, s: iriOf.get(o.id), kind: 'class' })),
+      ...[...objectified.values()].filter(f => info.has(f.id)).map(f => ({ el: f, s: iriOf.get(f.id), kind: 'class' })),
+      ...[...info.values()].filter(fi => fi.mode === 'unary' || (fi.mode === 'reified' && !fi.objectified)).map(fi => ({ el: fi.f, s: fi.cls, kind: 'class' })),
+      ...[...info.values()].filter(fi => fi.mode === 'property').map(fi => ({ el: fi.f, s: fi.p, kind: fi.data ? 'data' : 'object' })),
+    ]
+    for (const o of ots) if (o.kind === 'value' && alignmentsOf(o).length) warn(`${o.name}: value types are not aligned (only classes and properties are).`)
+    const PRED = {
+      class: { equivalent: 'owl:equivalentClass', sub: 'rdfs:subClassOf' },
+      object: { equivalent: 'owl:equivalentProperty', sub: 'rdfs:subPropertyOf', inverse: 'owl:inverseOf' },
+      data: { equivalent: 'owl:equivalentProperty', sub: 'rdfs:subPropertyOf' },
+    }
+    const DECL = { class: 'owl:Class', object: 'owl:ObjectProperty', data: 'owl:DatatypeProperty' }
+    const SIGN = { equivalent: '≡', sub: '⊑', inverse: 'inverse of' }
+    for (const { el, s: subj, kind } of aligned) {
+      for (const a of alignmentsOf(el)) {
+        const full = expandTerm(a.iri, state.namespaces ?? [])
+        const label = el.name ?? el.objectifiedName ?? factLabel(el)
+        if (!full) { warn(`${label}: the alignment target ${a.iri} is no IRI (write a full IRI or prefix:name with a known prefix).`); continue }
+        const pred = PRED[kind][a.rel]
+        if (!pred) { warn(`${label}: a data property has no inverse; the alignment with ${a.iri} is left out.`); continue }
+        const o = `<${full}>`
+        sections.alignments.push(`# ${lname(subj)} ${SIGN[a.rel]} ${a.iri}`, `${subj} ${pred} ${o} .`,
+          `[] a owl:Axiom ; owl:annotatedSource ${subj} ; owl:annotatedProperty ${pred} ; owl:annotatedTarget ${o} ; ffbm:alignment ${turtleString(a.iri)} .`, '')
+        if (!externalDecls.has(full) && !reusedIris.has(o)) externalDecls.set(full, DECL[kind])
+        alignCount++
+      }
+    }
+    // the terms aligned with, declared by their type (OWL 2 DL wants it while
+    // their ontology is not imported)
+    if (externalDecls.size) sections.alignments.push('# the terms aligned with, declared by their type only',
+      ...[...externalDecls].map(([i, t]) => `<${i}> a ${t} .`), '')
+  }
+
   // ── O_s: subtype links ────────────────────────────────────────────────────
   const supersOf = new Map()
   for (const st of allSubtypes) {
@@ -775,7 +877,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ...[...info.values()].filter(fi => fi.mode === 'reified' && !supersOf.has(fi.f.id)).map(fi => fi.cls),
   ]
   if (roots.length > 1) {
-    ocAxiom(`[] a owl:AllDisjointClasses ; owl:members ${list(roots)} .`, 'the root types are disjoint')
+    // reused classes are left out of the axiom (the shapes keep them)
+    const owlRoots = roots.filter(r => !reusedIris.has(r))
+    if (owlRoots.length > 1) ocAxiom(`[] a owl:AllDisjointClasses ; owl:members ${list(owlRoots)} .`, 'the root types are disjoint')
+    else if (owlRoots.length < roots.length) unassertedCount++
     sh.rootsDisjoint(roots)
   }
   // closed shapes on the roots, over the properties of each root's hierarchy
@@ -908,6 +1013,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ['noConstruct', 'note', (l) => `Derivation rules without a CONSTRUCT query in the .derive.rq file: ${l}.`],
     ['notChecked', 'warn', (l) => `Not checked by the shapes: ${l}.`],
   ]
+  if (reusedDecls.length) note(`Terms of existing vocabularies, declared by their type only (labels, comments, domains and ranges as ffbm: annotations): ${reusedDecls.join(', ')}.${unassertedCount ? ` ${unassertedCount} axiom${unassertedCount === 1 ? '' : 's'} about them that would change what the vocabulary says ${unassertedCount === 1 ? 'is' : 'are'} not asserted (ffbm:Unasserted, or left to the shapes); the shapes check ${unassertedCount === 1 ? 'it' : 'them'}.` : ''}`)
+  if (alignCount) note(`${alignCount} alignment${alignCount === 1 ? '' : 's'} with other ontologies written as OWL axioms (ffbm:alignment); not checked until that ontology is imported.`)
   for (const [key, level, text] of TEMPLATES) {
     const items = lists.get(key)
     if (!items?.length) continue
@@ -949,7 +1056,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
         ['ffbm:namespacePrefix', turtleString(n.prefix)], ['ffbm:namespaceIri', turtleString(nsIri)],
         ['ffbm:colour', n.colour ? turtleString(n.colour) : null], ['rdfs:comment', n.description ? turtleString(n.description) : null],
         ['ffbm:defaultNamespace', n.id === defaultNsId ? 'true' : null],
-      ], 'namespace')
+        ['ffbm:vocabulary', bound && n.vocabulary ? 'true' : null],
+      ], bound && n.vocabulary ? 'namespace of an existing vocabulary, whose terms the schema reuses' : 'namespace')
     }
     note(`${nsRecords.length} namespace${nsRecords.length > 1 ? 's' : ''}: ${nsRecords.map(n => `${n.prefix} (${n.id === defaultNsId ? base : prefixIri.get(nsPrefix.get(n.id))})`).join(', ')}.`)
   }
@@ -1039,6 +1147,17 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       `    rdfs:comment ${turtleString('The constraints (by their FreeFBM keys) said by OWL axioms only: the shapes that check them are deactivated.')} .`,
       'ffbm:shaclOnly a owl:AnnotationProperty ;',
       `    rdfs:comment ${turtleString('The constraints (by their FreeFBM keys) said by SHACL shapes only: their OWL axioms are left out.')} .`,
+      ...(alignCount ? ['ffbm:alignment a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString('On an axiom that aligns an element of the schema with a term of another ontology, the term as the schema writes it. Not checked by the shapes.')} .`] : []),
+      ...(reusedDecls.length || (state.namespaces ?? []).some(n => n.vocabulary && usedNamespaces.has(n.id)) ? [
+        'ffbm:vocabulary a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString('true on a namespace of an existing vocabulary, whose terms the schema reuses as they are.')} .`,
+        'ffbm:reused a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString("true on a term of an existing vocabulary that the schema reuses: the schema's labels, comments, domain and range of it are ffbm:label, ffbm:comment, ffbm:domain and ffbm:range, so as not to change what the vocabulary says.")} .`,
+        ...['label', 'comment', 'note', 'domain', 'range'].map(x => `ffbm:${x} a owl:AnnotationProperty .`),
+        'ffbm:unasserted a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString('An axiom about terms of an existing vocabulary that the schema says but does not assert, as Turtle (with the prefixes of this file): asserted, it would change what the vocabulary means. The shapes check it.')} .`,
+      ] : []),
     ] : []),
     'ffbm:default a owl:AnnotationProperty ;',
     `    rdfs:comment ${turtleString('The value of a custom property on an element that has none of its own.')} .`,
@@ -1052,6 +1171,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     ...part('Properties: binary fact types and the roles of reified ones', sections.properties),
     ...part('Structure (O_s): subtype links and identifiers', sections.structure),
     ...part('Constraints (O_c)', sections.constraints),
+    ...part('Alignments with other ontologies (not checked)', sections.alignments),
+    ...part('Axioms about terms of existing vocabularies (not asserted)', sections.unasserted),
     ...part('Metadata: custom properties and groups', sections_meta),
   ].join('\n').replace(/\n{3,}/g, '\n\n')
 
