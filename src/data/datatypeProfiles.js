@@ -69,6 +69,7 @@ export const PROFILES = [
       { id: 'xs:token',            name: 'xs:token',            params: [] },
       { id: 'xs:language',         name: 'xs:language',         params: [] },
       { id: 'xs:anyURI',           name: 'xs:anyURI',           params: [] },
+      { id: 'rdf:langString',      name: 'rdf:langString',      params: [] },
       { id: 'xs:Name',             name: 'xs:Name',             params: [] },
       { id: 'xs:NCName',           name: 'xs:NCName',           params: [] },
       { id: 'xs:ID',               name: 'xs:ID',               params: [] },

@@ -15,6 +15,7 @@ import { Parser, DataFactory } from 'n3'
 import { parseFormulaText } from '../logic/formulaText.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
 import { asGraphical } from '../mapping/recognise.js'
+import { languageForm } from '../logic/languageForms.js'
 import { sparqlFormula, coreFormula, tidyCounts, canon, Unreadable } from './shapeFormulas.js'
 import { exportOwl, defaultOwlBase, namespaceIriBelow } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
@@ -648,6 +649,7 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
       },
       valuePropsOf: (v) => into.get(v) ?? [],
       superOf: sups,
+      langString: (id) => otById.get(id)?.datatypeAssignment?.datatypeId === 'rdf:langString',
       below,
     }
   }
@@ -1211,6 +1213,8 @@ function constraintOf(formula, { typeById, subtypes, kind, playerOf = null }) {
       if (seq.every(Boolean) && t) return asFrequency({ ...base, constraintType: 'uniqueness', sequences: [seq], targetObjectTypeId: t.typeId, ...queriesOf([{ free: vars, body: n.body, target: t }], seq.map(s => [s]), playerOf) })
     }
   }
+  // what SHACL's language components say stays a formula constraint
+  if (languageForm(formula)) return { constraintType: 'formula', rule }
   let gr = null
   try { gr = asGraphical(rule) } catch { gr = null }
   if (gr) {

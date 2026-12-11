@@ -38,7 +38,7 @@
 
 import { DataFactory } from 'n3'
 import { Graph, constraintOfFormula } from './owl.js'
-import { sparqlFormula, tidyCounts } from './shapeFormulas.js'
+import { sparqlFormula, tidyCounts, languageResidual } from './shapeFormulas.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
 import { exportOwl } from '../export/owl.js'
 import { readPopulationGraph } from '../export/owlData.js'
@@ -62,7 +62,8 @@ const XS_PROFILE = new Set(['string', 'normalizedString', 'token', 'language', '
   'nonNegativeInteger', 'positiveInteger', 'float', 'double', 'boolean', 'dateTime', 'dateTimeStamp', 'date', 'time', 'duration', 'dayTimeDuration',
   'yearMonthDuration', 'gYear', 'gYearMonth', 'gMonth', 'gMonthDay', 'gDay', 'base64Binary', 'hexBinary'])
 const xsType = (iri) => {
-  const x = iri?.startsWith(XSD) ? iri.slice(XSD.length) : iri === `${RDF}langString` || iri === `${RDF}PlainLiteral` || iri === `${RDFS}Literal` ? 'string' : null
+  if (iri === `${RDF}langString`) return { profileId: 'xmlschema', datatypeId: 'rdf:langString', params: {} }
+  const x = iri?.startsWith(XSD) ? iri.slice(XSD.length) : iri === `${RDF}PlainLiteral` || iri === `${RDFS}Literal` ? 'string' : null
   return { profileId: 'xmlschema', datatypeId: `xs:${x && XS_PROFILE.has(x) ? x : 'string'}`, params: {} }
 }
 
@@ -1180,10 +1181,11 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
         if (!t) throw new Unsupported(`sh:${r.kind} about no type of this schema`)
         const x = { typeId: t }
         const guard = named(r.focus) ? { t: 'true' } : phi(r.focus, x)
-        const a = stepOf(r.p, x), b = stepOf(r.q, x)
-        if (a.vars || b.vars) throw new Unsupported(`sh:${r.kind} on a role of a fact type that is not objectified`)
+        const a = stepOf(r.p, x), b = r.q ? stepOf(r.q, x) : null
+        if (a.vars || b?.vars) throw new Unsupported(`sh:${r.kind} on a role of a fact type that is not objectified`)
         let body
-        if (r.kind === 'equals' || r.kind === 'disjoint') {
+        if (r.kind === 'uniqueLang' || r.kind === 'languageIn') body = languageResidual(r, a)
+        else if (r.kind === 'equals' || r.kind === 'disjoint') {
           const bAtom = { ...b.atom, args: b.atom.args.map(v => v === b.y ? a.y : v) }
           body = { t: 'forall', vars: [a.y], body: r.kind === 'equals' ? { t: 'iff', left: a.atom, right: bAtom } : { t: 'not', arg: { t: 'and', args: [a.atom, bAtom] } } }
         } else body = { t: 'forall', vars: [a.y, b.y], body: { t: 'implies', left: { t: 'and', args: [a.atom, b.atom] }, right: { t: 'vcmp', op: r.kind === 'lessThan' ? '<' : '≤', left: a.y, right: b.y } } }
@@ -1248,6 +1250,7 @@ export function importPlainOwl({ quads, prefixes = {}, extra = null, asConstrain
         return null
       },
       valuePropsOf: (v) => into.get(v) ?? [],
+      langString: (id) => otById.get(id)?.datatypeAssignment?.datatypeId === 'rdf:langString',
       superOf: supsT,
       below: belowT,
     }

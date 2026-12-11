@@ -69,7 +69,7 @@
 // checked by sh:datatype in the shapes (Jan, 2026-12-05).
 
 import { findRefMode, findCompositePI } from '../utils/refMode.js'
-import { valueKindName } from '../utils/datatypeValues.js'
+import { valueKindName, splitLangString } from '../utils/datatypeValues.js'
 import { isDeonticUniqueness, isDeonticMandatory } from '../logic/modality.js'
 import { writePopulationGraph, dataLocal, nodeIri } from './owlData.js'
 import { referenceList } from './individuals.js'
@@ -82,6 +82,7 @@ import { formalise } from '../logic/constraintFormulas.js'
 import { formulaToString } from '../logic/renderFormula.js'
 import { formulaToText } from '../logic/formulaText.js'
 import { referenceParts } from '../logic/derivationRule.js'
+import { languageForm } from '../logic/languageForms.js'
 import { formulaShapes, constructQuery, Unsupported } from './formulaSparql.js'
 
 export const FFBM_NS = 'https://freefbm.org/ns/owl#'
@@ -102,6 +103,7 @@ const DATATYPE = {
   string: 'xsd:string', text: 'xsd:string', integer: 'xsd:integer', decimal: 'xsd:decimal',
   float: 'xsd:double', boolean: 'xsd:boolean', yesNo: 'xsd:boolean', datetime: 'xsd:dateTime',
   language: 'xsd:language', binary: 'xsd:hexBinary', hexBinary: 'xsd:hexBinary', base64Binary: 'xsd:base64Binary',
+  langString: 'rdf:langString',
 }
 const DATATYPE_OWL = new Set(Object.values(DATATYPE))
 // Sorts whose XML Schema datatype is not in the OWL 2 datatype map.
@@ -118,6 +120,13 @@ const upper1 = (w) => w ? w[0].toUpperCase() + w.slice(1) : ''
 const lower1 = (w) => w ? w[0].toLowerCase() + w.slice(1) : ''
 export const pascalName = (t) => words(t).map(upper1).join('')
 export const camelName = (t) => lower1(pascalName(t))
+
+// A text with its language (text@tag) as a Turtle literal "text"@tag; a
+// value that is not one stays a plain string (the shapes then refuse it).
+export function langLiteral(v) {
+  const l = splitLangString(v)
+  return l ? `${turtleString(l.text)}@${l.lang}` : turtleString(String(v))
+}
 
 // A Turtle string literal.
 export function turtleString(s) {
@@ -526,7 +535,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   const rangeParts = (range, dt) => {
     if (!range?.length || !dt) return null
     const num = NUM_DT[dt]
-    if (!num && dt !== 'xsd:string') return null
+    if (!num && dt !== 'xsd:string' && dt !== 'rdf:langString') return null
     const ok = (v) => num.test(String(v).trim())
     const out = []
     for (const r of range) {
@@ -543,7 +552,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     }
     return out
   }
-  const typedLit = (v, dt) => dt === 'xsd:string' ? turtleString(v) : `${turtleString(v)}^^${dt}`
+  const typedLit = (v, dt) => dt === 'xsd:string' ? turtleString(v) : dt === 'rdf:langString' ? langLiteral(v) : `${turtleString(v)}^^${dt}`
+  const listed_ = (dt) => dt === 'xsd:string' || dt === 'rdf:langString'
   // OWL: a data range over dt
   const owlRange = (parts, dt) => {
     const ones = parts.filter(x => x.one != null).map(x => typedLit(x.one, dt))
@@ -560,10 +570,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   // SHACL Core: node constraints on a value
   const shRange = (parts, dt) => {
     const items = []
-    const strings = parts.filter(x => x.one != null && dt === 'xsd:string')
+    const strings = parts.filter(x => x.one != null && listed_(dt))
     if (strings.length) items.push(`sh:in ( ${strings.map(x => typedLit(x.one, dt)).join(' ')} )`)
     for (const x of parts) {
-      if (x.one != null && dt === 'xsd:string') continue
+      if (x.one != null && listed_(dt)) continue
       if (x.one != null) { items.push(`sh:minInclusive ${typedLit(x.one, dt)} ; sh:maxInclusive ${typedLit(x.one, dt)}`); continue }
       const c = []
       if (x.lo != null) c.push(`${x.loOpen ? 'sh:minExclusive' : 'sh:minInclusive'} ${typedLit(x.lo, dt)}`)
@@ -1572,6 +1582,21 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       })
     }
 
+    // ── texts with their language (feature 6) ────────────────────────────────
+    // Formula constraints of SHACL's two language components, about one data
+    // property's values: at most one per language (sh:uniqueLang)
+    //   ∀x ∀v ∀w (F(x, v) ∧ F(x, w) ∧ lang(v) ≈ lang(w) → v ≈ w)
+    // and in one of a list of languages (sh:languageIn)
+    //   ∀x ∀v (F(x, v) → langMatches(lang(v), 'en') ∨ …)
+    for (const c of constraints) {
+      if (c.constraintType !== 'formula') continue
+      const e = entryOf(c.id)
+      if (!e?.formula || e.formula.t === 'obligatory') continue
+      const r = languageShape(e.formula)
+      if (!r) continue
+      coreShape(c.id, 'Formula constraint', { targets: [`sh:targetSubjectsOf ${r.p}`], body: [`sh:property [ sh:path ${r.p} ; ${r.body} ]`] }, c)
+    }
+
     // ── named individuals: reference data (feature 8) ────────────────────────
     for (const o of ots) {
       const ind = individualsOf(o)
@@ -1582,7 +1607,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const dt = shDatatype.get(ind.vtId) ?? 'xsd:string'
       const iris = ind.values.map(v => `<${nodeIri(templates.get(o.id) ?? null, dataNs, cls, [v])}>`)
       if (new Set(iris).size < iris.length) { warn(`${o.name}: two of its named individuals get the same IRI from its template, so they are not written.`); continue }
-      const lit = (v) => dt === 'xsd:string' || dt === 'rdfs:Literal' ? turtleString(v) : `${turtleString(v)}^^${dt}`
+      const lit = (v) => dt === 'xsd:string' || dt === 'rdfs:Literal' ? turtleString(v) : dt === 'rdf:langString' ? langLiteral(v) : `${turtleString(v)}^^${dt}`
       ind.values.forEach((v, i) => {
         sections.individuals.push(`${iris[i]} a owl:NamedIndividual , ${cls} ;`,
           ...(fi?.mode === 'property' ? [`    ${fi.p} ${lit(v)} ;`] : []),
@@ -1734,7 +1759,8 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
   function sparqlCtx() {
     if (sparqlCtx.value) return sparqlCtx.value
     const XSD = 'http://www.w3.org/2001/XMLSchema#'
-    const fullIri = (t) => t.startsWith('xsd:') ? `<${XSD}${t.slice(4)}>` : expandIri(t) ? `<${expandIri(t)}>` : t
+    const fullIri = (t) => t.startsWith('xsd:') ? `<${XSD}${t.slice(4)}>` : t.startsWith('rdf:') ? `<http://www.w3.org/1999/02/22-rdf-syntax-ns#${t.slice(4)}>`
+      : expandIri(t) ? `<${expandIri(t)}>` : t
     const valueProps = new Map()
     for (const fi of info.values()) {
       if (fi.mode === 'property' && fi.data) { const v = fi.f.roles[fi.obj].objectTypeId; valueProps.set(v, [...(valueProps.get(v) ?? []), fi.p]) }
@@ -1876,6 +1902,15 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       } else take(head)
       return { vars, cond, head: atoms, binds, mint }
     }
+  }
+
+  // sh:uniqueLang or sh:languageIn on a data property, for a formula of one
+  // of their two forms (src/logic/languageForms.js), or null
+  function languageShape(formula) {
+    const r = languageForm(formula)
+    const fi = r && info.get(r.factId)
+    if (fi?.mode !== 'property' || !fi.data || r.x !== fi.subj) return null
+    return { p: fi.p, body: r.kind === 'uniqueLang' ? 'sh:uniqueLang true' : `sh:languageIn ( ${r.tags.map(turtleString).join(' ')} )` }
   }
 
   function formulaConstraints() {

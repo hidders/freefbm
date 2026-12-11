@@ -1,0 +1,9 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <http://example.org/lib#> .
+
+ex:BookShape a sh:NodeShape ;
+  sh:targetClass ex:Book ;
+  sh:property [ sh:path ex:title ; sh:datatype rdf:langString ; sh:minCount 1 ; sh:uniqueLang true ; sh:languageIn ( "en" "nl" ) ] ;
+  sh:property [ sh:path ex:isbn ; sh:datatype xsd:string ; sh:maxCount 1 ] .

@@ -1267,6 +1267,35 @@ type with few values (a reference mode's list) as each of them before it
 calls a constraint lost: Generate's mapping then keeps \ax{ObjectOneOf}
 as implied by the value range.
 
+\paragraph{Stage 6f (done): text with its language.}
+Feature 6. A value type may have the datatype \iri{rdf:langString}: its
+values are pairs of a text and a language tag (BCP~47, compared in lower
+case), written \code{text@tag} in a population; two values are equal when
+both parts are, and they are ordered by text within one language only. FBM
+logic gets the data operators $\mathsf{lang}(v)$ (the tag, of sort
+\emph{language}), $\mathsf{str}(v)$ (the text), $\mathsf{strlang}(t, l)$ and the
+predicate $\mathsf{langMatches}(t, r)$ ($t$ is $r$ or a tag below it, as
+SPARQL's basic filtering). SHACL's two language components are formulas
+over a binary $F(x, v)$ whose values are such texts:
+\[
+\begin{array}{ll}
+\iri{sh:uniqueLang true} & \forall x\, \forall v\, \forall w\,
+  (F(x, v) \land F(x, w) \land \mathsf{lang}(v) \approx \mathsf{lang}(w) \to v \approx w)\\
+\iri{sh:languageIn}\ (t_1 \dots t_n) & \forall x\, \forall v\,
+  (F(x, v) \to \mathsf{langMatches}(\mathsf{lang}(v), t_1) \lor \dots \lor
+  \mathsf{langMatches}(\mathsf{lang}(v), t_n))
+\end{array}
+\]
+The export writes a formula constraint of either form on a data property
+from its subject as that Core component (other formulas with these
+operators as SPARQL: \code{LCASE(LANG(?v))}, \code{STR}, \code{STRLANG},
+\code{LANGMATCHES}), and every import reads the components back as these
+formulas: the annotated import as formula constraints, the plain SHACL
+import and the RDF profile as residual shapes. OWL has no axiom for either,
+so they are always shapes. Accounting builds violations of conditions that
+hold data terms by trying sample values of each kind for the labelled nulls
+they read, so Generate's mapping keeps both forms.
+
 % ════════════════════════════════════════════════════════════════════════════
 \section{Example}
 \label{sec:example}

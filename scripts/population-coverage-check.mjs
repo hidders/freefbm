@@ -52,6 +52,9 @@ const evaluatorOf = (s) => makePopulationEvaluator((s.subtypes ?? []).some(x => 
   ? withInheritedIdentifiers(s, [...new Set((s.objectTypes ?? []).map(o => o.schemaId))]).state : s)
 const { formalise } = await load('/src/logic/constraintFormulas.js')
 const { formulaToRule } = await load('/src/logic/formulaToRule.js')
+const { checkFormulaConstraint } = await load('/src/logic/formulaConstraint.js')
+const { upgradeRule } = await load('/src/logic/derivationRule.js')
+const { makeContext } = await load('/src/logic/constraintFormulas.js')
 const { valueKindOf } = await load('/src/utils/datatypeValues.js')
 const { VARIANTS } = await load('/scripts/coverage-fixtures.mjs')
 const { createMutator, STRUCTURAL, popsOf } = await load('/scripts/lib/populationMutations.mjs')
@@ -123,7 +126,7 @@ function check(s, entries, tally, label) {
   for (const e of entries) {
     const t = tally.byKey.get(e.key)
     let r
-    try { r = ev.closedFormula(e.rule) } catch (err) { r = { error: err } }
+    try { r = ev.closedFormula(e.rule, e.typing) } catch (err) { r = { error: err } }
     if (r.error) { t.undecided++; continue }
     const matching = issues.filter(e.match)
     const reported = matching.length > 0
@@ -141,6 +144,7 @@ function checkState(name, state) {
   const raw = [...ctx.entries, ...(ctx.implicit?.participation ?? [])]
   const entries = [], unchecked = []
   const noFormula = []
+  const fctx = makeContext(state)
   for (const e of raw) {
     if (BY_CONSTRUCTION(e)) continue
     if (!e.formula) { if (e.note && !/holds for any|says nothing|Spans every role/.test(e.note)) noFormula.push(e); continue }
@@ -148,7 +152,10 @@ function checkState(name, state) {
     if (!match) { unchecked.push(e); continue }
     let rule
     try { rule = formulaToRule(e.formula.t === 'obligatory' ? e.formula.arg : e.formula) } catch { unchecked.push({ ...e, why: 'formula not evaluable' }); continue }
-    entries.push({ ...e, match, rule })
+    // the sorts of its data terms, as a formula constraint's check gives them
+    const typing = { sorts: new Map(), params: new Map() }
+    try { checkFormulaConstraint({ id: 'coverage', constraintType: 'formula', rule }, state, fctx, typing) } catch {}
+    entries.push({ ...e, match, rule: upgradeRule(rule), typing })
   }
   const tally = { byKey: new Map(entries.map(e => [e.key, { entry: e, caught: 0, held: 0, missed: 0, falseAlarm: 0, undecided: 0, modality: 0 }])), unknownKinds: new Set() }
 

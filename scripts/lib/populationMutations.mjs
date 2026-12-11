@@ -76,6 +76,9 @@ export function createMutator({ seed = 1, computePopulationIssues, valueKindOf, 
       case 'boolean': return rand() < 0.5 ? 'true' : 'false'
       case 'yesNo': return rand() < 0.5 ? 'yes' : 'no'
       case 'date': return `2026-0${1 + Math.floor(rand() * 9)}-1${Math.floor(rand() * 9)}`
+      // a text in one of a few languages, some of them outside a list (de) or below one (en-GB)
+      case 'langString': return `t${Math.abs(n) % 4}@${['en', 'nl', 'fr', 'de', 'en-GB'][Math.floor(rand() * 5)]}`
+      case 'language': return ['en', 'nl', 'fr', 'de', 'en-gb'][Math.floor(rand() * 5)]
       default: return `v${Math.abs(n)}`
     }
   }

@@ -25,7 +25,7 @@
 // Values of a value type that no fact uses are not in the graph (values are
 // literals, not nodes): the note's condition (F3), value-reduced populations.
 
-import { turtleString } from './owl.js'
+import { turtleString, langLiteral } from './owl.js'
 import { expandTemplate, defaultDataNs } from './iriTemplates.js'
 
 // The name a class gives the data nodes it names (:Room → Room, b:Room →
@@ -117,6 +117,8 @@ export function writePopulationGraph(ctx, data) {
     const s = String(v).trim()
     const dt = shDatatype.get(vtId)
     if (!dt || dt === 'xsd:string') return turtleString(String(v))
+    if (dt === 'rdf:langString') return langLiteral(v)
+    if (dt === 'xsd:language') return `${turtleString(s.toLowerCase())}^^xsd:language`
     if (dt === 'xsd:boolean') {
       if (/^(true|yes|1)$/i.test(s)) return '"true"^^xsd:boolean'
       if (/^(false|no|0)$/i.test(s)) return '"false"^^xsd:boolean'
@@ -235,7 +237,9 @@ export function readPopulationGraph(ctx, quads) {
     return t.replace(/^<|>$/g, '')
   }
   const sp = new Map(), po = new Map(), typed = new Map()
-  const k = (t) => t.termType === 'Literal' ? `"${t.value}"` : t.value
+  // a literal with a language is the value text@tag (rdf:langString)
+  const litValue = (t) => t.language ? `${t.value}@${t.language.toLowerCase()}` : t.value
+  const k = (t) => t.termType === 'Literal' ? `"${litValue(t)}"` : t.value
   const push = (m, key, v) => { if (!m.has(key)) m.set(key, []); m.get(key).push(v) }
   const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type'
   for (const q of quads) {
@@ -274,8 +278,8 @@ export function readPopulationGraph(ctx, quads) {
   const cellOf = (t, typeId, seen = new Set()) => {
     if (!t) return null
     if (t.termType === 'Literal') {
-      if (typeId && !isClassId(typeId)) addCell(typeId, t.value)
-      return t.value
+      if (typeId && !isClassId(typeId)) addCell(typeId, litValue(t))
+      return litValue(t)
     }
     const key = `${typeId}|${t.value}`
     if (memo.has(key)) return memo.get(key)
