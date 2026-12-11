@@ -62,6 +62,10 @@ export function loadViews(raw, schemaIds) {
           head: r.head.factId ? { factId: r.head.factId } : { typeId: r.head.typeId },
           rule: r.rule ?? (r.head.factId ? emptyFactRule() : hole()),
         })),
+      // made by Check alignments (rdf/alignments.js): { ormSchemaId, direction, issues }
+      ...(v.alignment && typeof v.alignment === 'object' && schemaIds.has(v.alignment.ormSchemaId) && {
+        alignment: { ormSchemaId: v.alignment.ormSchemaId, direction: v.alignment.direction === 'back' ? 'back' : 'to',
+          issues: Array.isArray(v.alignment.issues) ? v.alignment.issues.map(String) : [] } }),
     }))
 }
 

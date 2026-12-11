@@ -229,6 +229,7 @@ function buildMenu(win) {
         { label: 'Import schema', submenu: [
           { label: 'NORMA .orm…', click: send('menu:importNorma') },
           { label: 'OWL ontology and SHACL shapes…', click: send('menu:importRdf') },
+          { label: 'OWL ontology into this file…', click: send('menu:importRdfInto') },
           { label: 'SQL DDL (PostgreSQL, Oracle, SQL Server, MySQL or SQLite)…', click: send('menu:importSql') },
         ] },
         { label: 'Export schema', submenu: [
@@ -297,6 +298,7 @@ function buildMenu(win) {
         { type: 'separator' },
         { id: 'schema:generateTables', label: 'Generate tables…',       click: schemaAction('schema:generateTables') },
         { id: 'schema:generateOntology', label: 'Generate ontology',    click: schemaAction('schema:generateOntology') },
+        { id: 'schema:checkAlignments', label: 'Check alignments',     click: schemaAction('schema:checkAlignments') },
         { id: 'schema:guessOrm',       label: 'Guess ORM2 schema…',     click: schemaAction('schema:guessOrm') },
         { id: 'schema:deriveOrm',      label: 'Derive ORM2 schema…',    click: schemaAction('schema:deriveOrm') },
         { id: 'schema:transform',      label: 'Transform…',             click: schemaAction('schema:transform') },

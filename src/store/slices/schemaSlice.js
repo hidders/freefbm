@@ -7,7 +7,8 @@ import { exportSqlDdl } from '../../relational/sqlExport.js'
 import { guessOrmSchema } from '../../relational/guessOrm.js'
 import { deriveOrmSchema } from '../../rdf/deriveOrm.js'
 import { deriveAnnotated, annotatedSourceOf, annotatedPopulation } from '../../rdf/deriveAnnotated.js'
-import { generateOntology } from '../../rdf/generateOntology.js'
+import { generateOntology, importRdfInto } from '../../rdf/generateOntology.js'
+import { alignmentViews, generatedRdfOf } from '../../rdf/alignments.js'
 import { generateRelational, withViewChoices } from '../../relational/rmap.js'
 import { runMapping, withRunApplied } from '../../mapping/runMapping.js'
 import { carryLost } from './mappingSlice.js'
@@ -447,6 +448,88 @@ export const createSchemaSlice = (set, get) => ({
     return { schemaId: schema.id, mappingId: g.mapping.id }
   },
 
+  // File › Import schema › OWL ontology into this file…: an ontology (with
+  // shapes and data) as a new RDF schema beside the open file's schemas, one
+  // undo step (stage 6c: the ontologies a schema is aligned with, for Check
+  // alignments). files: { ontology, shapes, data }. Returns its id.
+  importRdfIntoModel(files, { name = null, file = null } = {}) {
+    const st = get()
+    const schema = mkSchema('Ontology', 'rdf')
+    const r = importRdfInto(st, files, { schemaId: schema.id, name })
+    const used = new Set(st.schemas.map(x => x.name))
+    let unique = r.name
+    for (let i = 2; used.has(unique); i++) unique = `${r.name} ${i}`
+    const at = new Date().toISOString()
+    const namespaces = r.namespaces.map(n => ({ ...n, source: { ...(n.source ?? { kind: 'owl' }), ...(file && { file }), at } }))
+    set(s => ({ historyBatch: (s.historyBatch ?? 0) + 1 }))
+    try {
+      set(s => ({
+        schemas: [...s.schemas, { ...schema, ...r.schemaRecord, name: unique }],
+        namespaces: [...(s.namespaces ?? []), ...namespaces],
+        objectTypes: [...s.objectTypes, ...r.objectTypes],
+        facts: [...s.facts, ...r.facts],
+        subtypes: [...s.subtypes, ...r.subtypes],
+        constraints: [...s.constraints, ...r.constraints],
+        populations: { ...s.populations, ...r.populations },
+        factPopulations: { ...s.factPopulations, ...r.factPopulations },
+        diagrams: [...s.diagrams, r.diagram],
+        isDirty: true,
+      }))
+      get().setActiveDiagram?.(r.diagram.id)
+    } finally {
+      set(s => ({ historyBatch: Math.max(0, (s.historyBatch ?? 1) - 1) }))
+    }
+    const log = [...r.log, { level: 'note', text: `Schema ${unique} is a new RDF schema of this file, beside its other schemas.` }]
+    const aligned = st.schemas.filter(x => (x.profile ?? 'orm2') === 'orm2' && hasAlignments(st, x.id))
+    for (const o of aligned) log.push({ level: 'note', text: `${o.name} has alignments with other ontologies: Schema › Check alignments checks those with ${unique}.`, action: { label: 'Check alignments', run: 'checkAlignments', schemaId: o.id } })
+    get().setImportLog?.({ kind: 'rdf-into', source: file ?? unique, entries: log })
+    return schema.id
+  },
+
+  // Schema › Check alignments (stage 6c, alignments.js): the alignments of
+  // an ontology-bound ORM2 schema as views from its generated RDF schema
+  // (Generate ontology makes one first when there is none) into the RDF
+  // schemas of the file that hold the terms aligned with, and back for the
+  // equivalences. They replace the views an earlier check made, as one undo
+  // step, and the Mappings tab shows them; the caller runs their contract
+  // checks (runContract). Returns { viewIds, log } or null.
+  checkAlignments(ormSchemaId) {
+    let st = get()
+    const orm = st.schemas.find(x => x.id === ormSchemaId)
+    if (!orm || (orm.profile ?? 'orm2') !== 'orm2') return null
+    const log = []
+    set(s => ({ historyBatch: (s.historyBatch ?? 0) + 1 }))
+    let views
+    try {
+      let rdfId = generatedRdfOf(st, ormSchemaId)
+      if (!rdfId) {
+        rdfId = get().generateOntologyFromOrm(ormSchemaId)?.schemaId ?? null
+        st = get()
+        if (rdfId) log.push({ level: 'note', text: `Generated ${st.schemas.find(x => x.id === rdfId)?.name}: the alignments are checked over the ontology Generate ontology writes.` })
+      }
+      const rdfName = st.schemas.find(x => x.id === rdfId)?.name
+      if (rdfId) log.push({ level: 'note', text: `The alignments are read from ${orm.name} and checked over ${rdfName}, its generated ontology (generate it again after changing ${orm.name}).` })
+      const r = alignmentViews(st, ormSchemaId, rdfId)
+      views = r.views
+      for (const t of r.notes) log.push({ level: 'warn', text: t })
+      if (!r.alignments.length) log.push({ level: 'warn', text: `${orm.name} has no alignments (Inspector › Ontology › Alignments).` })
+      for (const a of r.unknown) log.push({ level: 'warn', text: `${a.el.name ?? /[^#/]*$/.exec(a.iri ?? '')?.[0] ?? a.el.id} ${a.rel === 'equivalent' ? '≡' : a.rel === 'inverse' ? 'inverse of' : '⊑'} ${a.term}: no RDF schema of this file has this term, so this alignment is not checked (File › Import schema › OWL ontology into this file… brings the ontology in).` })
+      for (const v of views) for (const t of v.alignment.issues) log.push({ level: 'warn', text: `${v.name}: ${t}` })
+      for (const v of views) log.push({ level: 'note', text: `View ${v.name}: ${v.rules.length} rule${v.rules.length === 1 ? '' : 's'}. Its contract check says which axioms and shapes of ${st.schemas.find(x => x.id === v.targetSchemaId)?.name} the constraints of ${st.schemas.find(x => x.id === v.sourceSchemaId)?.name} guarantee.` })
+      set(s => ({
+        views: [...(s.views ?? []).filter(v => v.alignment?.ormSchemaId !== ormSchemaId), ...views],
+        viewContracts: Object.fromEntries(Object.entries(s.viewContracts ?? {}).filter(([id]) => !(s.views ?? []).some(v => v.id === id && v.alignment?.ormSchemaId === ormSchemaId))),
+        isDirty: true,
+      }))
+    } finally {
+      set(s => ({ historyBatch: Math.max(0, (s.historyBatch ?? 1) - 1) }))
+    }
+    get().setBottomPanelTab?.('mappings')
+    get().setBottomPanelCollapsed?.(false)
+    get().setImportLog?.({ kind: 'alignments', source: orm.name, entries: log })
+    return { viewIds: views.map(v => v.id), log }
+  },
+
   deriveOrmFromRdf(rdfSchemaId, { ident = {}, merge = {}, asConstraints = {}, unaries = {}, reify = {}, assertions = true, diagrams = true, layout = null, annotated = true, name = null } = {}) {
     const st = get()
     const rdf = st.schemas.find(x => x.id === rdfSchemaId)
@@ -653,4 +736,9 @@ function layoutDerived(get, diagramId, layout) {
     if (res) get().applyDiagramLayout(diagramId, res)
   } catch (err) { out.push({ level: 'warn', text: `The diagram could not be laid out (${err?.message ?? err}); use Auto layout.` }) }
   return out
+}
+
+// Whether an ORM2 schema has elements aligned with other ontologies
+export function hasAlignments(state, schemaId) {
+  return [...(state.objectTypes ?? []), ...(state.facts ?? [])].some(x => x.schemaId === schemaId && x.owl?.align?.length)
 }
