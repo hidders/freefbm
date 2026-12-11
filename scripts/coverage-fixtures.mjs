@@ -218,6 +218,22 @@ export const VARIANTS = [
     },
   },
   {
+    name: 'named individuals',
+    // An ontology-bound schema (owl-profile.tex, sec:ontomode): Building is
+    // reference data, its codes a list of values whose buildings are named
+    // individuals of the ontology (feature 8), and Person's and Building's
+    // nodes are named by IRI templates (feature 3).
+    apply(file) {
+      const s = sch(file)
+      s.schemas[0].owl = { bound: true, dataNs: 'http://example.org/university/id/' }
+      const ot = (id) => s.objectTypes.find(o => o.id === id)
+      ot('ot_BuildingCode').valueRange = [{ type: 'single', value: 'MAL' }, { type: 'single', value: 'CLO' }]
+      ot('ot_Building').owl = { individuals: true, iriTemplate: 'building/{1}' }
+      ot('ot_Person').owl = { iriTemplate: 'person/{PersonNr}' }
+      return file
+    },
+  },
+  {
     name: 'no queries',
     // Older and imported files: external constraints over roles of several
     // fact types without the query the editor makes.

@@ -1396,6 +1396,25 @@ export function finiteCases(w, pops) {
     const vals = finiteValues(w.ctx.otById.get(f.roles[i]?.objectTypeId), f.roles[i])
     if (vals) nulls.set(c, vals)
   })
+  // Instances of an entity type: the values of its reference scheme (a
+  // reference mode's value role, or a composite identifier's leaves).
+  for (const [tid, cells] of Object.entries(pops.populations ?? {})) {
+    if (w.ctx.otById.get(tid)?.kind !== 'entity' || !w.els) continue
+    const leaves = keyLeaves(tid, w.ctx, w.els)
+    if (!leaves) continue
+    const sch = schemeOf(tid, w.els)
+    const rmRole = sch?.kind === 'refMode' ? w.ctx.factById.get(sch.rm.factId)?.roles[sch.rm.vtRoleIndex] : null
+    const flat = (c) => Array.isArray(c) ? c.flatMap(flat) : [c]
+    for (const cell of cells) {
+      const vs = flat(cell)
+      if (vs.length !== leaves.length) continue
+      vs.forEach((c, i) => {
+        if (typeof c !== 'string' || !c.startsWith('⊥') || nulls.has(c)) return
+        const vals = finiteValues(w.ctx.otById.get(leaves[i]), leaves.length === 1 ? rmRole : null)
+        if (vals) nulls.set(c, vals)
+      })
+    }
+  }
   // Rows of a table keyed by several columns: the key's values.
   for (const [tid, rows] of Object.entries(pops.populations ?? {})) {
     const pk = w.ctx.tableById?.get(tid)?.pk

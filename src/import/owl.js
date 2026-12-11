@@ -545,6 +545,9 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     if (q.predicate.value !== `${FFBM}checks`) continue
     const k = q.object.value, s = q.subject
     if (IMPLICIT_KEY.test(k) || /:(uc|mand|pi):[\d,]+$/.test(k)) continue
+    // the named individuals of reference data (feature 8): the class's sh:in
+    // says the value range of its reference values again
+    if (g.object(s, `${SH}in`) && g.objects(s, `${SH}targetClass`).some(c => str(c, `${FFBM}namedIndividuals`) === 'true')) continue
     if (g.has(s, TYPE, `${SH}SPARQLConstraint`)) push(sparqlOf, k, s)
     else if (g.has(s, TYPE, `${SH}NodeShape`) && !g.objects(s, `${SH}sparql`).length) push(coresOf, k, s)
   }
@@ -801,6 +804,8 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     // the IRI template of its data nodes (feature 3)
     const tpl = str(iri, `${FFBM}iriTemplate`)
     if (tpl) own.iriTemplate = tpl
+    // reference data: its instances are named individuals (feature 8)
+    if (str(iri, `${FFBM}namedIndividuals`) === 'true') own.individuals = true
     const align = alignmentsBy.get(iri.value ?? iri) ?? []
     if (align.length) own.align = align
     if (Object.keys(own).length) el.owl = own

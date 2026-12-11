@@ -53,7 +53,8 @@ const sentence = (formula, ctx) => verbalise(formula, ctx, english).text
 
 const { importRdf } = await load('/src/rdf/encodingG.js')
 const { checkRule } = await load('/src/mapping/mapping.js')
-const { roundTrip } = await load('/src/mapping/runMapping.js')
+const { roundTrip, runMapping } = await load('/src/mapping/runMapping.js')
+const { IRI_ID } = await load('/src/rdf/encodingG.js')
 const { accountingSteps } = await load('/src/mapping/accounting.js')
 
 let failed = 0
@@ -87,9 +88,18 @@ for (const { file, text } of sources) {
       rt = roundTrip(s1, mapping, 'forward')
       lost = rt.compare.filter(c => c.lost || c.gained)
     } catch (e) { lost = [{ name: `round trip failed: ${e.message}`, examples: [] }] }
-    const ok = !ruleErrors.length && sameFiles && !lost.length
+    // a run into the RDF schema names the nodes as the data graph does
+    // (rule.node, src/rdf/nodeIris.js): the same IRIs, none invented
+    let iriDiff = []
+    try {
+      const run = runMapping(s1, mapping, 'forward')
+      const made = new Set((run.populations[IRI_ID] ?? []).map(String))
+      const held = new Set((s1.populations[IRI_ID] ?? []).map(String))
+      iriDiff = [...[...made].filter(x => !held.has(x)).map(x => `run only: ${x}`), ...[...held].filter(x => !made.has(x)).map(x => `data graph only: ${x}`)]
+    } catch (e) { iriDiff = [`run failed: ${e.message}`] }
+    const ok = !ruleErrors.length && sameFiles && !lost.length && !iriDiff.length
     if (!ok) failed++
-    console.log(`${ok ? '✓' : '✗'} ${stem}: ${mapping.rules.length} rules${ruleErrors.length ? `, ${ruleErrors.length} with errors` : ''}, files ${sameFiles ? 'the same' : 'differ'}, round trip ${lost.length ? `${lost.length} elements differ` : 'exact'}${rt?.uncovered?.length ? `, not read: ${rt.uncovered.join(', ')}` : ''} (${Date.now() - t0} ms)`)
+    console.log(`${ok ? '✓' : '✗'} ${stem}: ${mapping.rules.length} rules${ruleErrors.length ? `, ${ruleErrors.length} with errors` : ''}, files ${sameFiles ? 'the same' : 'differ'}, round trip ${lost.length ? `${lost.length} elements differ` : 'exact'}, node IRIs ${iriDiff.length ? `${iriDiff.length} differ` : 'as in the data graph'}${rt?.uncovered?.length ? `, not read: ${rt.uncovered.join(', ')}` : ''} (${Date.now() - t0} ms)`)
     for (const l of (s1.importLog?.entries ?? [])) if (verbose || l.level === 'warn') console.log(`   ${l.level === 'warn' ? '!' : '·'} ${l.text}`)
     if (accounting) {
       const only = process.env.ONLY ? new Set(process.env.ONLY.split(',')) : null
@@ -104,7 +114,7 @@ for (const { file, text } of sources) {
       }
     }
     const show = verbose ? Infinity : 12
-    for (const l of [...ruleErrors, ...lost.map(c => `${c.name}: ${c.before} → ${c.after}; ${c.examples.join('; ')}`)].slice(0, show)) console.log(`   ${String(l).slice(0, 240)}`)
+    for (const l of [...ruleErrors, ...iriDiff, ...lost.map(c => `${c.name}: ${c.before} → ${c.after}; ${c.examples.join('; ')}`)].slice(0, show)) console.log(`   ${String(l).slice(0, 240)}`)
     await open(file, text)
   }
 }

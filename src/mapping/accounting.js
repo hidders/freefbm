@@ -1855,7 +1855,21 @@ function accountEntry(entry, A, B, run, fresh) {
       if (ch.failed || ch.stopped) return { killed: { I0, ch } }
       const bad = issuesOf(B, ch.pops)
       const back = backOf(ch.pops)
-      if (violations(A, back, match).length && !bad.length) return { lost: { I: ch.pops, V, back } }
+      if (violations(A, back, match).length && !bad.length) {
+        // A labelled null of a type with few values (a list of values, a
+        // boolean) stands for one of them: lost only when one of them gives
+        // a legal population that still breaks it once carried back (a node
+        // a run names by its reference value, a named individual, may meet
+        // it for every listed value, src/rdf/nodeIris.js).
+        const cases = finiteCases(B, ch.pops).filter(I => I !== ch.pops)
+        if (!cases.length) return { lost: { I: ch.pops, V, back } }
+        for (const I of cases) {
+          if (issuesOf(B, I).length) continue
+          const back2 = backOf(I)
+          if (violations(A, back2, match).length) return { lost: { I, V, back: back2 } }
+        }
+        return { killed: { I0, ch } }
+      }
       if (bad.length) {
         // A labelled null of a type with few values (a boolean, a list of
         // values) may be the value that mends it: each of them tried.
