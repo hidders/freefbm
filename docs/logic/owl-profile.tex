@@ -1296,6 +1296,47 @@ so they are always shapes. Accounting builds violations of conditions that
 hold data terms by trying sample values of each kind for the labelled nulls
 they read, so Generate's mapping keeps both forms.
 
+\paragraph{Stage 6g (done): encoding choices.}
+Feature 5, the last of the list. Three choices per element say how the
+export writes it, none of which changes its meaning:
+\begin{itemize}
+\item A stored unary $U$ of an entity type $E$ may be a boolean data
+  property $p$ (\code{el.owl.encoding = 'property'}, its name in
+  \code{el.owl.property}) instead of a class. $p$ is functional, with
+  domain $E$ and range \iri{xsd:boolean}, and $E \sqsubseteq \exists p$ is a
+  constraint: every instance says \code{true} or \code{false}, so graphs and
+  populations still correspond one to one, as Rmap's \code{NOT NULL}
+  boolean column does. $U(x)$ is $p(x, \mathit{true})$: the data graph writes
+  \code{true} for the instances that play $U$ and \code{false} for the
+  others, SPARQL writes \code{?x p true}, a mandatory role is
+  $E \sqsubseteq \exists p.\{\mathit{true}\}$ (\iri{owl:hasValue}, and a
+  shape with \iri{sh:hasValue}), and in class expressions $U$ is that
+  restriction. Generate's mapping has a rule for each value: $U(x)$ with
+  $x\,p\,\mathit{true}$, and $E(x) \land \lnot U(x)$ with
+  $x\,p\,\mathit{false}$. A derived unary stays a class, since its
+  \code{CONSTRUCT} would give only the true values.
+\item The role properties of a reified fact type (an $n$-ary or
+  objectified one) may have names of their own (\code{el.owl.roles}, one
+  per role or none), as PROV-O's qualified pattern names them; they are
+  reserved before other names are minted, as own names are.
+\item A value type may be a plain XML Schema type
+  (\code{el.owl.datatype = 'plain'}) instead of a datatype of its own: the
+  properties into it have that type as their range, restricted to its value
+  range when it has one, and name the value type with
+  \code{ffbm:rangeType}; the value type keeps an IRI for its annotations
+  (\code{ffbm:plainDatatype}, label, FreeFBM's datatype). The shapes are
+  the same either way.
+\end{itemize}
+The annotated import reads all three back (\code{ffbm:encoding "boolean"},
+\code{ffbm:ownName} on role properties, \code{ffbm:plainDatatype}), and the
+RDF profile reads a triple pattern with a constant object
+(\code{?x p true}) as $\exists v\,(p(x, v) \land v \approx \mathit{true})$. On the
+sample with all three choices, accounting over Generate's mapping decides
+every ORM2 constraint (none lost); on the RDF side one constraint stays
+unknown, $E \sqsubseteq \exists p$: the mapping itself gives every instance
+its value, but accounting completes a violation by the rule that builds
+the fewest facts, which is not the one for \code{false}.
+
 % ════════════════════════════════════════════════════════════════════════════
 \section{Example}
 \label{sec:example}

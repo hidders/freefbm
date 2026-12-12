@@ -222,7 +222,7 @@ export function OntologyNamesSection({ el, kind }) {
           A term of an existing vocabulary: the export declares it by its type only, and keeps what the schema says of it
           that would change its meaning (labels, domain and range, axioms) in FreeFBM's own annotations; the shapes check it.
         </div>
-      ) : (
+      ) : isValue ? null : (
         <Alignments el={el} kind={cur.kind === 'property' ? (cur.data ? 'data' : 'object') : 'class'} namespaces={state.namespaces ?? []}
           onChange={align => set({ align: align.length ? align : null })}/>
       )}
