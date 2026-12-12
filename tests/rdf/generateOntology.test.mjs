@@ -197,3 +197,17 @@ test('runs into the RDF schema name nodes as the data graph does', () => {
     if (tpl) assert.deepEqual(made, ['https://example.org/id/Building_MAL', 'https://example.org/id/person/1', 'https://example.org/id/person/2', 'https://example.org/room/MAL-151'])
   }
 })
+
+// Encoding choices (feature 5): a unary written as a boolean property has a
+// rule for true and one for false, and the mapping loses nothing.
+test('a unary as a boolean property: rules for true and false, nothing lost', () => {
+  const { g, st } = bound((m) => { m.facts.find(f => f.id === 'f_smokes').owl = { encoding: 'property' }; return m })
+  const names = g.mapping.rules.map(r => r.name)
+  assert.ok(names.some(n => /smokes: false$/.test(n)), names.join(', '))
+  for (const r of g.mapping.rules) assert.deepEqual(checkRule(r, g.mapping, st).filter(m => m.level === 'error'), [], r.name)
+  const rt = roundTrip(st, g.mapping, 'forward')
+  assert.deepEqual(rt.compare.filter(c => c.lost || c.gained).map(c => c.name), [])
+  const r = accountMapping(st, g.mapping)
+  assert.deepEqual(r.sides.source.filter(x => x.status === 'lost' || x.status === 'unknown').map(x => x.key), [])
+  assert.deepEqual(r.sides.target.filter(x => x.status === 'lost').map(x => x.key), [])
+})

@@ -234,6 +234,30 @@ export const VARIANTS = [
     },
   },
   {
+    name: 'encoding choices',
+    // Feature 5 of owl-profile.tex's sec:ontomode, in an ontology-bound
+    // schema: a unary written as a boolean property (Student is part-time,
+    // with a constraint over it), an objectified fact type whose role
+    // properties have names of their own, and value types written as plain
+    // XML Schema types (Grade with a range, Season with a list of values).
+    apply(file) {
+      const s = sch(file)
+      const sid = s.factTypes[0].schemaId
+      s.schemas[0].owl = { bound: true }
+      s.factTypes.push(factType('f_partTime', ['ot_Student'], 'is part-time', { schemaId: sid, readingParts: ['', 'is part-time'], owl: { encoding: 'property', property: 'partTime' } }))
+      s.factTypes.find(f => f.id === 'f_enrols').owl = { roles: ['enrolledStudent', 'enrolledCourse'] }
+      const ot = (id) => s.objectTypes.find(o => o.id === id)
+      ot('ot_Grade').owl = { datatype: 'plain' }
+      ot('n1792595515478_2').owl = { datatype: 'plain' }
+      // a part-time student assists in no course (an exclusion with the unary's role)
+      const assists = s.factTypes.find(f => f.roles.length === 2 && f.roles[0].objectTypeId === 'ot_Student' && /assist/.test((f.readingParts ?? []).join(' ')))
+      if (assists) s.externalConstraints.push(constraint('c_partTimeNoAssist', 'exclusion', [[role('f_partTime', 0)], [role(assists.id, 0)]], { schemaId: sid, name: 'part-time students do not assist' }))
+      const assisting = new Set((file.factPopulations[assists?.id] ?? []).map(t => t[0]))
+      file.factPopulations.f_partTime = (file.populations.ot_Student ?? []).filter(x => !assisting.has(x)).slice(0, 1).map(x => [x])
+      return file
+    },
+  },
+  {
     name: 'language-tagged text',
     // Feature 6 of owl-profile.tex's sec:ontomode: a value type of
     // rdf:langString (texts with their language), a course's labels with at

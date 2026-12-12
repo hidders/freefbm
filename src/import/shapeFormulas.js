@@ -29,6 +29,7 @@
 // frequencies of one role and value ranges.
 //
 // vocab: { cls(iri) → { typeId } | { unary: factId } | null,
+//          flag(iri) → factId of a unary written as a boolean property | null,
 //          prop(iri) → { factId, subj, obj } | null,       a binary as one property
 //          rho(iri) → { factId, i } | null,                  a role of a reified fact type
 //          players(factId) → [typeId],
@@ -318,6 +319,8 @@ function reader(vocab) {
             const p = t.predicate
             if (p.termType !== 'NamedNode') continue
             if (p.value === RDF_TYPE) { const c = vocab.cls(t.object.value); if (c?.unary) see(t.subject, vocab.players(c.unary)[0]); continue }
+            const fl = vocab.flag?.(p.value)
+            if (fl) { see(t.subject, vocab.players(fl)[0]); continue }
             const pr = vocab.prop(p.value)
             if (pr) { const pl = vocab.players(pr.factId); see(pr.subj === 0 ? t.subject : t.object, pl[0]); see(pr.subj === 0 ? t.object : t.subject, pl[1]); continue }
             const r = vocab.rho(p.value)
@@ -338,6 +341,8 @@ function reader(vocab) {
       const p = t.predicate
       if (p.termType !== 'NamedNode') continue
       if (p.value === RDF_TYPE) { const c = vocab.cls(t.object.value); if (c?.unary) addRole(t.subject, vocab.players(c.unary)[0]); continue }
+      const fl = vocab.flag?.(p.value)
+      if (fl) { addRole(t.subject, vocab.players(fl)[0]); continue }
       const pr = vocab.prop(p.value)
       if (pr) { const pl = vocab.players(pr.factId); addRole(pr.subj === 0 ? t.subject : t.object, pl[0]); addRole(pr.subj === 0 ? t.object : t.subject, pl[1]); continue }
       const r = vocab.rho(p.value)
@@ -397,10 +402,26 @@ function reader(vocab) {
         atoms.push(c.unary ? { t: 'fact', factId: c.unary, args: [arg(t.subject)] } : { t: 'type', typeId: c.typeId, arg: arg(t.subject) })
         continue
       }
+      // a unary written as a boolean property (feature 5): x p true
+      const fl = vocab.flag?.(p.value)
+      if (fl) {
+        if (t.object.termType !== 'Literal' || !/^(true|1)$/.test(t.object.value)) no('a boolean property compared with something but true')
+        atoms.push({ t: 'fact', factId: fl, args: [arg(t.subject)] })
+        continue
+      }
       const pr = vocab.prop(p.value)
       if (pr) {
         const args = []
-        args[pr.subj] = arg(t.subject); args[pr.obj] = arg(t.object)
+        args[pr.subj] = arg(t.subject)
+        if (t.object.termType === 'Literal') {
+          // x p "c": a value of its own, equal to the constant
+          const v = { typeId: vocab.players(pr.factId)[pr.obj] }
+          vars.push(v)
+          args[pr.obj] = v
+          atoms.push({ t: 'fact', factId: pr.factId, args }, { t: 'vcmp', op: '≈', left: v, right: term(t.object, env) })
+          continue
+        }
+        args[pr.obj] = arg(t.object)
         atoms.push({ t: 'fact', factId: pr.factId, args })
         continue
       }

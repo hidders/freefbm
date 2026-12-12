@@ -143,6 +143,7 @@ export function writePopulationGraph(ctx, data) {
     if (tuple.length !== f.roles.length || tuple.some(c => c == null)) return
     const at = (i) => valueAt(f.roles[i].objectTypeId, f.roles[i].objectTypeId, tuple[i])
     if (fi.mode === 'unary') add(at(0), 'a', fi.cls)
+    else if (fi.mode === 'flag') add(at(0), fi.p, '"true"^^xsd:boolean')
     else if (fi.mode === 'property') add(at(fi.subj), fi.p, at(fi.obj))
     else if (fi.mode === 'reified') {
       const node = fi.objectified
@@ -192,6 +193,12 @@ export function writePopulationGraph(ctx, data) {
     // identifying facts come from the cells of what they identify (above)
     if (identifyingIds.has(fi.f.id)) continue
     for (const tuple of factPopulations[fi.f.id] ?? []) writeFact(fi, tuple)
+    // a unary written as a boolean property: false for the player's other instances
+    if (fi.mode === 'flag') {
+      const player = fi.f.roles[0].objectTypeId
+      const members = new Set((factPopulations[fi.f.id] ?? []).map(t => key(t[0])))
+      for (const cell of instancesOf(player)) if (cell != null && !members.has(key(cell))) add(nodeOf(player, cell), fi.p, '"false"^^xsd:boolean')
+    }
   }
   // values that no fact uses are not in the graph
   for (const [typeId, cells] of Object.entries(populations)) {
@@ -335,6 +342,12 @@ export function readPopulationGraph(ctx, quads) {
       }
     } else if (fi.mode === 'unary') {
       for (const node of typed.get(full(fi.cls)) ?? []) { const c = cellOf(node, player(0)); if (c != null) tuples.push([c]) }
+    } else if (fi.mode === 'flag') {
+      for (const q of quads) {
+        if (q.predicate.value !== full(fi.p) || q.object.termType !== 'Literal' || !/^(true|1)$/.test(q.object.value)) continue
+        const c = cellOf(q.subject, player(0))
+        if (c != null) tuples.push([c])
+      }
     } else if (fi.mode === 'reified') {
       const nested = []
       for (const node of typed.get(full(fi.cls)) ?? []) {

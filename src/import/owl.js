@@ -298,6 +298,23 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     objectTypes.push(ot)
     otOfIri.set(d.value, ot)
   }
+  // value types written without a datatype of their own (feature 5): their
+  // value range is on the range of the properties into them (ffbm:rangeType)
+  for (const d of [...new Set(g.quads.filter(q => q.predicate.value === `${FFBM}plainDatatype`).map(q => q.subject))]) {
+    if (!inNs(d) || otOfIri.has(d.value)) continue
+    const { own, lexicon } = nameAndLexicon(d)
+    const ot = { id: idOf(d, 'vt'), kind: 'value', name: own, datatypeAssignment: datatypeOf(d), ...(Object.keys(lexicon).length && { lexicon }) }
+    const into = g.quads.find(q => q.predicate.value === `${FFBM}rangeType` && q.object.value === d.value)
+    const rng = into && g.object(into.subject, `${RDFS}range`)
+    const range = rng?.termType === 'BlankNode' ? dataRangeToValueRange(rng) : null
+    if (range) ot.valueRange = range
+    Object.assign(ot, docOf(d, true, ot.id))
+    ot._plain = true
+    objectTypes.push(ot)
+    otOfIri.set(d.value, ot)
+  }
+  // the player a property's range stands for: ffbm:rangeType first
+  const rangeOfProp = (p) => g.value(p, `${FFBM}rangeType`) ?? g.value(p, `${RDFS}range`)
   function datatypeOf(d) {
     const own = str(d, `${FFBM}datatype`)
     if (own) {
@@ -342,7 +359,7 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     const dom = g.object(p, `${RDFS}domain`)
     if (!dom) continue
     if (!roleProps.has(dom.value)) roleProps.set(dom.value, [])
-    roleProps.get(dom.value).push({ p, number: Number(n), range: g.object(p, `${RDFS}range`), label: str(p, LABEL) })
+    roleProps.get(dom.value).push({ p, number: Number(n), range: g.object(p, `${FFBM}rangeType`) ?? g.object(p, `${RDFS}range`), label: str(p, LABEL) })
   }
   for (const list of roleProps.values()) list.sort((a, b) => a.number - b.number)
   const factClasses = []
@@ -443,7 +460,18 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
   for (const p of [...g.subjects(TYPE, `${OWL}ObjectProperty`), ...g.subjects(TYPE, `${OWL}DatatypeProperty`)]) {
     if (!inNs(p) || str(p, `${FFBM}roleNumber`) != null || inverseProps.has(p.value)) continue
     const id = idOf(p, 'f')
-    const dom = otOfIri.get(g.value(p, `${RDFS}domain`)), rng = otOfIri.get(g.value(p, `${RDFS}range`))
+    // a unary written as a boolean property (feature 5): its player is the domain
+    if (str(p, `${FFBM}encoding`) === 'boolean') {
+      const f = newFact(id, [role(id, 0, otOfIri.get(g.value(p, `${RDFS}domain`))?.id ?? null)])
+      f.flagProperty = p.value
+      readingsOf(p, 1, f)
+      roleMeta(p, f.roles)
+      Object.assign(f, docOf(p, true, f.id), derivationOf(p))
+      facts.push(f)
+      factOfHome.set(p.value, f)
+      continue
+    }
+    const dom = otOfIri.get(g.value(p, `${RDFS}domain`)), rng = otOfIri.get(rangeOfProp(p))
     const subj = Number(str(p, `${FFBM}subjectRole`) ?? 1) - 1
     const players = subj === 0 ? [dom, rng] : [rng, dom]
     const f = newFact(id, players.map((pl, i) => role(id, i, pl?.id ?? null)))
@@ -640,6 +668,7 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
         return t ? { typeId: t.id } : null
       },
       prop(iri) { const f = factOfHome.get(iri); return f?.property ? { factId: f.id, subj: f.subjectRole, obj: 1 - f.subjectRole } : null },
+      flag(iri) { const f = factOfHome.get(iri); return f?.flagProperty ? f.id : null },
       rho: (iri) => rho.get(iri) ?? null,
       players: (id) => fid.get(id)?.roles.map(r => r.objectTypeId) ?? [],
       valueTypeOf(iris) {
@@ -725,7 +754,7 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
   for (const f of facts) (f.rolePropIris ?? []).forEach((p, i) => roleOfProp.set(p, { f, i }))
   const roleOfExpr = (e) => {
     if (!e) return null
-    if (e.termType === 'NamedNode') { const f = factOfHome.get(e.value); return f?.subjectRole != null ? { f, i: f.subjectRole } : null }
+    if (e.termType === 'NamedNode') { const f = factOfHome.get(e.value); return f?.flagProperty ? { f, i: 0 } : f?.subjectRole != null ? { f, i: f.subjectRole } : null }
     const p = g.object(e, `${OWL}inverseOf`)
     if (!p) return null
     const f = factOfHome.get(p.value)
@@ -736,7 +765,7 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     const id = str(a, `${FFBM}id`)
     if (!id || g.value(a, `${OWL}annotatedProperty`) !== `${RDFS}subClassOf`) continue
     const target = g.object(a, `${OWL}annotatedTarget`)
-    if (target?.termType !== 'BlankNode' || !g.has(target, TYPE, `${OWL}Restriction`) || !g.object(target, `${OWL}someValuesFrom`)) continue
+    if (target?.termType !== 'BlankNode' || !g.has(target, TYPE, `${OWL}Restriction`) || !(g.object(target, `${OWL}someValuesFrom`) || g.object(target, `${OWL}hasValue`))) continue
     const at = roleOfExpr(g.object(target, `${OWL}onProperty`))
     const r = at?.f.roles[at.i]
     if (!r?.mandatory) continue
@@ -798,7 +827,9 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
   for (const [iri, el] of [...otOfIri, ...factOfHome]) {
     if (!el?.id || !(objectTypes.includes(el) || facts.includes(el))) continue
     const own = {}
-    if (str(iri, `${FFBM}ownName`) === 'true') own[el.property ? 'property' : 'local'] = iri.replace(/^.*[#/]/, '')
+    if (str(iri, `${FFBM}ownName`) === 'true') own[el.property || el.flagProperty ? 'property' : 'local'] = iri.replace(/^.*[#/]/, '')
+    if (el.flagProperty) own.encoding = 'property'
+    if (el._plain) own.datatype = 'plain'
     const inv = g.object(iri, `${FFBM}inverse`)
     if (inv?.termType === 'NamedNode') own.inverse = localOf(inv)
     if (el.property && el.subjectRole === 1 && el.roles.every(r => otById.get(r.objectTypeId)?.kind === 'entity' || factById.get(r.objectTypeId)?.objectified)) own.subject = 1
@@ -808,11 +839,14 @@ export function importOwl({ ontology, shapes = null, data = null, asConstraints 
     if (tpl) own.iriTemplate = tpl
     // reference data: its instances are named individuals (feature 8)
     if (str(iri, `${FFBM}namedIndividuals`) === 'true') own.individuals = true
+    // its role properties' own names (feature 5)
+    if (el.rolePropIris?.some(p => str(p, `${FFBM}ownName`) === 'true')) own.roles = el.rolePropIris.map(p => str(p, `${FFBM}ownName`) === 'true' ? p.replace(/^.*[#/]/, '') : null)
     const align = alignmentsBy.get(iri.value ?? iri) ?? []
     if (align.length) own.align = align
     if (Object.keys(own).length) el.owl = own
   }
-  for (const f of facts) { delete f.property; delete f.subjectRole; delete f.rolePropIris }
+  for (const f of facts) { delete f.property; delete f.subjectRole; delete f.rolePropIris; delete f.flagProperty }
+  for (const o of objectTypes) delete o._plain
   const derived = derivationRules({ fromFormula, resolve, objectTypes, facts, subtypes, warn })
   for (const x of [...objectTypes, ...facts]) delete x._derivationText
   for (const f of facts) for (const r of f.roles) if (!r.objectTypeId) warn(`A role of ${f.id} has a player that is not a type of this ontology.`)

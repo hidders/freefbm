@@ -290,14 +290,42 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     return typeof v === 'string' && /^[A-Za-z_][\w.-]*$/.test(v.trim()) && !/\.$/.test(v.trim()) ? v.trim() : null
   }
   const asProperty = (f) => f.roles?.length === 2 && !objectified.has(f.id) && f.roles.some(r => isClassId(r.objectTypeId))
+  // a unary written as a boolean property (feature 5, el.owl.encoding
+  // 'property'): stored unaries of entity types only, since a derived one's
+  // CONSTRUCT would give only the true values
+  const wantsFlag = (f) => f.roles?.length === 1 && !objectified.has(f.id) && ownOwl(f).encoding === 'property'
+  const isFlag = (f) => wantsFlag(f) && isClassId(f.roles[0].objectTypeId) && !f.derivation
+  for (const f of facts) if (wantsFlag(f) && !isFlag(f)) warn(`${factLabel(f)}: only a stored unary of an entity type is written as a boolean property; it is a class.`)
   for (const el of new Set([...ots, ...objectified.values(), ...facts])) {
-    const l = ownName(el, otById.has(el.id) || !asProperty(el) ? 'local' : 'property')
+    const l = ownName(el, otById.has(el.id) || !(asProperty(el) || isFlag(el)) ? 'local' : 'property')
     if (!l) continue
     const pfx = pfxOf(el)
     if (usedLocals.get(pfx)?.has(l)) { warn(`Two elements are named ${l}; the later one gets a name of its own.`); continue }
     if (!usedLocals.has(pfx)) usedLocals.set(pfx, new Set())
     usedLocals.get(pfx).add(l)
     ownLocal.set(el.id, pfx ? `${pfx}:${l}` : l)
+  }
+  // the names of a reified fact type's role properties (feature 5,
+  // el.owl.roles = [name | null per role]), reserved as own names are
+  const NAME_RE = /^[A-Za-z_][\w.-]*$/
+  const roleNames = (f) => {
+    const rs = ownOwl(f).roles
+    return (f.roles ?? []).map((_, i) => {
+      const v = Array.isArray(rs) ? rs[i] : null
+      return typeof v === 'string' && NAME_RE.test(v.trim()) && !/\.$/.test(v.trim()) ? v.trim() : null
+    })
+  }
+  const ownRoleLocal = new Map()   // `${factId}:${i}` → its own local name
+  for (const f of facts) {
+    if (f.roles.length === 1 && !objectified.has(f.id) || asProperty(f)) continue
+    roleNames(f).forEach((l, i) => {
+      if (!l) return
+      const pfx = pfxOf(f)
+      if (usedLocals.get(pfx)?.has(l)) { warn(`Two elements are named ${l}; the later one gets a name of its own.`); return }
+      if (!usedLocals.has(pfx)) usedLocals.set(pfx, new Set())
+      usedLocals.get(pfx).add(l)
+      ownRoleLocal.set(`${f.id}:${i}`, pfx ? `${pfx}:${l}` : l)
+    })
   }
   const own = (el) => ownLocal.get(el.id) ?? null
   for (const o of ots) iriOf.set(o.id, iri(own(o) ?? mint(pascalName(baseName(o)), o.kind === 'value' ? 'Value' : 'Entity', pfxOf(o))))
@@ -311,6 +339,12 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     if (n === 1 && !objectified.has(f.id)) {
       if (!isClassId(players[0])) { listed('valueUnary', factLabel(f)); continue }
       const rd = readingsOf(f)[0]
+      if (isFlag(f)) {
+        // E p true for the instances that play it, E p false for the others
+        const p = iri(own(f) ?? mint(camelName(rd ? `${rd.parts[1] ?? ''} ${rd.parts[0] ?? ''}`.trim() || 'flag' : 'flag'), 'flag', pfxOf(f)))
+        info.set(f.id, { mode: 'flag', p, label: (rd ? rd.parts.join(' ') : factLabel(f)).replace(/\s+/g, ' ').trim(), f })
+        continue
+      }
       const cls = iri(own(f) ?? mint(pascalName(`${nameOfPlayer(players[0])} ${rd ? rd.parts.join(' ') : ''}`), 'Unary', pfxOf(f)))
       info.set(f.id, { mode: 'unary', cls, f })
     } else if (n === 2 && !objectified.has(f.id) && players.some(isClassId)) {
@@ -341,7 +375,11 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       }
       const stem = lower1(lname(clsName))
       const labels = f.roles.map(r => r.roleName || nameOfPlayer(r.objectTypeId))
+      // its role properties' own names (feature 5, el.owl.roles), else
+      // minted from the class's name and the role's name or player
+      const ownRoles = roleNames(f)
       const rho = f.roles.map((r, i) => {
+        if (ownRoles[i]) return iri(ownRoleLocal.get(`${f.id}:${i}`) ?? mint(ownRoles[i], ownRoles[i], pfxOf(f), ownRoles[i]))
         const dup = !r.roleName && labels.filter(l => l === labels[i]).length > 1
         return iri(mint(`${stem}${pascalName(labels[i])}${dup ? i + 1 : ''}`, `${stem}Role${i + 1}`, pfxOf(f)))
       })
@@ -715,6 +753,11 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     return [['ffbm:datatype', turtleString(`${a.profileId ?? ''}/${a.datatypeId}`)], ['ffbm:datatypeParams', params]]
   }
   const shDatatype = new Map()   // value type id → the XML Schema datatype the shapes check
+  const isPlainVt = (o) => o?.kind === 'value' && ownOwl(o).datatype === 'plain'
+  const plainRange = new Map()   // plain value type id → the data range written for it
+  // the range of a property into a player: a plain value type's data range
+  const owlRangeOf = (id) => plainRange.get(id) ?? iriOf.get(id)
+  const valueTypePair = (id) => ['ffbm:rangeType', plainRange.has(id) ? iriOf.get(id) : null]
   for (const o of ots) {
     if (o.kind !== 'value') continue
     const kind = valueKindName(o.datatypeAssignment)
@@ -727,6 +770,15 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
     }
     // a value range (alethic) restricts the datatype itself: V's values are exactly those in range
     const vr = !o.valueRangeDeontic && dt !== 'rdfs:Literal' ? rangeParts(o.valueRange, dt) : null
+    // a plain value type (feature 5, el.owl.datatype 'plain'): no datatype
+    // of its own; the properties into it have the XML Schema type, restricted
+    // to its value range, as their range, and name it with ffbm:rangeType
+    if (isPlainVt(o)) {
+      plainRange.set(o.id, vr ? owlRange(vr, dt) : dt)
+      block(sections.datatypes, iriOf.get(o.id), [['rdfs:label', labelsOf(o)], ['ffbm:plainDatatype', dt], ...datatypePairs(o), ...docPairs(o), ...ownPairs(o)],
+        `value type ${o.name}, written as ${dt}${vr ? ' restricted to its value range' : ''} (no datatype of its own)`)
+      continue
+    }
     block(sections.datatypes, iriOf.get(o.id), [['a', 'rdfs:Datatype'], ['rdfs:label', labelsOf(o)], ['owl:equivalentClass', vr ? owlRange(vr, dt) : dt], ...datatypePairs(o), ...docPairs(o), ...ownPairs(o)],
       OUTSIDE_OWL[kind] ? `${OUTSIDE_OWL[kind]} is not in the OWL 2 datatype map: rdfs:Literal here, checked as ${OUTSIDE_OWL[kind]} by the shapes`
         : vr ? `value range of ${o.name}: the datatype is restricted to it` : null)
@@ -740,7 +792,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       block(sections.properties, fi.p, [['a', fi.data ? 'owl:DatatypeProperty' : 'owl:ObjectProperty'],
         ['rdfs:label', turtleString(fi.label)],
         ['ffbm:reading', readingLiterals(f)], ['ffbm:subjectRole', fi.subj ? String(fi.subj + 1) : null], ...docPairs(f),
-        ['rdfs:domain', iriOf.get(players[fi.subj])], ['rdfs:range', iriOf.get(players[fi.obj])], ...rolePairs(f), ...ownPairs(f),
+        ['rdfs:domain', iriOf.get(players[fi.subj])], ['rdfs:range', owlRangeOf(players[fi.obj])], valueTypePair(players[fi.obj]), ...rolePairs(f), ...ownPairs(f),
         ['ffbm:inverse', fi.inverse ?? null]])
       // its inverse property, when the schema names one: a definition, not a
       // constraint (an import reads it from ffbm:inverse)
@@ -760,13 +812,25 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
           ['a', 'owl:FunctionalProperty'],
           ['rdfs:label', turtleString(`role ${i + 1} (${r.roleName || nameOfPlayer(r.objectTypeId)}) of ${lname(fi.cls)}`)],
           ['ffbm:roleNumber', String(i + 1)],
-          ['rdfs:domain', fi.cls], ['rdfs:range', iriOf.get(r.objectTypeId)], ...docPairs(r, r.id, false)])
+          ['rdfs:domain', fi.cls], ['rdfs:range', owlRangeOf(r.objectTypeId)], valueTypePair(r.objectTypeId), ...docPairs(r, r.id, false),
+          ['ffbm:ownName', ownRoleLocal.has(`${f.id}:${i}`) ? 'true' : null]])
         ocAxiom(`${fi.cls} rdfs:subClassOf ${some({ p: fi.rho[i], data })} .`, `every ${lname(fi.cls)} node has role ${i + 1}`)
         sh.subjects(fi.rho[i], fi.cls, f.id)
         sh.vocabProp(fi.rho[i])
         sh.prop(fi.cls, { p: fi.rho[i] }, { ...rangeOf(r.objectTypeId), minCount: 1, maxCount: 1 }, `role ${i + 1}: exactly one value`)
         if (data) sh.into(r.objectTypeId, fi.rho[i])
       })
+    } else if (fi.mode === 'flag') {
+      const player = f.roles[0].objectTypeId, cls = iriOf.get(player)
+      block(sections.properties, fi.p, [['a', 'owl:DatatypeProperty'], ['a', 'owl:FunctionalProperty'], ['rdfs:label', turtleString(fi.label)],
+        ['ffbm:reading', readingLiterals(f)], ['ffbm:encoding', turtleString('boolean')], ...docPairs(f),
+        ['rdfs:domain', cls], ['rdfs:range', 'xsd:boolean'], ...rolePairs(f), ...ownPairs(f)],
+        `unary fact type, written as a boolean property: true for the instances that play it, false for the others`)
+      // every instance says true or false, so graphs and populations correspond one to one
+      ocAxiom(`${cls} rdfs:subClassOf ${some({ p: fi.p, data: true }, 'xsd:boolean')} .`, `every ${lname(cls)} says whether it ${fi.label}`)
+      sh.subjects(fi.p, cls, player)
+      sh.vocabProp(fi.p)
+      sh.prop(cls, { p: fi.p }, { datatype: 'xsd:boolean', minCount: 1, maxCount: 1 }, `${lname(fi.p)}: true or false`)
     } else if (fi.mode === 'unary') {
       ocAxiom(`${fi.cls} rdfs:subClassOf ${iriOf.get(f.roles[0].objectTypeId)} .`, `the player of ${lname(fi.cls)}`)
       sh.nodeClass(fi.cls, iriOf.get(f.roles[0].objectTypeId), 'an instance of the unary is an instance of its player')
@@ -784,7 +848,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       ...ots.filter(o => o.kind === 'entity').map(o => ({ el: o, s: iriOf.get(o.id), kind: 'class' })),
       ...[...objectified.values()].filter(f => info.has(f.id)).map(f => ({ el: f, s: iriOf.get(f.id), kind: 'class' })),
       ...[...info.values()].filter(fi => fi.mode === 'unary' || (fi.mode === 'reified' && !fi.objectified)).map(fi => ({ el: fi.f, s: fi.cls, kind: 'class' })),
-      ...[...info.values()].filter(fi => fi.mode === 'property').map(fi => ({ el: fi.f, s: fi.p, kind: fi.data ? 'data' : 'object' })),
+      ...[...info.values()].filter(fi => fi.mode === 'property' || fi.mode === 'flag').map(fi => ({ el: fi.f, s: fi.p, kind: fi.data || fi.mode === 'flag' ? 'data' : 'object' })),
     ]
     for (const o of ots) if (o.kind === 'value' && alignmentsOf(o).length) warn(`${o.name}: value types are not aligned (only classes and properties are).`)
     const PRED = {
@@ -950,7 +1014,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const what = `uniqueness on ${factLabel(f)}`
       const ann = conAnn(u), meta = shMeta(u), checks = [ucKey(f.id, u)]
       curKeys = checks
-      if (fi.mode === 'unary') continue
+      if (fi.mode === 'unary' || fi.mode === 'flag') continue
       if (fi.mode === 'property') {
         if (roles.length === 2) continue   // spanning: set semantics
         const r = roles[0]
@@ -995,6 +1059,10 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const ann = r.mandatoryId ? conAnn({}, r.mandatoryId, r.mandatoryName) : r.mandatoryName ? conAnn({}, null, r.mandatoryName) : []
       const meta = r.mandatoryName ? { name: r.mandatoryName, description: null } : null
       if (fi.mode === 'unary') { ocAx(cls, 'rdfs:subClassOf', fi.cls, what, ann); sh.nodeClass(cls, fi.cls, what, checks) }
+      else if (fi.mode === 'flag') {
+        ocAx(cls, 'rdfs:subClassOf', `[ a owl:Restriction ; owl:onProperty ${fi.p} ; owl:hasValue true ]`, what, ann)
+        sh.core({ name: `Mandatory${pascalName(lname(fi.p))}`, checks, meta, why: what, message: what, targets: [`sh:targetClass ${cls}`], body: [`sh:property [ sh:path ${fi.p} ; sh:hasValue true ]`] })
+      }
       else if (fi.mode === 'property') { ocAx(cls, 'rdfs:subClassOf', some(along(fi, i)), what, ann, someLabelled(along(fi, i))); sh.prop(cls, along(fi, i), { minCount: 1, checks }, what, meta) }
       else { ocAx(cls, 'rdfs:subClassOf', some({ p: fi.rho[i], inv: true }, fi.cls), what, ann, someLabelled({ p: fi.rho[i], inv: true }, fi.cls)); sh.prop(cls, { p: fi.rho[i], inv: true }, { minCount: 1, checks }, what, meta) }
     })
@@ -1219,6 +1287,12 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       `    rdfs:comment ${turtleString('true on a class whose instances are the named individuals the ontology lists (reference data): the enumeration of the value range of its reference values.')} .`,
       'ffbm:ownName a owl:AnnotationProperty ;',
       `    rdfs:comment ${turtleString("true on an element whose IRI the schema chose, not one minted from the element's name.")} .`,
+      ...([...info.values()].some(fi => fi.mode === 'flag') ? ['ffbm:encoding a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString('"boolean" on a data property that writes a unary fact type: true for the instances that play it, false for the others.')} .`] : []),
+      ...(plainRange.size ? ['ffbm:plainDatatype a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString('On a value type written without a datatype of its own: the XML Schema type its values have.')} .`,
+        'ffbm:rangeType a owl:AnnotationProperty ;',
+        `    rdfs:comment ${turtleString('On a property whose range is a plain XML Schema type: the value type of the schema it stands for.')} .`] : []),
       'ffbm:inverse a owl:AnnotationProperty ;',
       `    rdfs:comment ${turtleString('The inverse property the schema names for a property (declared with owl:inverseOf).')} .`,
       'ffbm:owlOnly a owl:AnnotationProperty ;',
@@ -1362,6 +1436,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const r = fi?.f.roles[m.roleIndex]
       if (!r || !isClassId(r.objectTypeId)) return null
       const player = r.objectTypeId
+      if (fi.mode === 'flag') return null   // a flag's Core forms would test only that it has a value
       if (fi.mode === 'unary') return { player, cx: fi.cls, cls: fi.cls, target: `sh:targetClass ${fi.cls}` }
       const e = fi.mode === 'property' ? along(fi, m.roleIndex) : { p: fi.rho[m.roleIndex], inv: true, data: false }
       const filler = fi.mode === 'reified' ? fi.cls : undefined
@@ -1515,7 +1590,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
 
     // ── frequencies of one role ─────────────────────────────────────────────
     for (const fi of info.values()) {
-      if (fi.mode === 'unary') continue
+      if (fi.mode === 'unary' || fi.mode === 'flag') continue
       for (const fr of fi.f.internalFrequency ?? []) {
         if ((fr.roles ?? []).length !== 1 || (fr.range ?? []).length !== 1) continue
         const i = fr.roles[0]
@@ -1714,6 +1789,7 @@ export function exportOwl(state, { schemaId = null, name = null, base = null, cl
       const i = p.args.indexOf(x)
       if (p.args.some((v, j) => j !== i && !bound.includes(v))) return null
       if (fi.mode === 'unary') { out.push(fi.cls); continue }
+      if (fi.mode === 'flag') { out.push(`[ a owl:Restriction ; owl:onProperty ${fi.p} ; owl:hasValue true ]`); continue }
       if (fi.mode === 'property') {
         const y = p.args[1 - i]
         const player = fi.f.roles[1 - i].objectTypeId

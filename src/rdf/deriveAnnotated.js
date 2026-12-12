@@ -223,6 +223,12 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
         if (fi.mode === 'property' && inverse === a.factId && fi.inverse) factAtom(prop(fi.inverse), [rv(a.args[fi.obj]), rv(a.args[fi.subj])])
         else if (fi.mode === 'property') factAtom(prop(fi.p), [rv(a.args[fi.subj]), rv(a.args[fi.obj])])
         else if (fi.mode === 'unary') atoms.push({ t: 'type', typeId: cls(fi.cls), arg: rv(a.args[0]) })
+        else if (fi.mode === 'flag') {
+          // a unary written as a boolean property (feature 5): x p true
+          const pp = prop(fi.p), b = fresh(pp.roles[1].objectTypeId)
+          factAtom(pp, [rv(a.args[0]), b])
+          atoms.push({ t: 'const', v: b, text: 'true' })
+        }
         else {
           const r = fresh(cls(fi.cls))
           reified.push({ v: r, factId: a.factId })
@@ -277,6 +283,27 @@ export function exportRules(st, schemaId, rdfSchemaId, { name, base = null } = {
       rules.push({ id: uid(), name: it.label, source: tree(enc), target: sideToTree(side), ...(node ? { node } : {}) })
     } catch (err) {
       skipped.push(`${it.label} (${err instanceof Missing ? err.message : err?.message ?? err})`)
+    }
+  }
+  // a unary written as a boolean property (feature 5): the instances of its
+  // player that do not play it say false
+  for (const f of ctx.facts) {
+    const fi = gc.info.get(f.id)
+    if (fi?.mode !== 'flag') continue
+    const player = f.roles[0].objectTypeId, label = `${readingName(f, ctx)}: false`
+    try {
+      const names = [(keyLeaves(player, ctx, els) ?? []).map(vt => snake(ctx.otById.get(vt)?.name) || 'v')]
+      const side = ownPattern(ctx.otById.get(player), 'type', ctx, els, names)
+      const x = side.vars.find(v => v.typeId === player)
+      const enc = encode(side, ctx)
+      const pp = prop(fi.p)
+      const b = `rb${enc.vars.length + 1}`
+      enc.vars.push({ id: b, typeId: pp.roles[1].objectTypeId })
+      enc.atoms.push({ t: 'fact', factId: pp.id, args: [enc.vmap.get(x.id), b] }, { t: 'const', v: b, text: 'false' })
+      const target = { vars: side.vars, atoms: [...side.atoms, { t: 'not', vars: [], atoms: [{ t: 'fact', factId: f.id, args: [x.id] }] }] }
+      rules.push({ id: uid(), name: label, source: tree(enc), target: sideToTree(target) })
+    } catch (err) {
+      skipped.push(`${label} (${err instanceof Missing ? err.message : err?.message ?? err})`)
     }
   }
   // the inverse property an ontology-bound schema names: the same facts the
