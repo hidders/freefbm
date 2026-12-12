@@ -36,7 +36,7 @@ import { DataFactory } from 'n3'
 import { Graph, parseRdf } from '../import/owl.js'
 import { owl1Definitions, isPlainOntology } from '../import/owlPlain.js'
 import { shapesAsOntology, isShapesGraph, declaresVocabulary } from '../import/shaclPlain.js'
-import { sparqlFormula, tidyCounts } from '../import/shapeFormulas.js'
+import { sparqlFormula, tidyCounts, languageResidual } from '../import/shapeFormulas.js'
 import { formulaToRule } from '../logic/formulaToRule.js'
 import { dlAxiom } from './dl.js'
 import { mkNamespace, prefixFrom } from '../utils/namespaces.js'
@@ -53,7 +53,11 @@ const NUMERIC = new Set(['integer', 'decimal', 'double', 'float', 'int', 'long',
 const XS_PROFILE = new Set(['string', 'normalizedString', 'token', 'language', 'anyURI', 'Name', 'NCName', 'decimal', 'integer', 'long', 'int', 'short', 'byte',
   'nonNegativeInteger', 'positiveInteger', 'float', 'double', 'boolean', 'dateTime', 'dateTimeStamp', 'date', 'time', 'duration', 'dayTimeDuration',
   'yearMonthDuration', 'gYear', 'gYearMonth', 'gMonth', 'gMonthDay', 'gDay', 'base64Binary', 'hexBinary'])
+const LANG_STRING = `${RDF}langString`
+// the data ranges RDF and XML Schema give: their datatypes and rdfs:Literal
+const builtinRange = (iri) => iri.startsWith(XSD) || iri === LITERAL || iri === LANG_STRING || iri === `${RDF}PlainLiteral`
 const xsType = (iri) => {
+  if (iri === LANG_STRING) return { profileId: 'xmlschema', datatypeId: 'rdf:langString', params: {} }
   const x = iri?.startsWith(XSD) ? iri.slice(XSD.length) : null
   return { profileId: 'xmlschema', datatypeId: `xs:${x && XS_PROFILE.has(x) ? x : 'string'}`, params: {} }
 }
@@ -175,7 +179,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
   {
     const used = new Map()   // IRI → 'data' | 'object'
     const use = (t, kind = 'object') => { if (named(t) && !builtin(t.value) && !annProps.has(t.value) && !objProps.has(t.value) && !dataProps.has(t.value)) used.set(t.value, used.get(t.value) === 'data' ? 'data' : kind) }
-    const isData = (gr, t) => !!t && (named(t) ? (t.value.startsWith(XSD) || t.value === LITERAL || datatypes.has(t.value)) : !!(gr.object(t, `${OWL}onDatatype`) || gr.object(t, `${OWL}withRestrictions`) || gr.list(gr.object(t, `${OWL}oneOf`) ?? { value: `${RDF}nil` })[0]?.termType === 'Literal'))
+    const isData = (gr, t) => !!t && (named(t) ? (builtinRange(t.value) || datatypes.has(t.value)) : !!(gr.object(t, `${OWL}onDatatype`) || gr.object(t, `${OWL}withRestrictions`) || gr.list(gr.object(t, `${OWL}oneOf`) ?? { value: `${RDF}nil` })[0]?.termType === 'Literal'))
     const pe = (gr, t) => (t?.termType === 'BlankNode' && gr.object(t, `${OWL}inverseOf`)) || t
     for (const gr of graphs) for (const q of gr.quads) {
       const p = q.predicate.value
@@ -195,7 +199,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
   }
   for (const p of dataProps) objProps.delete(p)
   // an rdf:Property whose range is a datatype is a data property
-  for (const p of [...objProps]) if (graphs.some(gr => gr.objects(p, `${RDFS}range`).some(r => named(r) && (r.value.startsWith(XSD) || r.value === LITERAL || datatypes.has(r.value))))) { objProps.delete(p); dataProps.add(p) }
+  for (const p of [...objProps]) if (graphs.some(gr => gr.objects(p, `${RDFS}range`).some(r => named(r) && (builtinRange(r.value) || datatypes.has(r.value))))) { objProps.delete(p); dataProps.add(p) }
   const isProp = (iri) => objProps.has(iri) || dataProps.has(iri)
   const addClass = (t) => { if (named(t) && !builtin(t.value) && !datatypes.has(t.value) && !isProp(t.value) && !annProps.has(t.value)) classSet.add(t.value) }
   for (const gr of graphs) {
@@ -204,13 +208,13 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
       const p = q.predicate.value
       if (p === SUB || p === `${OWL}equivalentClass` || p === `${OWL}disjointWith`) { addClass(q.subject); addClass(q.object) }
       if (p === `${RDFS}domain` || (p === `${RDFS}range` && objProps.has(q.subject.value))) addClass(q.object)
-      if (p === `${OWL}someValuesFrom` || p === `${OWL}allValuesFrom` || p === `${OWL}onClass`) { if (!(named(q.object) && (q.object.value.startsWith(XSD) || q.object.value === LITERAL))) addClass(q.object) }
+      if (p === `${OWL}someValuesFrom` || p === `${OWL}allValuesFrom` || p === `${OWL}onClass`) { if (!(named(q.object) && builtinRange(q.object.value))) addClass(q.object) }
       if (p === `${OWL}hasKey` || p === `${OWL}disjointUnionOf`) addClass(q.subject)
     }
   }
   for (const q of stated) if (q.predicate.value === TYPE && q.object.termType === 'NamedNode' && q.object.value !== `${OWL}NamedIndividual` && !builtin(q.object.value)) addClass(q.object)
   // classes in class expressions' lists (unions, intersections)
-  for (const gr of graphs) for (const q of gr.quads) if (q.predicate.value === `${OWL}unionOf` || q.predicate.value === `${OWL}intersectionOf`) for (const m of gr.list(q.object)) if (named(m) && !m.value.startsWith(XSD) && m.value !== LITERAL && !datatypes.has(m.value)) addClass(m)
+  for (const gr of graphs) for (const q of gr.quads) if (q.predicate.value === `${OWL}unionOf` || q.predicate.value === `${OWL}intersectionOf`) for (const m of gr.list(q.object)) if (named(m) && !builtinRange(m.value) && !datatypes.has(m.value)) addClass(m)
   // properties used by individuals only
   // (individuals: nodes with a type of their own; a class, a property or the
   // ontology described by an annotation the ontology does not declare is not
@@ -304,12 +308,13 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
 
   // ── value types ───────────────────────────────────────────────────────────
   const vtOf = new Map()   // datatype IRI (or Literal) → value type id
-  const dtKey = (dt) => dt && (dt.startsWith(XSD) || datatypes.has(dt)) ? dt : LITERAL
+  const builtinDt = (k) => k.startsWith(XSD) || k === LANG_STRING
+  const dtKey = (dt) => dt && (builtinDt(dt) || datatypes.has(dt)) ? dt : LITERAL
   // The XML Schema type a named datatype stands for: what it is equivalent
   // to (an XML Schema type, a data range on one, or an enumeration of its
   // literals), followed through other named datatypes.
   const baseXsd = (dt, seen = new Set()) => {
-    if (!dt || dt.startsWith(XSD)) return dt
+    if (!dt || dt.startsWith(XSD) || dt === LANG_STRING) return dt
     if (seen.has(dt)) return null
     seen.add(dt)
     for (const gr of graphs) for (const e of gr.objects(dt, `${OWL}equivalentClass`)) {
@@ -326,7 +331,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
     const k = dtKey(dt)
     if (vtOf.has(k)) return vtOf.get(k)
     const n = k === LITERAL ? 'Literal' : labelOf(k) ?? local(k)
-    const vt = { id: uid(`vt_${n}`), kind: 'value', name: freshName(n, k.startsWith(XSD) || k === LITERAL ? defaultKey : nsOfIri(k)), _ns: k.startsWith(XSD) || k === LITERAL ? defaultKey : nsOfIri(k), datatypeAssignment: k === LITERAL ? null : xsType(baseXsd(k) ?? k), ...(k !== LITERAL ? { iri: k } : {}) }
+    const vt = { id: uid(`vt_${n}`), kind: 'value', name: freshName(n, builtinDt(k) || k === LITERAL ? defaultKey : nsOfIri(k)), _ns: builtinDt(k) || k === LITERAL ? defaultKey : nsOfIri(k), datatypeAssignment: k === LITERAL ? null : xsType(baseXsd(k) ?? k), ...(k !== LITERAL ? { iri: k } : {}) }
     objectTypes.push(vt); otById.set(vt.id, vt)
     vtOf.set(k, vt.id)
     return vt.id
@@ -394,7 +399,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
     const v = { typeId: IRI_ID }
     return { t: 'exists', vars: [v], body: { t: 'and', args: [{ t: 'fact', factId: IRI_FACT_ID, args: [x, v] }, { t: 'vcmp', op: '≈', left: v, right: { t: 'const', text: ind.value, quoted: true } }] } }
   }
-  const isDataRange = (gr, t) => named(t) ? (t.value.startsWith(XSD) || t.value === LITERAL || datatypes.has(t.value))
+  const isDataRange = (gr, t) => named(t) ? (builtinRange(t.value) || datatypes.has(t.value))
     : !!(gr.object(t, `${OWL}onDatatype`) || gr.object(t, `${OWL}withRestrictions`) || (gr.object(t, `${OWL}oneOf`) && gr.list(gr.object(t, `${OWL}oneOf`))[0]?.termType === 'Literal'))
   function dataCond(gr, r, y) {
     if (!r || named(r)) return { t: 'true' }
@@ -672,9 +677,10 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
         const t = named(r.focus) ? typeOf.get(r.focus.value) : typeOfExpr(sg, r.focus)
         const x = { typeId: t ?? RESOURCE_ID }
         const guard = named(r.focus) ? { t: 'true' } : phi(sg, r.focus, x)
-        const a = stepOf(sg, r.p, x), b = stepOf(sg, r.q, x)
+        const a = stepOf(sg, r.p, x), b = r.q ? stepOf(sg, r.q, x) : null
         let body
-        if (r.kind === 'equals' || r.kind === 'disjoint') {
+        if (r.kind === 'uniqueLang' || r.kind === 'languageIn') body = languageResidual(r, a)
+        else if (r.kind === 'equals' || r.kind === 'disjoint') {
           const bAtom = { ...b.atom, args: b.atom.args.map(v => v === b.y ? a.y : v) }
           body = forall([a.y], r.kind === 'equals' ? { t: 'iff', left: a.atom, right: bAtom } : { t: 'not', arg: and([a.atom, bAtom]) })
         } else body = forall([a.y, b.y], imp(and([a.atom, b.atom]), { t: 'vcmp', op: r.kind === 'lessThan' ? '<' : '≤', left: a.y, right: b.y }))
@@ -717,6 +723,7 @@ export function importRdfQuads({ ontQuads = [], shapeQuads = [], dataQuads = [],
         return null
       },
       valuePropsOf: (v) => into.get(v) ?? [],
+      langString: (id) => otById.get(id)?.datatypeAssignment?.datatypeId === 'rdf:langString',
       superOf: supersOfT,
       below,
     }

@@ -153,7 +153,8 @@ export function valueText(v, sort) {
     case 'integer': case 'decimal': return String(v)
     case 'float': return Number.isNaN(v) ? 'NaN' : v === Infinity ? 'INF' : v === -Infinity ? '-INF' : String(v)
     case 'boolean': return v ? 'true' : 'false'
-    case 'string': return v
+    case 'string': case 'language': return v
+    case 'langString': return `${v.text}@${v.lang}`
     case 'date': { const f = fields(v.ms); return `${year(f.y)}-${pad(f.mo)}-${pad(f.d)}${v.tz ? 'Z' : ''}` }
     case 'datetime': { const f = fields(v.ms); return `${year(f.y)}-${pad(f.mo)}-${pad(f.d)}T${timeText(f.inDay)}${v.tz ? 'Z' : ''}` }
     case 'time': return timeText(mod(v.ms, DAY)) + (v.tz ? 'Z' : '')
@@ -180,7 +181,7 @@ const each = (sorts, f) => sorts.map(f)
 const sameNum = () => each(NUM, s => [[s, s], s])
 const MOMENTS = ['date', 'datetime']
 const isDur = (s) => DUR.includes(s)
-const TEXT_SORTS = [...NUM, 'boolean', 'string', 'date', 'datetime', 'time', ...DUR]
+const TEXT_SORTS = [...NUM, 'boolean', 'string', 'language', 'langString', 'date', 'datetime', 'time', ...DUR]
 const ORDERED = [...NUM, 'string', 'date', 'datetime', 'time', 'yearMonthDuration', 'dayTimeDuration', 'gYear', 'gYearMonth']
 
 export const OPS = {
@@ -319,6 +320,22 @@ export const OPS = {
   upper: { label: 'upper case', symbol: 'upper', style: 'func', group: 'Text', sigs: [[['string'], 'string']], ev: ([a]) => a.toUpperCase() },
   lower: { label: 'lower case', symbol: 'lower', style: 'func', group: 'Text', sigs: [[['string'], 'string']], ev: ([a]) => a.toLowerCase() },
   trim:  { label: 'trim', symbol: 'trim', style: 'func', group: 'Text', sigs: [[['string'], 'string']], ev: ([a]) => a.trim() },
+  // Texts with their language (rdf:langString, SPARQL's LANG, STR and STRLANG)
+  lang: {
+    label: 'language of', symbol: 'lang', style: 'func', group: 'Text',
+    sigs: [[['langString'], 'language']],
+    ev: ([a]) => a.lang,
+  },
+  textOf: {
+    label: 'text without its language', symbol: 'str', style: 'func', group: 'Text',
+    sigs: [[['langString'], 'string']],
+    ev: ([a]) => a.text,
+  },
+  withLang: {
+    label: 'text with a language', symbol: 'strlang', style: 'func', group: 'Text',
+    sigs: [[['string', 'language'], 'langString']],
+    ev: ([a, l]) => ({ text: a, lang: l }),
+  },
   toText: {
     label: 'as text', symbol: 'toText', style: 'func', group: 'Text',
     sigs: each(TEXT_SORTS, s => [[s], 'string']),
@@ -444,6 +461,13 @@ export const OPS = {
 
 // Data predicates: atoms, rendered like functions.
 export const PREDS = {
+  // a language tag matches a range as SPARQL's langMatches (RFC 4647 basic
+  // filtering): the range itself or a tag below it (en-GB below en)
+  langMatches: {
+    label: 'language matches', symbol: 'langMatches',
+    sigs: [[['language', 'language'], 'boolean']],
+    ev: ([t, r]) => t === r || t.startsWith(`${r}-`),
+  },
   startsWith: { label: 'starts with', symbol: 'startsWith', sigs: [[['string', 'string'], 'boolean']], ev: ([a, b]) => a.startsWith(b) },
   endsWith:   { label: 'ends with', symbol: 'endsWith', sigs: [[['string', 'string'], 'boolean']], ev: ([a, b]) => a.endsWith(b) },
   contains:   { label: 'contains', symbol: 'contains', sigs: [[['string', 'string'], 'boolean']], ev: ([a, b]) => a.includes(b) },

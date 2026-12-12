@@ -221,7 +221,8 @@ function anchoredClause(h, y, body, np) {
 // phrase builders (templates). Each takes the phrase helpers h first.
 
 
-const predicateLabel = (f) => PREDS[f.op]?.label ?? f.op
+const PREDICATES = { langMatches: 'is (a variant of)' }
+const predicateLabel = (f) => PREDICATES[f.op] ?? PREDS[f.op]?.label ?? f.op
 
 const functions = {
   // Guards
@@ -334,6 +335,7 @@ const OPERATION = {
   concat: '{0} followed by {1}', length: 'the length of {0}',
   substring: 'the part of {0} of length {2} from position {1}',
   upper: '{0} in upper case', lower: '{0} in lower case', trim: '{0} without leading and trailing spaces',
+  lang: 'the language of {0}', textOf: 'the text of {0}', withLang: '{0} in the language {1}',
   toText: '{0} as text', asInteger: '{0} as an integer', asDecimal: '{0} as a decimal', asFloat: '{0} as a floating point number', asBoolean: '{0} as a boolean', asDate: '{0} as a date', asDatetime: '{0} as a date and time', asTime: '{0} as a time',
   year: 'the year of {0}', month: 'the month of {0}', day: 'the day of the month of {0}',
   hour: 'the hour of {0}', minute: 'the minute of {0}', second: 'the second of {0}',

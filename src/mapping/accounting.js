@@ -58,6 +58,8 @@ import { withImplicitRules } from './sameModel.js'
 import { withInheritedIdentifiers } from './inheritedIdentifiers.js'
 import { withExplicitSupertypes, isExplicitSupertypeKey } from './objectifiedSubtypes.js'
 import { finiteCases, finiteValues, atomicRules } from './fold.js'
+import { OPS, PREDS, fits as fitsSort } from '../logic/dataOperators.js'
+import { VALUE_KINDS, parseLiteral, valueKindName } from '../utils/datatypeValues.js'
 import { membershipEntries } from './unfoldDerived.js'
 
 const isFresh = (v) => typeof v === 'string' && v.startsWith('⊥')
@@ -244,6 +246,7 @@ function buildViolations(X, w, fresh) {
     const S = new Subst()
     let ok = true
     const pending = []   // { cell, op, value }: a labelled null compared with a constant
+    const terms = []     // { f, env }: a condition over data terms, met by values chosen below
     const cellOf = (env, v) => {
       if (!env.has(v)) env.set(v, freshCell(w, pops, v.typeId, fresh))
       return env.get(v)
@@ -284,6 +287,7 @@ function buildViolations(X, w, fresh) {
         }
         case 'type': addInst(w, pops, f.typeId, cellOf(env, f.arg)); return
         case 'not': case 'true': return
+        case 'dpred': terms.push({ f, env: new Map(env) }); return
         case 'tc': {
           // A path of f.len steps (alternatives picks the lengths), each node
           // a tuple of cells, one per position of the closure.
@@ -301,7 +305,7 @@ function buildViolations(X, w, fresh) {
         case 'vcmp': {
           const side = (t) => (t?.t === 'const' ? constText(t) : t && !t.t ? cellOf(env, t) : undefined)
           const l = side(f.left), r = side(f.right)
-          if (l === undefined || r === undefined) throw new Unsupported('a value comparison with a data term')
+          if (l === undefined || r === undefined) { terms.push({ f, env: new Map(env) }); return }
           if (f.op === '≈') { if (!S.unify(l, r)) ok = false; return }
           if (f.op === '≉' && !(f.left?.t === 'const' || f.right?.t === 'const')) return
           // A labelled null of a value type with few values (a list of
@@ -318,8 +322,12 @@ function buildViolations(X, w, fresh) {
     }
     build(alt, new Map())
     if (!ok) continue
-    if (!pending.length) { out.push(S.changed ? applySubst(w, pops, S) : pops); continue }
     let cases = [S]
+    if (terms.length) {
+      cases = termCases(w, terms, S)
+      if (!cases.length) continue
+    }
+    if (!pending.length) { for (const S1 of cases) out.push(S1.changed ? applySubst(w, pops, S1) : pops); continue }
     for (const { cell, op, value } of pending) {
       // A value type with many values: a value just beyond each constant it
       // is compared with, or of another kind, that meets every comparison.
@@ -331,6 +339,87 @@ function buildViolations(X, w, fresh) {
     for (const S1 of cases) out.push(applySubst(w, pops, S1))
   }
   return out
+}
+
+// Conditions over data terms (lang(v) ≈ lang(w), langMatches(lang(v), 'en'),
+// x × 2 > y): the labelled nulls they read get values of their datatypes
+// from a few of each kind (SAMPLE_VALUES), every combination tried (at most
+// 256), and the cases (at most 16) in which all of them hold are kept.
+const SAMPLE_VALUES = {
+  langString: ['a@en', 'b@en', 'a@nl', 'a@en-gb'], language: ['en', 'nl', 'en-gb'], string: ['a', 'b'],
+  integer: ['0', '1', '2'], decimal: ['0', '1', '2.5'], float: ['0', '1', '2.5'], boolean: ['true', 'false'], yesNo: ['true', 'false'],
+}
+function termCases(w, terms, S) {
+  const kindOf = (typeId) => valueKindName(w.ctx.otById.get(typeId)?.datatypeAssignment) ?? null
+  const cellsOf = new Map()   // labelled null → the kind of the variable it is read as
+  const varsOf = (t, out = []) => {
+    if (!t || typeof t !== 'object') return out
+    if (!t.t && t.typeId) out.push(t)
+    for (const a of t.args ?? []) varsOf(a, out)
+    if (t.left) varsOf(t.left, out)
+    if (t.right) varsOf(t.right, out)
+    return out
+  }
+  for (const { f, env } of terms) for (const v of varsOf(f)) {
+    const c = S.find(env.get(v))
+    if (typeof c !== 'string') throw new Unsupported('a value comparison with a data term')
+    if (isFresh(c) && !cellsOf.has(c)) cellsOf.set(c, kindOf(v.typeId))
+  }
+  const nulls = [...cellsOf.keys()]
+  const choices = nulls.map(c => SAMPLE_VALUES[cellsOf.get(c)] ?? null)
+  if (choices.some(x => !x)) throw new Unsupported('a value comparison with a data term')
+  if (choices.reduce((n, x) => n * x.length, 1) > 256) throw new Unsupported('a value comparison with a data term over many values')
+  const out = []
+  const go = (i, given) => {
+    if (out.length >= 16) return
+    if (i === nulls.length) {
+      const val = (c) => given.get(S.find(c)) ?? S.find(c)
+      if (terms.every(({ f, env }) => termHolds(f, (v) => val(env.get(v)), kindOf))) {
+        const S1 = new Subst(); S1.p = new Map(S.p); S1.changed = S.changed
+        if ([...given].every(([c, v]) => S1.unify(S1.find(c), v))) out.push(S1)
+      }
+      return
+    }
+    for (const v of choices[i]) go(i + 1, new Map([...given, [nulls[i], v]]))
+  }
+  go(0, new Map())
+  return out
+}
+// A value comparison or data predicate over data terms, on the values
+// value(v) gives its variables (strings, read under their kinds).
+function termHolds(f, value, kindOf) {
+  const sorted = (t) => {
+    if (t?.t === 'const') return { text: String(t.text ?? '').trim(), sort: null }
+    if (t && !t.t) { const k = kindOf(t.typeId); const p = parseLiteral(value(t), VALUE_KINDS[k] ?? VALUE_KINDS.string); return 'value' in p ? { value: p.value, sort: k } : null }
+    if (t?.t === 'fn' && OPS[t.op]) {
+      const as = t.args.map(sorted)
+      if (as.some(a => !a)) return null
+      for (const [params, result] of OPS[t.op].sigs) {
+        const vals = as.map((a, i) => a.sort ? (a.sort === params[i] || fitsSort(a.sort, params[i]) ? a.value : undefined) : parseLiteral(a.text, VALUE_KINDS[params[i]]).value)
+        if (vals.some(x => x === undefined)) continue
+        const r = OPS[t.op].ev(vals, params, result)
+        return r === undefined ? null : { value: r, sort: result }
+      }
+      return null
+    }
+    return null
+  }
+  const at = (a, sort) => a?.sort ? a.value : a ? parseLiteral(a.text, VALUE_KINDS[sort] ?? VALUE_KINDS.string).value : undefined
+  if (f.t === 'dpred') {
+    const def = PREDS[f.op]
+    const as = (f.args ?? []).map(sorted)
+    if (!def || as.some(a => !a)) return false
+    const [params] = def.sigs[0]
+    const vals = as.map((a, i) => at(a, params[i]))
+    return !vals.includes(undefined) && def.ev(vals, params) === true
+  }
+  const l = sorted(f.left), r = sorted(f.right)
+  if (!l || !r) return false
+  const sort = l.sort ?? r.sort ?? 'string'
+  const a = at(l, sort), b = at(r, sort), kind = VALUE_KINDS[sort]
+  if (a === undefined || b === undefined || !kind) return false
+  const eq = kind.equal(a, b), c = eq ? 0 : kind.compare(a, b)
+  return f.op === '≈' ? eq : f.op === '≉' ? !eq : f.op === '<' ? c < 0 : f.op === '≤' ? c <= 0 : f.op === '>' ? c > 0 : f.op === '≥' ? c >= 0 : false
 }
 
 // Values that meet all of one labelled null's comparisons with constants

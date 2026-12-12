@@ -47,6 +47,8 @@
 // Unsupported with the reason; the export then lists the constraint as not
 // checked.
 
+import { splitLangString } from '../utils/datatypeValues.js'
+
 export class Unsupported extends Error {}
 const no = (why) => { throw new Unsupported(why) }
 
@@ -69,10 +71,13 @@ const OPS = {
   upper: (a) => `UCASE(STR(${a[0]}))`, lower: (a) => `LCASE(STR(${a[0]}))`,
   year: (a) => `YEAR(${a[0]})`, month: (a) => `MONTH(${a[0]})`, day: (a) => `DAY(${a[0]})`,
   hour: (a) => `HOURS(${a[0]})`, minute: (a) => `MINUTES(${a[0]})`, second: (a) => `SECONDS(${a[0]})`,
+  // a text's language in lower case, as FreeFBM reads language tags
+  lang: (a) => `LCASE(LANG(${a[0]}))`, textOf: (a) => `STR(${a[0]})`, withLang: (a) => `STRLANG(STR(${a[0]}), STR(${a[1]}))`,
 }
 const PREDS = {
   startsWith: (a) => `STRSTARTS(STR(${a[0]}), STR(${a[1]}))`, endsWith: (a) => `STRENDS(STR(${a[0]}), STR(${a[1]}))`,
   contains: (a) => `CONTAINS(STR(${a[0]}), STR(${a[1]}))`,
+  langMatches: (a) => `LANGMATCHES(${a[0]}, STR(${a[1]}))`,
 }
 
 // A SPARQL string literal, in single quotes (so that the query can sit in a
@@ -93,7 +98,8 @@ function writer(ctx) {
   const sortOf = (t) => {
     if (isVar(t)) return ctx.datatype(t.typeId)
     if (t?.t === 'fn') return ['length', 'year', 'month', 'day', 'hour', 'minute', 'roundInt', 'floor', 'ceiling'].includes(t.op) ? 'xsd:integer'
-      : ['concat', 'substring', 'upper', 'lower'].includes(t.op) ? 'xsd:string' : (t.args ?? []).map(sortOf).find(Boolean) ?? null
+      : ['concat', 'substring', 'upper', 'lower', 'lang', 'textOf'].includes(t.op) ? 'xsd:string' : t.op === 'withLang' ? 'rdf:langString'
+      : (t.args ?? []).map(sortOf).find(Boolean) ?? null
     if (t?.t === 'ite') return sortOf(t.then) ?? sortOf(t.else)
     return null
   }
@@ -107,6 +113,10 @@ function writer(ctx) {
       if (/^[+-]?\d+$/.test(text)) return text
       if (/^[+-]?(\d+\.\d*|\.\d+)$/.test(text)) return text
       if (/^[+-]?(\d+(\.\d*)?|\.\d+)[eE][+-]?\d+$/.test(text)) return text
+    }
+    if (dt === 'rdf:langString') {
+      const l = splitLangString(text)
+      if (l) return `${sparqlString(l.text)}@${l.lang}`
     }
     if (dt && dt !== 'xsd:string') return `${sparqlString(text)}^^${full(dt)}`
     return sparqlString(c.text ?? '')
@@ -217,6 +227,9 @@ function writer(ctx) {
         const a = term(f.left, env, dt), b = term(f.right, env, dt)
         // values without a datatype compare as numbers when both are numbers, else as text
         if (!dt) return `COALESCE(IF(${NUM_TEST(a)} && ${NUM_TEST(b)}, ${XSD_DOUBLE}(STR(${a})) ${op} ${XSD_DOUBLE}(STR(${b})), STR(${a}) ${op} STR(${b})), false)`
+        // language tags compare as text (LCASE(LANG(…)) gives a plain literal, and
+        // the data graph writes xsd:language values in lower case)
+        if (sortOf(f.left) === 'xsd:language' || sortOf(f.right) === 'xsd:language') return `COALESCE(STR(${a}) ${op} STR(${b}), false)`
         return `COALESCE(${a} ${op} ${b}, false)`
       }
       case 'dpred': {

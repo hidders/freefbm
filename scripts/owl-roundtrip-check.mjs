@@ -63,7 +63,7 @@ const sources = files.map(file => ({ file, text: fs.readFileSync(file, 'utf8') }
 if (variants) {
   const { VARIANTS } = await load('/scripts/coverage-fixtures.mjs')
   const sample = fs.readFileSync(path.join(root, 'src/data/sample.ffbm'), 'utf8')
-  for (const v of VARIANTS) sources.push({ file: `sample-${v.name.replace(/[^\p{L}\p{N}]+/gu, '-')}.ffbm`, text: JSON.stringify(v.apply(JSON.parse(sample))) })
+  for (const v of VARIANTS) if (!process.env.VONLY || v.name.includes(process.env.VONLY)) sources.push({ file: `sample-${v.name.replace(/[^\p{L}\p{N}]+/gu, '-')}.ffbm`, text: JSON.stringify(v.apply(JSON.parse(sample))) })
 }
 for (const { file, text } of sources) {
   if (/\.orm$/i.test(file)) {

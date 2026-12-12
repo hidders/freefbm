@@ -130,6 +130,16 @@ const durationKind = (allowYM, allowDT, order, expect) => ({
 const cmpPrimitive = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 const eqPrimitive = (a, b) => a === b
 
+// A language tag (BCP 47, as xs:language and RDF have it).
+export const LANG_TAG = /^[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*$/
+// text@tag as { text, lang } (the tag in lower case), or null.
+export function splitLangString(str) {
+  const s = String(str ?? '')
+  const i = s.lastIndexOf('@')
+  if (i < 0 || !LANG_TAG.test(s.slice(i + 1))) return null
+  return { text: s.slice(0, i), lang: s.slice(i + 1).toLowerCase() }
+}
+
 const FLOAT_RE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/
 
 export const VALUE_KINDS = {
@@ -221,6 +231,18 @@ export const VALUE_KINDS = {
     parse: (str) => (/^[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*$/.test(str) ? { value: str.toLowerCase() } : { invalid: true }),
     compare: () => NaN, equal: eqPrimitive,
   },
+  // A text with its language (rdf:langString), written text@tag: the tag is
+  // after the last @, compared without case (RDF 1.1); texts of one language
+  // are ordered as strings, texts of different languages not at all.
+  langString: {
+    order: 'partial', expect: 'text with a language tag (e.g. Biology@en)',
+    parse: (str) => {
+      const v = splitLangString(str)
+      return v ? { value: v } : { invalid: true }
+    },
+    compare: (a, b) => (a.lang === b.lang ? cmpPrimitive(a.text, b.text) : NaN),
+    equal: (a, b) => a.text === b.text && a.lang === b.lang,
+  },
   // SQL binary strings compare byte by byte; hex is normalised to lower case
   // so string order on it is byte order. Accepts X'0A1B' or plain hex.
   binary: {
@@ -294,6 +316,7 @@ const XSD = {
   'xs:gYear': 'gYear', 'xs:gYearMonth': 'gYearMonth', 'xs:gMonth': 'gMonth',
   'xs:gMonthDay': 'gMonthDay', 'xs:gDay': 'gDay',
   'xs:base64Binary': 'base64Binary', 'xs:hexBinary': 'hexBinary',
+  'rdf:langString': 'langString',
 }
 
 const JSON_PROFILE = {

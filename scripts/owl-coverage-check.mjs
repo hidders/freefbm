@@ -50,6 +50,7 @@ const runs = Number(opt('--runs', 100))
 const seed = Number(opt('--seed', 1))
 const outDir = opt('--out', path.join(os.tmpdir(), 'owl-coverage'))
 const verbose = flag('--verbose')
+const only = opt('--only', null)   // variant names, comma-separated
 const files = args
 
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
@@ -285,7 +286,7 @@ if (files.length) for (const f of files) cases.push([path.basename(f), await loa
 else {
   const sample = JSON.parse(fs.readFileSync(path.join(root, 'src/data/sample.ffbm'), 'utf8'))
   cases.push(['sample', sample])
-  for (const v of VARIANTS) cases.push([`sample + ${v.name}`, v.apply(clone(sample))])
+  for (const v of VARIANTS) if (!only || only.split(',').includes(v.name)) cases.push([`sample + ${v.name}`, v.apply(clone(sample))])
 }
 let bad = 0
 for (const [name, content] of cases) {

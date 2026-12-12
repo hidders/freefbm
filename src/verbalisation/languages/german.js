@@ -353,6 +353,7 @@ const VALUE_OPS = { '≈': '', '≉': 'nicht', '<': 'kleiner als', '≤': 'höch
 const PREDICATES = {
   startsWith: 'beginnt mit', endsWith: 'endet auf', contains: 'enthält',
   matches: 'entspricht dem regulären Ausdruck',
+  langMatches: 'ist (eine Variante von)',
 }
 
 // "Kurstitel beginnt mit 'Intro'" / "… Kurstitel mit 'Intro' beginnt"
@@ -498,6 +499,7 @@ const OPERATION = {
   concat: '{0} gefolgt von {1:dat}', length: 'die Länge von {0:dat}',
   substring: 'der Teil von {0:dat} der Länge {2} ab Position {1}',
   upper: '{0} in Großbuchstaben', lower: '{0} in Kleinbuchstaben', trim: '{0} ohne Leerzeichen am Anfang und am Ende',
+  lang: 'die Sprache von {0}', textOf: 'der Text von {0}', withLang: '{0} in der Sprache {1}',
   toText: '{0} als Text', asInteger: '{0} als ganze Zahl', asDecimal: '{0} als Dezimalzahl', asFloat: '{0} als Gleitkommazahl', asBoolean: '{0} als Wahrheitswert', asDate: '{0} als Datum', asDatetime: '{0} als Datum und Uhrzeit', asTime: '{0} als Uhrzeit',
   year: 'das Jahr von {0:dat}', month: 'der Monat von {0:dat}', day: 'der Tag des Monats von {0:dat}',
   hour: 'die Stunde von {0:dat}', minute: 'die Minute von {0:dat}', second: 'die Sekunde von {0:dat}',

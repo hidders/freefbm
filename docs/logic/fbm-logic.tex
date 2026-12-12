@@ -487,6 +487,7 @@ NORMA, PostgreSQL/SQL types):
 \code{duration} & partial & months and seconds \\
 \code{yearMonthDuration}, \code{dayTimeDuration} & total & the two halves of a duration \\
 \code{binary} & total & bytes (byte order) \\
+\code{langString} & partial & a text with its language (\code{rdf:langString}), written \code{text@tag}; equal when both parts are, ordered by text within one language \\
 \code{language}, \code{hexBinary}, \code{base64Binary}, \code{unordered} & none & equality only (URIs, names, \dots) \\
 \bottomrule
 \end{tabularx}
@@ -895,10 +896,11 @@ Each has one or more signatures; the first that fits is used.
 \midrule
 Numbers & $\dop{+}$, $\dop{-}$, $\dop{\times}$ (same numeric sort); $\dop{\div}$ (decimal or float); $\mathbin{\mathrm{div}}$, $\mathbin{\mathrm{mod}}$ (integers); unary $-$; $\dfn{abs}$; $\dfn{least}$, $\dfn{greatest}$ (any ordered sort); $\dfn{round}(x,n)$ (keeps $x$'s sort, half away from zero); $\dfn{roundInt}$, $\dfn{floor}$, $\dfn{ceiling}$, $\dfn{truncate}$; $\dfn{power}$, $\dfn{sqrt}$ (floats) \\
 Text & $\dop{\Vert}$ (concatenation), $\dfn{length}$, $\dfn{substring}(s, \mathit{start}, \mathit{length})$, $\dfn{upper}$, $\dfn{lower}$, $\dfn{trim}$, $\dfn{toText}$ \\
+Language-tagged text & $\dfn{lang}(v)$ (the language tag of a text with its language, \code{rdf:langString}, of sort \emph{language}, in lower case), $\dfn{str}(v)$ (its text), $\dfn{strlang}(t, l)$ (a text with language $l$) \\
 Conversions & $\dfn{asInteger}$, $\dfn{asDecimal}$, $\dfn{asFloat}$, $\dfn{asBoolean}$, $\dfn{asDate}$, $\dfn{asDatetime}$, $\dfn{asTime}$: a text (or a narrower value) read as another sort, partial \\
 Dates and times & $\dfn{year}$, $\dfn{month}$, $\dfn{day}$, $\dfn{hour}$, $\dfn{minute}$, $\dfn{second}$, $\dfn{dayOfWeek}$ (1 = Monday), $\dfn{yearsBetween}$, $\dfn{makeDate}$, $\dfn{dateOf}$, $\dfn{timeOf}$; $+$ and $-$ of a duration; the difference of two instants as a day-time duration \\
 Durations & $+$, $-$ and scaling of durations; $\dfn{totalMonths}$, $\dfn{totalDays}$, $\dfn{totalSeconds}$ \\
-Predicates & $\dfn{startsWith}$, $\dfn{endsWith}$, $\dfn{contains}$, $\dfn{matches}$ (a regular expression) \\
+Predicates & $\dfn{startsWith}$, $\dfn{endsWith}$, $\dfn{contains}$, $\dfn{matches}$ (a regular expression), $\dfn{langMatches}(t, r)$ (tag $t$ is the range $r$ or below it, as \code{en-gb} below \code{en}) \\
 \bottomrule
 \end{tabularx}
 \end{center}

@@ -234,6 +234,42 @@ export const VARIANTS = [
     },
   },
   {
+    name: 'language-tagged text',
+    // Feature 6 of owl-profile.tex's sec:ontomode: a value type of
+    // rdf:langString (texts with their language), a course's labels with at
+    // most one per language (SHACL's sh:uniqueLang) in English, Dutch or
+    // French (sh:languageIn), and a rule that reads a label's language.
+    apply(file) {
+      const s = sch(file)
+      const sid = s.factTypes[0].schemaId
+      s.objectTypes.push({ id: 'ot_Label', kind: 'value', name: 'Label', x: 0, y: 0, schemaId: sid,
+        datatypeAssignment: { profileId: 'xmlschema', datatypeId: 'rdf:langString', params: {} } })
+      s.objectTypes.push({ id: 'ot_Lang', kind: 'value', name: 'LanguageCode', x: 0, y: 0, schemaId: sid,
+        datatypeAssignment: { profileId: 'xmlschema', datatypeId: 'xs:language', params: {} } })
+      s.factTypes.push(factType('f_courseLabel', ['ot_Course', 'ot_Label'], 'is labelled', { schemaId: sid, uniqueness: [{ id: 'f_courseLabel_uc', roles: [0, 1] }] }))
+      s.factTypes.push(factType('f_labelledIn', ['ot_Course', 'ot_Lang'], 'is labelled in', { schemaId: sid, uniqueness: [{ id: 'f_labelledIn_uc', roles: [0, 1] }],
+        derivation: 'derived', derivationRule: { extraVars: [{ id: 'l', typeId: 'ot_Label' }], body: { t: 'fact', factId: 'f_courseLabel', args: ['role:f_labelledIn_r0', 'l'] },
+          terms: { f_labelledIn_r1: { t: 'op', op: 'lang', args: [{ t: 'var', id: 'l' }] } } } }))
+      const lang = (id) => ({ t: 'op', op: 'lang', args: [{ t: 'var', id }] })
+      const fact = (factId, args) => ({ t: 'fact', factId, args })
+      s.externalConstraints.push({ id: 'c_uniqueLang', kind: 'constraint', constraintType: 'formula', x: 0, y: 0, name: 'one label per language',
+        schemaId: sid, roleSequences: [], subtypeIds: [],
+        rule: { t: 'forall', v: { id: 'c', typeId: 'ot_Course' }, body: { t: 'forall', v: { id: 'l1', typeId: 'ot_Label' }, body: { t: 'forall', v: { id: 'l2', typeId: 'ot_Label' },
+          body: { t: 'implies', left: { t: 'and', args: [fact('f_courseLabel', ['c', 'l1']), fact('f_courseLabel', ['c', 'l2']), { t: 'vcmp', op: '≈', left: lang('l1'), right: lang('l2') }] },
+            right: { t: 'vcmp', op: '≈', left: { t: 'var', id: 'l1' }, right: { t: 'var', id: 'l2' } } } } } } })
+      s.externalConstraints.push({ id: 'c_languageIn', kind: 'constraint', constraintType: 'formula', x: 0, y: 0, name: 'labels in English, Dutch or French',
+        schemaId: sid, roleSequences: [], subtypeIds: [],
+        rule: { t: 'forall', v: { id: 'c', typeId: 'ot_Course' }, body: { t: 'forall', v: { id: 'l', typeId: 'ot_Label' },
+          body: { t: 'implies', left: fact('f_courseLabel', ['c', 'l']),
+            right: { t: 'or', args: ['en', 'nl', 'fr'].map(x => ({ t: 'dpred', op: 'langMatches', args: [lang('l'), { t: 'const', text: x }] })) } } } } })
+      const labels = [['DB1', 'Databases@en'], ['DB1', 'Databanken@nl'], ['DB1', 'Bases de données@fr'], ['DB2', 'Advanced Databases@en-GB'],
+        ['LOG1', 'Logic@en'], ['LOG1', 'Logica@nl']]
+      file.factPopulations.f_courseLabel = labels
+      file.populations.ot_Label = labels.map(([, l]) => l)
+      return file
+    },
+  },
+  {
     name: 'no queries',
     // Older and imported files: external constraints over roles of several
     // fact types without the query the editor makes.

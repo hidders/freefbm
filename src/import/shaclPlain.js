@@ -401,7 +401,16 @@ export function shapesAsOntology(quads, { data = [], ontology = null } = {}) {
       if (!top || !named(o)) throw new Skip(`sh:${k} inside another shape`)
       residual.push({ kind: k, focus, p: pe(pa), q: P(o.value), deontic: isDeontic(shape), what: what(shape), shape })
     }
-    for (const k of ['pattern', 'minLength', 'maxLength', 'languageIn', 'uniqueLang', 'flags']) if (g.objects(ps, SH + k).length) leaveOut(`the string constraint sh:${k}`)
+    // texts with their language: formulas over lang (shapeFormulas.js, languageResidual)
+    if (g.value(ps, `${SH}uniqueLang`) === 'true') {
+      if (!top) throw new Skip('sh:uniqueLang inside another shape')
+      residual.push({ kind: 'uniqueLang', focus, p: pe(pa), deontic: isDeontic(shape), what: what(shape), shape })
+    }
+    for (const o of g.objects(ps, `${SH}languageIn`)) {
+      if (!top) throw new Skip('sh:languageIn inside another shape')
+      residual.push({ kind: 'languageIn', focus, p: pe(pa), tags: g.list(o).map(l => String(l.value).toLowerCase()), deontic: isDeontic(shape), what: what(shape), shape })
+    }
+    for (const k of ['pattern', 'minLength', 'maxLength', 'flags']) if (g.objects(ps, SH + k).length) leaveOut(`the string constraint sh:${k}`)
     return parts
   }
   // ── axioms ────────────────────────────────────────────────────────────────

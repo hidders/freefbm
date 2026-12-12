@@ -49,7 +49,7 @@ const VCMP = { '=': '≈', '!=': '≉', '<': '<', '<=': '≤', '>': '>', '>=': '
 const OPS = { '+': 'add', '-': 'sub', '*': 'mul', '/': 'div' }
 const FN1 = { abs: 'abs', floor: 'floor', ceil: 'ceiling', round: 'roundInt', strlen: 'length', ucase: 'upper', lcase: 'lower',
   year: 'year', month: 'month', day: 'day', hours: 'hour', minutes: 'minute', seconds: 'second' }
-const PREDS = { strstarts: 'startsWith', strends: 'endsWith', contains: 'contains' }
+const PREDS = { strstarts: 'startsWith', strends: 'endsWith', contains: 'contains', langmatches: 'langMatches' }
 
 const parser = new Parser({ skipValidation: true })
 
@@ -85,11 +85,16 @@ function reader(vocab) {
     if (e.termType === 'Literal') {
       const dt = e.datatype?.value
       if (NUMERIC.has(dt) || dt === `${XSD}boolean`) return { t: 'const', text: e.value, quoted: false }
-      return { t: 'const', text: e.value, quoted: true }
+      return { t: 'const', text: e.language ? `${e.value}@${e.language.toLowerCase()}` : e.value, quoted: true }
     }
     if (e.type === 'functionCall' && e.function?.value === `${XSD}double` && e.args.length === 1) return term(e.args[0], env)
     if (e.type !== 'operation') no('a term that is not an expression')
     const op = e.operator, a = e.args
+    // texts with their language: LCASE(LANG(x)) is FreeFBM's lang(x), STR of
+    // a text with a language its text alone, STRLANG(t, l) a text with one
+    if (op === 'lang' || (op === 'lcase' && a[0]?.type === 'operation' && a[0].operator === 'lang')) return { t: 'fn', op: 'lang', args: [term(op === 'lang' ? a[0] : a[0].args[0], env)] }
+    if (op === 'strlang') return { t: 'fn', op: 'withLang', args: a.map(x => term(x, env)) }
+    if (op === 'str' && isVar(a[0]) && vocab.langString?.(env.get(a[0].value)?.typeId)) return { t: 'fn', op: 'textOf', args: [term(a[0], env)] }
     if (op === 'str') return term(a[0], env)
     if (OPS[op]) return { t: 'fn', op: OPS[op], args: a.map(x => term(x, env)) }
     if (op === 'UMINUS') return { t: 'fn', op: 'neg', args: [term(a[0], env)] }
@@ -575,6 +580,56 @@ export function coreFormula(shapes, g, vocab, hint = null) {
   return null
 }
 
+// SHACL's language components on one data property's values (the forms
+// the export writes them in, owl.js languageShape): sh:uniqueLang true,
+//   ∀x ∀v ∀w (F(x, v) ∧ F(x, w) ∧ lang(v) ≈ lang(w) → v ≈ w),
+// and sh:languageIn (t₁ … tₙ),
+//   ∀x ∀v (F(x, v) → langMatches(lang(v), 't₁') ∨ …)
+export function languageFormula(s, g, vocab, target) {
+  const props = g.objects(s, `${SH}property`)
+  if (props.length !== 1 || !['subj', 'class'].includes(target.k)) return null
+  const pn = props[0], path = g.object(pn, `${SH}path`)
+  const unique = g.value(pn, `${SH}uniqueLang`) === 'true', within = g.object(pn, `${SH}languageIn`)
+  if ((!unique && !within) || (unique && within) || path?.termType !== 'NamedNode') return null
+  if (target.k === 'subj' && target.v !== path.value) return null
+  const others = g.quads.filter(q => q.subject.equals(pn) && ![`${SH}path`, `${SH}uniqueLang`, `${SH}languageIn`].includes(q.predicate.value))
+  if (others.length) return null
+  const pr = vocab.prop(path.value)
+  if (!pr) return null
+  const pl = vocab.players(pr.factId)
+  const x = { typeId: pl[pr.subj] }
+  const fact = (v) => { const args = []; args[pr.subj] = x; args[pr.obj] = v; return { t: 'fact', factId: pr.factId, args } }
+  const langOf = (v) => ({ t: 'fn', op: 'lang', args: [v] })
+  const all = (vs, body) => vs.reduceRight((b, v) => ({ t: 'forall', vars: [v], body: b }), body)
+  if (unique) {
+    const v = { typeId: pl[pr.obj] }, w = { typeId: pl[pr.obj] }
+    return { kind: 'language', formula: all([x, v, w], { t: 'implies',
+      left: { t: 'and', args: [fact(v), fact(w), { t: 'vcmp', op: '≈', left: langOf(v), right: langOf(w) }] },
+      right: { t: 'vcmp', op: '≈', left: v, right: w } }) }
+  }
+  const tags = g.list(within).map(l => String(l.value).toLowerCase())
+  if (!tags.length) return null
+  const v = { typeId: pl[pr.obj] }
+  const ds = tags.map(t => ({ t: 'dpred', op: 'langMatches', args: [langOf(v), { t: 'const', text: t, quoted: true }] }))
+  return { kind: 'language', formula: all([x, v], { t: 'implies', left: fact(v), right: ds.length === 1 ? ds[0] : { t: 'or', args: ds } }) }
+}
+
+// A plain shapes graph's sh:uniqueLang or sh:languageIn (shaclPlain.js's
+// residual { kind, tags }) on the step a = { atom, y } from x: the body of
+// its formula below ∀x, in the forms above.
+export function languageResidual(r, a) {
+  const langOf = (v) => ({ t: 'fn', op: 'lang', args: [v] })
+  if (r.kind === 'uniqueLang') {
+    const w = { typeId: a.y.typeId }
+    const atom2 = { ...a.atom, args: a.atom.args.map(v => v === a.y ? w : v) }
+    return { t: 'forall', vars: [a.y], body: { t: 'forall', vars: [w], body: { t: 'implies',
+      left: { t: 'and', args: [a.atom, atom2, { t: 'vcmp', op: '≈', left: langOf(a.y), right: langOf(w) }] },
+      right: { t: 'vcmp', op: '≈', left: a.y, right: w } } } }
+  }
+  const ds = r.tags.map(t => ({ t: 'dpred', op: 'langMatches', args: [langOf(a.y), { t: 'const', text: t, quoted: true }] }))
+  return { t: 'forall', vars: [a.y], body: { t: 'implies', left: a.atom, right: ds.length === 1 ? ds[0] : { t: 'or', args: ds } } }
+}
+
 function coreOne(s, g, vocab) {
   const iri = (o) => o?.termType === 'NamedNode' ? o.value : null
   const targets = [
@@ -637,7 +692,7 @@ function coreOne(s, g, vocab) {
       return cs.length === 1 ? cs[0] : cs.length ? { t: 'and', args: cs } : null
     }
     let parts
-    if (vin) parts = g.list(vin).map(l => ({ t: 'vcmp', op: '≈', left: x, right: { t: 'const', text: l.value, quoted: !NUMERIC.has(l.datatype?.value) } }))
+    if (vin) parts = g.list(vin).map(l => ({ t: 'vcmp', op: '≈', left: x, right: { t: 'const', text: l.language ? `${l.value}@${l.language.toLowerCase()}` : l.value, quoted: !NUMERIC.has(l.datatype?.value) } }))
     else if (ors.length) parts = g.list(ors[0]).map(partOf)
     else parts = [partOf(s)]
     if (!v || parts.some(p => !p)) return null
@@ -650,6 +705,8 @@ function coreOne(s, g, vocab) {
   }
 
   if (targets.length === 1) {
+    const lang = languageFormula(s, g, vocab, targets[0])
+    if (lang) return lang
     const from = member(targets[0])
     if (!from) return null
     const x = { typeId: from.player }
