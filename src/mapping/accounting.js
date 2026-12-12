@@ -1616,11 +1616,21 @@ export function contains(w, b, a, invented = [], rename = null) {
       return bKeys.some(bk => bk.length === ks.length && bk.every((x, i) => (re[i] ? re[i].test(x) : x === ks[i])))
     }
   }
+  // b's instances of a type, its subtypes' included (a run builds only the
+  // types its rules name: a node of a class is also one of the root).
+  const bCells = (id) => {
+    const out = [...(b.populations[id] ?? [])], seen = new Set([id]), todo = [id]
+    while (todo.length) {
+      const t = todo.pop()
+      for (const [sub, sups] of w.supers) if (sups.includes(t) && !seen.has(sub)) { seen.add(sub); todo.push(sub); out.push(...(b.populations[sub] ?? [])) }
+    }
+    return out
+  }
   for (const [id, cells] of Object.entries(a.populations)) {
     if (wild.has(id) && !rename) continue
     const sch = schemeOf(id, w.els)
-    if (!rename && sch?.kind === 'refMode' && wild.has(sch.rm.vtId)) { if (cells.length && !(b.populations[id] ?? []).length) return false; continue }
-    const has = matcher((b.populations[id] ?? []).map(c => [kw(c, id, 'b')]))
+    if (!rename && sch?.kind === 'refMode' && wild.has(sch.rm.vtId)) { if (cells.length && !bCells(id).length) return false; continue }
+    const has = matcher(bCells(id).map(c => [kw(c, id, 'b')]))
     if (cells.some(c => !has([kw(c, id, 'a')]))) return false
   }
   for (const [id, tuples] of Object.entries(a.factPopulations)) {

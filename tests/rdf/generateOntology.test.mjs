@@ -210,4 +210,7 @@ test('a unary as a boolean property: rules for true and false, nothing lost', ()
   const r = accountMapping(st, g.mapping)
   assert.deepEqual(r.sides.source.filter(x => x.status === 'lost' || x.status === 'unknown').map(x => x.key), [])
   assert.deepEqual(r.sides.target.filter(x => x.status === 'lost').map(x => x.key), [])
+  // E ⊑ ∃p.xsd:boolean: the rule for false gives every other instance a value
+  // (the round trip's node is compared with its root type's instances too).
+  assert.deepEqual(r.sides.target.filter(x => x.status === 'unknown').map(x => [x.key, x.reason]), [])
 })
