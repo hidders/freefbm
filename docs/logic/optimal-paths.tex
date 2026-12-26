@@ -1,0 +1,575 @@
+\documentclass[11pt, a4paper]{article}
+
+% ── Encoding & language ───────────────────────────────────────────────────────
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[british]{babel}
+
+% ── Page geometry ─────────────────────────────────────────────────────────────
+\usepackage[a4paper, top=25mm, bottom=25mm, left=25mm, right=25mm, headheight=22pt]{geometry}
+
+% ── Fonts ─────────────────────────────────────────────────────────────────────
+\usepackage{mathptmx}
+\usepackage{microtype}
+
+% ── Colour ────────────────────────────────────────────────────────────────────
+\usepackage[dvipsnames, table]{xcolor}
+\definecolor{headblue}{HTML}{1F4E79}
+\definecolor{ruleblue}{HTML}{2E75B6}
+\definecolor{accentbg}{HTML}{D6E4F0}
+\definecolor{codebg}{HTML}{F5F8FC}
+\definecolor{codefg}{HTML}{1F497D}
+\definecolor{gray1}{HTML}{595959}
+\definecolor{lightgray}{HTML}{CCCCCC}
+\definecolor{varcol}{HTML}{6B3FA0}
+\definecolor{datacol}{HTML}{2E7D32}
+
+% ── Section headings ──────────────────────────────────────────────────────────
+\usepackage{titlesec}
+\titleformat{\section}{\color{headblue}\large\bfseries}{\color{headblue}\thesection}{1em}{}[{\color{ruleblue}\titlerule[1pt]}]
+\titleformat{\subsection}{\color{ruleblue}\normalsize\bfseries}{\color{ruleblue}\thesubsection}{1em}{}
+\titleformat{\subsubsection}{\color{gray1}\normalsize\bfseries}{\color{gray1}\thesubsubsection}{1em}{}
+\titlespacing*{\section}{0pt}{18pt}{8pt}
+\titlespacing*{\subsection}{0pt}{12pt}{4pt}
+\titlespacing*{\subsubsection}{0pt}{8pt}{2pt}
+
+% ── Header & footer ───────────────────────────────────────────────────────────
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{ruleblue}\leaders\hrule height \headrulewidth\hfill}}
+\fancyhead[L]{\small\color{gray1}FBM logic}
+\fancyhead[R]{\small\color{gray1}Optimal paths: a design note}
+\fancyfoot[C]{\small\color{gray1}\thepage}
+
+% ── Hyperlinks ────────────────────────────────────────────────────────────────
+\usepackage[colorlinks=true, linkcolor=ruleblue, urlcolor=ruleblue,
+  pdftitle={Optimal paths in FBM logic --- a design note}, bookmarks=true, bookmarksnumbered=true]{hyperref}
+
+% ── Tables, lists, boxes ──────────────────────────────────────────────────────
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage[framemethod=default]{mdframed}
+\newmdenv[backgroundcolor=accentbg, linecolor=ruleblue, linewidth=1pt,
+  innerleftmargin=10pt, innerrightmargin=10pt, innertopmargin=6pt, innerbottommargin=6pt,
+  skipabove=8pt, skipbelow=8pt]{notebox}
+\newmdenv[backgroundcolor=codebg, linecolor=lightgray, linewidth=0.6pt,
+  innerleftmargin=10pt, innerrightmargin=10pt, innertopmargin=6pt, innerbottommargin=6pt,
+  skipabove=8pt, skipbelow=8pt]{rationale}
+\usepackage{parskip}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\setlength{\emergencystretch}{3em}
+\AtBeginDocument{\sloppy}
+\usepackage{enumitem}
+\setlist[itemize]{noitemsep, topsep=4pt, leftmargin=1.5em}
+\setlist[enumerate]{noitemsep, topsep=4pt, leftmargin=1.8em}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{stmaryrd}
+\usepackage{needspace}
+
+% ── Macros ────────────────────────────────────────────────────────────────────
+% The name of the logic, in one place.
+\newcommand{\FBM}{FBM logic}
+\ExplSyntaxOn
+\NewDocumentCommand{\code}{m}{
+  \tl_set:Nn \l_tmpa_tl {#1}
+  \tl_replace_all:Nnn \l_tmpa_tl {/} {/\allowbreak}
+  \tl_replace_all:Nnn \l_tmpa_tl {\_} {\_\allowbreak}
+  \texttt{\color{codefg}\l_tmpa_tl}
+}
+\ExplSyntaxOff
+% A variable, named after its type as the app names it.
+\newcommand{\vr}[1]{\mathsf{\color{varcol}#1}}
+% Reading words of a fact atom.
+\newcommand{\rd}[1]{\text{\itshape #1}}
+% A fact atom in reading form: \fa{\vr{Person} \rd{lives in} \vr{City}}
+\newcommand{\fa}[1]{(#1)}
+% A type atom: \ta{Student}{\vr{Person}}
+\newcommand{\ta}[2]{\mathsf{#1}(#2)}
+% Data operators, constants, aggregates.
+\newcommand{\dop}[1]{\mathbin{\color{datacol}#1}}
+\newcommand{\dfn}[1]{\mathsf{\color{datacol}#1}}
+\newcommand{\dc}[1]{\text{\color{datacol}\ttfamily #1}}
+\newcommand{\TC}{\mathsf{TC}}
+\newcommand{\tcl}[4]{[\TC_{#1,#2}\,#3](#4)}
+\newcommand{\tcs}[4]{[\TC^{*}_{#1,#2}\,#3](#4)}
+\newcommand{\Ob}{\mathsf{O}}
+\newcommand{\Fb}{\mathsf{F}}
+\newcommand{\pop}{\mathcal{P}}
+\newcommand{\sem}[1]{\llbracket #1 \rrbracket}
+\newcommand{\val}{\mathit{val}}
+\newcommand{\udf}{\bot}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\newcommand{\Opt}[6]{[\TC^{#1}_{#2}\; #3 \mid #4 : #5](#6)}
+\newcommand{\Optn}[5]{[\TC^{#1}_{#2}\; #3 \mid #4](#5)}
+\newcommand{\sel}{\oplus}
+\newcommand{\cmb}{\otimes}
+\newcommand{\one}{\mathbf{1}}
+\newcommand{\R}{\mathcal{R}}
+
+\begin{document}
+
+\begin{center}
+  {\color{headblue}\LARGE\bfseries Optimal paths in FBM logic}\\[0.4em]
+  {\color{gray1}\large A generalisation of transitive closure for queries,
+  constraints and derivation rules}\\[0.6em]
+  {\color{ruleblue}\itshape Design note, draft\quad\textperiodcentered\quad
+  26 December 2026\quad\textperiodcentered\quad no code yet}
+\end{center}
+
+\begin{notebox}
+\textbf{Proposal in brief.} Add one data term, the \emph{path term}
+\[
+  \Opt{\sel,\cmb}{\bar v,\bar w}{t}{\bar u}{\varphi}{\bar s,\bar t}
+\]
+read ``the $\sel$-best, over all walks of $\varphi$-steps from $\bar s$ to
+$\bar t$, of the $\cmb$-combination of the step values $t$''. The pair
+$(\sel,\cmb)$ comes from a fixed list: $(\min,+)$, $(\max,+)$,
+$(\max,\min)$, $(\min,\max)$ and $(\max,\times)$, and lexicographic
+combinations of these. It is defined exactly when an optimum exists, and
+undefined otherwise, as $\dfn{Min}$ of nothing is. Three properties hold.
+The value is always the optimum over \emph{simple} paths. It is computed in
+polynomial time: by Dijkstra's algorithm when no step improves a path (the
+usual case, which value ranges often guarantee), and otherwise by
+Bellman--Ford, which also finds the improving cycles that make the term
+undefined. Finally, the steps of optimal paths can be expressed with the term,
+so ``the subgraph of all shortest routes'' is a derived fact type, while
+paths themselves do not become objects. The construct leaves out, by its
+syntax, the cases known to be NP-hard: longest simple paths with cycles
+present, and a bound on a second cost.
+\end{notebox}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{What is missing, and where the products are}
+\label{sec:gap}
+
+\FBM\ has the closures $\tcl{\bar v}{\bar w}{\varphi}{\bar s,\bar t}$ and
+$\TC^{*}$, which say that a path \emph{exists}, and aggregates
+$\mathcal A\{t\mid\bar v:\varphi\}$, which range over the bindings of
+variables. Nothing aggregates a value \emph{along} a path. Such a value
+cannot be written as an aggregate over a closure over tuples either, for
+example as
+$\dfn{Min}\{c \mid c : [\TC_{(v,a),(w,b)}\,\varphi \wedge b \approx a + \ell]((s,0),(t,c))\}$.
+The ends of a closure are objects of the population, never data values,
+and with cycles a path value can grow without bound. The minimum has to be
+taken \emph{inside} the recursion. This is the premappability of
+$\min$ in Datalog with aggregates~\cite{zaniolo}, and it calls for a new
+primitive.
+
+Graph query languages, as far as public sources show (the text of ISO/IEC
+39075:2024 was not read for this note):
+\begin{itemize}
+  \item \textbf{GQL (ISO/IEC 39075:2024) and SQL/PGQ (ISO/IEC 9075-16:2023)}
+        share one pattern language: the path modes WALK, TRAIL, SIMPLE and
+        ACYCLIC, and the selectors ANY SHORTEST, ALL SHORTEST, ANY $k$,
+        SHORTEST $k$ and SHORTEST $k$ GROUP. ``Shortest'' counts edges.
+        The 2021 description of the pattern language~\cite{gpml} lists
+        cheapest paths as a future opportunity. An aggregate over a group
+        variable of a quantified pattern (horizontal aggregation, such as
+        a sum of edge costs) gives the cost of each path that is matched,
+        but only for the paths that a selector or restrictor enumerates.
+  \item \textbf{PGQL} has ANY CHEAPEST and CHEAPEST $k$ with a COST
+        expression per edge, summed: $(\min,+)$ only.
+  \item \textbf{Ultipa's GQL} has CHEAPEST with a summed COST, allows
+        negative costs, and reports an error on a negative cycle on the
+        way~\cite{ultipa}. This is the behaviour proposed below, with an
+        error where FBM logic has an undefined value.
+  \item \textbf{Cypher 25 (Neo4j)}: SHORTEST counts hops. The manual sends
+        weighted paths to the Graph Data Science library (Dijkstra,
+        A$^{*}$, Yen) as procedures, outside the query
+        language~\cite{neo4j}.
+  \item \textbf{SQL Server}: MATCH(SHORTEST\_PATH(\dots)) is unweighted,
+        and SUM, MIN, MAX, AVG, COUNT, STRING\_AGG and LAST\_VALUE over the
+        path are computed for the path it finds~\cite{mssql}.
+  \item \textbf{SQL with WITH RECURSIVE}: a cost column and a path column
+        against cycles enumerate the simple paths, and a MIN outside picks
+        the best one. This is correct but exponential. PostgreSQL forbids
+        aggregates in the recursive term, so the minimum cannot be pushed
+        into it (pgRouting adds Dijkstra as functions).
+\end{itemize}
+Only $(\min,+)$, mostly by hops, has reached query languages. Widest
+(bottleneck) and most reliable paths have not, although they are classical
+instances of the same algebra~\cite{mohri,gondran}.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{The path term}
+\label{sec:term}
+
+\subsection{Syntax}
+
+\[
+t ::= \dots \mid \Opt{\sel,\cmb}{\bar v,\bar w}{t}{\bar u}{\varphi}{\bar s,\bar t}
+      \mid \Opt{\sel,\cmb\,*}{\bar v,\bar w}{t}{\bar u}{\varphi}{\bar s,\bar t}
+\]
+with $|\bar v|=|\bar w|=|\bar s|=|\bar t|\ge 1$, as for closures over
+tuples, and with $\bar u$ possibly empty (then written
+$\Optn{\sel,\cmb}{\bar v,\bar w}{t}{\varphi}{\bar s,\bar t}$). The term binds
+$\bar v,\bar w,\bar u$ in $t$ and $\varphi$. Every other free variable is a
+parameter, as in $\TC$. The ends $\bar s,\bar t$ are variables, as for
+closures.
+\begin{itemize}
+  \item $\varphi$ is the \emph{step}, from the tuple $\bar v$ to the tuple
+        $\bar w$, as in $\TC$.
+  \item $\bar u$ are \emph{step variables}, bound as an aggregate binds its
+        variables. They name what a step goes through and where its value
+        comes from: the road, the flight, its length. A step value must be
+        a term, and a variable used as a term must have a data value, so the
+        length of a road has to be bound inside the step.
+  \item $t$ is the \emph{step value}, a data term over $\bar v,\bar w,\bar u$
+        and the parameters.
+  \item $(\sel,\cmb)$ is a \emph{path algebra} from
+        Table~\ref{tab:algebras}: $\sel$ chooses between paths and $\cmb$
+        combines the values along a path. The star allows the path of no
+        steps, as in $\TC^{*}$.
+\end{itemize}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lllllll@{}}
+\toprule
+$(\sel,\cmb)$ & domain of $t$ & $\one$ (no steps) & non-improving step & typical use \\
+\midrule
+$(\min,+)$ & numbers & $0$ & $t \ge 0$ & shortest, cheapest, fastest \\
+$(\max,+)$ & numbers & $0$ & $t \le 0$ & critical path (on acyclic steps) \\
+$(\max,\min)$ & any total order & none & always & widest path, bottleneck \\
+$(\min,\max)$ & any total order & none & always & minimax: lowest peak on the way \\
+$(\max,\times)$ & numbers $>0$ & $1$ & $t \le 1$ & most reliable path ($t$ a probability) \\
+\bottomrule
+\end{tabular}
+\caption{The path algebras. All are selective dioids~\cite{gondran}: $\sel$
+picks one of two comparable values, and $\cmb$ is associative and monotone
+($a \le b$ implies $a\cmb c \le b \cmb c$ and $c\cmb a\le c\cmb b$). A step
+is \emph{non-improving} when combining it can never make a path better. The
+star needs $\one$, so $(\max,\min)$ and $(\min,\max)$ have no $\TC^{*}$
+form.}
+\label{tab:algebras}
+\end{table}
+
+The term's sort is that of $t$. With $+$, integers stay integers. With
+$\times$ the sort is decimal or float. With $\min$ and $\max$ as $\cmb$ the
+sort is that of $t$, so dates and texts can be used too (``the latest
+deadline on the critical chain'').
+
+\paragraph{Lexicographic combinations.} A tuple of step values
+$(t_1,\dots,t_k)$ with one algebra each, the choice made lexicographically
+(``fewest changes, then shortest time''), is again a selective dioid. Its
+value is a tuple, and \FBM\ terms have one value, so a lexicographic term is
+written with the component it yields,
+$[\TC^{(\min,+),(\min,+)}_{\bar v,\bar w}\,(t_1,t_2)\mid\bar u:\varphi]_2(\bar s,\bar t)$:
+the time of the fastest route among those with fewest changes. This is a
+possible second step. It is not needed for the first.
+
+\subsection{Semantics}
+
+Fix $\pop$ and $\beta$. For tuples $\bar a,\bar b$ of objects of the types
+of $\bar v,\bar w$, the \emph{step values} are the bag
+\[
+  S(\bar a,\bar b) = \{\!\{\, \sem{t}_{\beta'} \mid \bar o \text{ over the types of } \bar u,\
+  \beta' = \beta[\bar v\mapsto\bar a,\bar w\mapsto\bar b,\bar u\mapsto\bar o],\
+  \pop,\beta'\models\varphi \,\}\!\}.
+\]
+There is a step from $\bar a$ to $\bar b$ when $S(\bar a,\bar b)$ is not
+empty, and its \emph{weight} is $\omega(\bar a,\bar b)=\sel S(\bar a,\bar b)$,
+the best of its values. Several roads between the same two places are
+several values of one step, and only the best counts. Because $\sel$ is
+selective and $\cmb$ monotone, this gives the same result as letting every
+binding of $\bar u$ be a separate edge.
+
+A \emph{walk} is $\bar o_0=\beta(\bar s),\dots,\bar o_k=\beta(\bar t)$ with
+a step from each $\bar o_{i-1}$ to $\bar o_i$, where $k\ge1$ (or $k\ge0$
+with the star). Its value is
+$\omega(\bar o_0,\bar o_1)\cmb\dots\cmb\omega(\bar o_{k-1},\bar o_k)$, and
+$\one$ when $k=0$. Let $\R$ be the steps that lie on some walk from
+$\beta(\bar s)$ to $\beta(\bar t)$, that is, steps reachable from the start
+from which the end is reachable. Then
+\[
+  \sem{\Opt{\sel,\cmb}{\bar v,\bar w}{t}{\bar u}{\varphi}{\bar s,\bar t}}_\beta
+  = \sel\{\, \text{value of } W \mid W \text{ a walk from } \beta(\bar s)
+  \text{ to } \beta(\bar t)\,\}
+\]
+when the following conditions hold, and $\udf$ otherwise:
+\begin{enumerate}
+  \item there is at least one walk (as for $\dfn{Min}$ of nothing);
+  \item \emph{strictness}: every value in $S(\bar a,\bar b)$ of every step
+        of $\R$ is defined, lies in the algebra's domain, and is comparable
+        with the others. This is the aggregates' strictness, restricted to the
+        steps that matter, so an undefined length of a road that no route
+        from $s$ to $t$ uses does not make the distance from $s$ to $t$
+        undefined;
+  \item the optimum is \emph{attained}: some walk has a value that no
+        other walk beats.
+\end{enumerate}
+Undefinedness then behaves as for every other term: a comparison with an
+undefined path term is false, and the formula stays two-valued.
+
+\subsection{When is the optimum attained?}
+
+A cycle in $\R$ with value $c$ is \emph{improving} when it is strictly better
+than $\one$: $c<0$ for $(\min,+)$, $c>0$ for $(\max,+)$, $c>1$ for
+$(\max,\times)$. Under $(\max,\min)$ and $(\min,\max)$ no cycle is
+improving.
+
+\begin{notebox}
+\textbf{Proposition 1.} For each algebra of Table~\ref{tab:algebras}, and
+when conditions 1 and 2 hold, the optimum over walks is attained if and
+only if $\R$ has no improving cycle. In that case it equals the optimum over
+\emph{simple} walks (no tuple repeated, except $\bar o_0=\bar o_k$ when
+$\beta(\bar s)=\beta(\bar t)$ and $k\ge1$).
+\end{notebox}
+\emph{Sketch.} Take an optimal walk and cut out a cycle that is not
+improving. By monotonicity the walk does not get worse, so some simple walk
+is optimal, and there are finitely many simple walks. Conversely, a walk
+through an improving cycle gets strictly better each time it goes round,
+without bound, since $kc$ grows for $+$ and $c^k$ grows for $\times$ on
+positive values. A cycle through $\beta(\bar s)$ on a walk
+from $\beta(\bar s)$ to itself is handled the same way. \hfill$\square$
+
+So the term never needs simple-path semantics, which is where the hardness
+lies: the longest \emph{simple} path is NP-hard. Walk semantics with
+``undefined on an improving cycle'' gives the same values as simple paths
+whenever the result is defined. It agrees with GQL's TRAIL and SIMPLE
+modes under the shortest selectors, and with Ultipa's error on a negative
+cycle.
+
+\paragraph{Acyclic steps.} When the step relation has no cycles at all,
+nothing can improve and every algebra is defined for any values. This holds
+for an acyclic ring constraint on the step's fact type, or whenever a
+closure test $\neg\tcl{\bar v}{\bar w}{\varphi}{\bar x,\bar x}$ is known to
+hold. This is how $(\max,+)$ becomes useful: the critical path of a project
+plan (``Task precedes Task'', ``Task takes Duration'') is the longest path
+in a DAG, which is polynomial.
+
+\subsection{What the checker can see, and what only the data shows}
+\label{sec:check}
+
+Whether a cycle improves depends on the population. Three cases:
+\begin{enumerate}
+  \item \textbf{Guaranteed by the schema.} The step value cannot improve
+        (Table~\ref{tab:algebras}'s last but one column). This holds when
+        $t$ is a constant such as $1$, a variable of a value type or role whose
+        alethic value range lies in the region ($\ge 0$, $\le 1$, \dots),
+        or a sum, product or minimum of such terms. It also holds when the
+        step is one fact atom whose ring constraint is acyclic. Value ranges
+        are alethic constraints, so the guarantee holds on every legal
+        population. No message.
+  \item \textbf{Not guaranteed.} A warning, as typing gives for an atom that
+        may never hold: ``the value is undefined where a cycle of steps
+        improves it''. The term is still allowed. Its meaning is the one
+        above.
+  \item \textbf{Always defined, by construction}: $(\max,\min)$ and
+        $(\min,\max)$.
+\end{enumerate}
+An error (rather than a warning) is kept for what the syntax can decide: a
+pair outside the list, the star with $(\max,\min)$ or $(\min,\max)$, or a
+step value whose sort does not fit the algebra.
+
+This fits the existing design: partial operators make terms undefined, and
+undefinedness stops at the atom. An alternative would be to refuse case 2.
+That is stricter than \FBM\ is elsewhere, and it would rule out legitimate
+uses with signed values on acyclic data.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Evaluation}
+\label{sec:eval}
+
+For a given start $\bar s$ and parameters, the steps are found as closures
+find them today: the bindings of $\varphi$ for each $\bar v$, with
+$S(\bar a,\bar b)$ collected per $\bar b$. Let $n$ be the number of tuples
+reachable from $\bar s$ and $m$ the number of steps between them.
+\begin{itemize}
+  \item \textbf{Every step non-improving} (checked on the weights, whatever
+        the schema says): Dijkstra's algorithm, in Knuth's
+        generalisation to superior functions~\cite{knuth}, settles each
+        tuple once, in $O(m + n\log n)$. Compared with today's breadth-first
+        closure that is a logarithmic factor more. One run gives the value
+        for every end $\bar t$, which can be cached per start, as
+        \code{tcReach} does.
+  \item \textbf{Otherwise}: compute $\R$ first (reachable from $\bar s$,
+        reaching $\bar t$), then Bellman--Ford on $\R$, in $O(n\cdot m)$. A
+        further improvement in round $n$ means an improving cycle, so the
+        value is undefined.
+\end{itemize}
+Both are polynomial in the population, so data complexity stays in P. The
+plain closure is in NL. Shortest paths with weights given in binary are
+not known to be in NL, so ``unavoidably more complex'' is real, but only by
+this much. For an all-pairs use, such as a constraint
+$\forall s\,\forall t\,(\dots)$, one run per start suffices, or
+Floyd--Warshall in $O(n^3)$ over the tuples.
+
+Nesting works as for closures and aggregates. $\varphi$ and $t$ may contain
+other path terms, closures and aggregates, which are evaluated per step and
+do not depend on the walk (stratified). A path term over a derived fact type
+reads its derived population.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{What can be said with it}
+\label{sec:uses}
+
+Take a schema with $\fa{\vr{Road} \rd{leads from} \vr{Place} \rd{to}
+\vr{Place}}$ and $\fa{\vr{Road} \rd{has} \vr{Length}}$, with a value range
+$\ge 0$ on Length. Write
+\[
+  d(s,t) = \Opt{\min,+}{v,w}{\ell}{r,\ell}{\fa{r \rd{leads from} v \rd{to} w} \wedge \fa{r \rd{has} \ell}}{s,t}
+\]
+and $d^{*}$ for its star form.
+\begin{description}
+  \item[Queries.] The distance from each place to each other place:
+        $\{(s,t,\ell)\mid \tcl{v}{w}{\dots}{s,t}\wedge \ell\approx d(s,t)\}$.
+        The number of hops is the same term with step value $1$. The
+        diameter is $\dfn{Max}\{d(s,t)\mid s,t:\tcl{v}{w}{\dots}{s,t}\}$.
+  \item[Derivation rules.] A fully derived fact type
+        $\fa{\vr{Place} \rd{is at distance} \vr{Length} \rd{from} \vr{Place}}$
+        with computed role
+        $\ell \approx d(s,t)$, under the condition $\tcl{v}{w}{\dots}{s,t}$.
+  \item[Constraints.] ``Every road is a shortest route between its ends'':
+        $\forall r\,\forall p\,\forall q\,\forall \ell\,
+        (\fa{r \rd{leads from} p \rd{to} q}\wedge\fa{r \rd{has}\ell}\to \ell\approx d(p,q))$.
+        ``Every place is at most 5 roads from a depot'': the hop term
+        compared with 5, the minimum taken over depots through
+        $\dfn{Min}\{\dots\}$.
+\end{description}
+
+\subsection{Paths are not objects, but their steps can be found}
+
+The term gives the optimal \emph{value}, not a path. For queries this is
+the main question: do we need the path itself? Two parts of it can be had
+without new objects.
+
+\begin{notebox}
+\textbf{Proposition 2.} Under the conditions of Proposition 1, with
+$(\sel,\cmb)$ one of $(\min,+)$, $(\max,+)$, $(\max,\times)$ (those with a
+star form) and $D$, $D^{*}$ the term and its star form for a fixed step: a
+step from $\bar a$ to $\bar b$ with weight $\omega$ lies on some optimal
+walk from $\bar s$ to $\bar t$ if and only if
+\[
+  D^{*}(\bar s,\bar a)\cmb\omega\cmb D^{*}(\bar b,\bar t)\approx D(\bar s,\bar t).
+\]
+\end{notebox}
+This follows from distributivity: the best walk through a given step is
+the best prefix, the step, and the best suffix. With it, ``Road $r$ lies on a
+shortest route from $s$ to $t$'' is a derived fact type, and the union of
+all optimal paths, which is what ALL SHORTEST returns as a set of edges, is
+expressible. For $(\max,\min)$ and $(\min,\max)$ the same test works with the
+two parts made optional, that is, by cases on $\bar a=\bar s$ and
+$\bar b=\bar t$, since these algebras have no $\one$.
+
+What remains out of reach is \emph{one} chosen path (ANY SHORTEST) and the
+order of its steps. Choosing one of several optimal paths is not a function
+of the population, and \FBM\ has no sort for sequences. Both could come
+later with a list sort, as a separate design.
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{What is left out, and why}
+\label{sec:out}
+
+\begin{description}
+  \item[A bound on a second cost] (``the fastest route with tolls at most
+        10'') is the weight-constrained shortest path problem, NP-hard
+        (Garey and Johnson, ND30). It would need the accumulated second
+        cost as part of the state of a walk. The syntax prevents this: the
+        tuples a step goes between are objects, never accumulated values.
+        Lexicographic order, which prefers one cost and breaks ties by
+        another, is the polynomial relative and is allowed.
+  \item[Sums or counts over all paths] ($\sel=+$, for example the number of
+        routes) are infinite with cycles. On acyclic steps they are finite
+        and polynomial (the counting semiring $(+,\times)$). This is a
+        candidate extension under an acyclicity guarantee. Counting the
+        optimal paths, which SHORTEST $k$ GROUP needs, also goes here.
+  \item[Other aggregates along a path] (average, median, count of distinct
+        values) are not associative or not monotone. With them, walks can
+        approach an optimum without reaching it, and simple-path versions
+        lose the cutting argument of Proposition 1.
+  \item[Longest simple paths with cycles] are NP-hard. They are undefined
+        here, by condition 3.
+  \item[$(\min,\times)$] is $(\min,+)$ on logarithms, and $(\max,\times)$
+        with values below 1 covers the uses known so far.
+\end{description}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Fit with the rest of FreeFBM}
+\label{sec:fit}
+
+\begin{itemize}
+  \item \textbf{Rule trees}: a term node next to \code{agg}, for example
+        \code{\{t:'path', sel, comb, star, vars, step, args, body, term\}},
+        with \code{vars} $\bar v$ then $\bar w$ and \code{args} $\bar s$ then
+        $\bar t$ as in \code{tc}.
+  \item \textbf{Evaluator}: Dijkstra or Bellman--Ford keyed by
+        \code{tcKey}, cached per start and parameters.
+  \item \textbf{Verbalisation}: ``the length of the shortest route from
+        Place $s$ to Place $t$ along Roads'', ``the smallest number of
+        steps'', ``the widest \dots''. The words come from the algebra and
+        the step's reading.
+  \item \textbf{SQL}: a recursive query over simple paths with a path
+        column (as SQL Server's closures have now) and an aggregate outside.
+        This is correct whenever the term is defined, but exponential in the
+        worst case. Detecting an improving cycle in SQL is awkward, so
+        Generate would write such an element without a view, or as
+        a function per DBMS. This is a decision to make later.
+  \item \textbf{GQL}: hop counts as ANY SHORTEST with
+        \code{path\_length}. Other algebras: SIMPLE or TRAIL with a horizontal
+        aggregate, then order and keep the first, which is exponential. Or
+        PGQL's or Ultipa's CHEAPEST for $(\min,+)$.
+  \item \textbf{Accounting and translation}: the term is a data term, so
+        accounting reads it through evaluation (unknown until violations
+        build walks, as with closures). Translating it across a mapping
+        follows the closure's translation, with the step value carried as
+        a term.
+\end{itemize}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Questions for Jan}
+\label{sec:questions}
+
+\begin{enumerate}
+  \item \textbf{Notation.} $[\TC^{\min,+}_{\bar v,\bar w}\,t\mid\bar u:\varphi](\bar s,\bar t)$
+        keeps TC visible, with the algebra as a superscript and the
+        aggregate's ``$t\mid\bar u:\varphi$''. An alternative is a name of its
+        own, for example $\mathsf{Path}^{\min,+}$. \emph{Recommendation}: the
+        TC form, since $\TC$ is the case $(\vee,\wedge)$ of the same algebra.
+  \item \textbf{Undefined on improving cycles, or refused?}
+        \emph{Recommendation}: undefined, with a warning unless value ranges
+        or acyclicity guarantee it (Section~\ref{sec:check}).
+  \item \textbf{Step variables $\bar u$.} They are needed for multigraphs
+        (several roads, flights) and to bind the value. \emph{Recommendation}:
+        yes, and the best value per pair is what counts.
+  \item \textbf{The list of algebras.} Are the five enough to start with?
+        Are lexicographic pairs wanted early?
+  \item \textbf{Paths in queries.} Is ``the steps on some optimal path''
+        (Proposition 2) enough for now, or is a path or list sort wanted, for
+        ANY SHORTEST with the path returned?
+  \item \textbf{Scope of a first stage.} The logic and fbm-logic.tex, the
+        evaluator, the rule editor and verbalisation first, with SQL and
+        GQL output later.
+\end{enumerate}
+
+\begin{thebibliography}{9}\small
+\bibitem{gpml} A.~Deutsch et al.: Graph pattern matching in GQL and SQL/PGQ.
+  SIGMOD 2022; arXiv:2112.06217.
+\bibitem{gondran} M.~Gondran, M.~Minoux: \emph{Graphs, Dioids and Semirings}.
+  Springer, 2008.
+\bibitem{knuth} D.~E.~Knuth: A generalization of Dijkstra's algorithm.
+  \emph{Information Processing Letters} 6(1), 1977.
+\bibitem{mohri} M.~Mohri: Semiring frameworks and algorithms for
+  shortest-distance problems. \emph{J.\ Automata, Languages and Combinatorics}
+  7(3), 2002.
+\bibitem{datalogo} M.~Abo Khamis, H.~Q.~Ngo, R.~Pichler, D.~Suciu, Y.~R.~Wang:
+  Convergence of Datalog over (pre-)semirings. PODS 2022.
+\bibitem{zaniolo} C.~Zaniolo, M.~Yang, A.~Das, A.~Shkapsky, T.~Condie,
+  M.~Interlandi: Fixpoint semantics and optimization of recursive Datalog
+  programs with aggregates. \emph{TPLP} 17(5--6), 2017.
+\bibitem{ultipa} Ultipa: Cheapest paths (GQL documentation),
+  \url{https://www.ultipa.com/docs/gql/cheapest-paths}.
+\bibitem{neo4j} Neo4j: Cypher manual 25, Shortest paths,
+  \url{https://neo4j.com/docs/cypher-manual/25/patterns/shortest-paths/}.
+\bibitem{mssql} Microsoft: SHORTEST\_PATH (Transact-SQL),
+  \url{https://learn.microsoft.com/sql/relational-databases/graphs/sql-graph-shortest-path}.
+\end{thebibliography}
+
+\end{document}
